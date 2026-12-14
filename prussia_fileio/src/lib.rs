@@ -9,6 +9,9 @@
 #![no_std]
 #![deny(missing_docs)]
 
+/// Extended file I/O client (`fileXio` subset used by libhdd).
+pub mod filexio;
+
 use core::ptr;
 use prussia_kernel::sema::{Sema, SemaConfig};
 use prussia_kernel::InInterrupt;

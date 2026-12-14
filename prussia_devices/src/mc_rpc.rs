@@ -65,8 +65,9 @@ pub const OPEN_CREATE: i32 = 0x0200;
 /// Internal mode used by mkdir (`sceMcFileCreateDir`).
 pub const OPEN_CREATE_DIR: i32 = 0x0040;
 
-/// `mcDescParam_t` (48 bytes, libmc-common.h).
-#[repr(C)]
+/// `mcDescParam_t` (48 bytes, libmc-common.h). Alignment 16
+/// (size already a multiple of 16) for SIFDMA.
+#[repr(C, align(16))]
 struct DescParam {
     fd: i32,
     port: i32,
@@ -83,7 +84,8 @@ const _: () = assert!(core::mem::size_of::<DescParam>() == 48);
 const _: () = assert!(core::mem::offset_of!(DescParam, data) == 32);
 
 /// `libmc_name_param_stru` (name-based command parameter).
-#[repr(C)]
+/// Alignment 16 for SIFDMA; the C size is 1044 (see NAME_PARAM_SIZE).
+#[repr(C, align(16))]
 struct NameParam {
     port: i32,
     slot: i32,
@@ -94,7 +96,8 @@ struct NameParam {
     name: [u8; 1024],
 }
 
-const _: () = assert!(core::mem::size_of::<NameParam>() == 1044);
+// Aligned size rounds 1044 up to 1056; sends use NAME_PARAM_SIZE.
+const _: () = assert!(core::mem::size_of::<NameParam>() == 1056);
 
 /// `mcRpcStat_t` (init result for the XMCMAN protocol).
 #[repr(C)]
@@ -266,6 +269,18 @@ struct EndCtx {
     mode: EndMode,
 }
 
+/// 16-byte aligned RPC scratch buffer.
+#[repr(C, align(16))]
+struct Buf192([u8; 192]);
+#[repr(C, align(16))]
+struct Buf1024([u8; 1024]);
+#[repr(C, align(16))]
+struct Buf12([u8; 12]);
+
+/// Exact C size of `libmc_name_param_stru` (the aligned Rust
+/// struct rounds up; send the C size).
+const NAME_PARAM_SIZE: usize = 1044;
+
 static mut DESC: DescParam = DescParam {
     fd: 0,
     port: 0,
@@ -285,10 +300,10 @@ static mut NAMEP: NameParam = NameParam {
     ptr: 0,
     name: [0; 1024],
 };
-static mut ENDPARAM: [u8; 192] = [0; 192];
-static mut CURDIR: [u8; 1024] = [0; 1024];
-static mut PAGEBUF: [u8; 1024] = [0; 1024];
-static mut RECV: [u8; 12] = [0; 12];
+static mut ENDPARAM: Buf192 = Buf192([0; 192]);
+static mut CURDIR: Buf1024 = Buf1024([0; 1024]);
+static mut PAGEBUF: Buf1024 = Buf1024([0; 1024]);
+static mut RECV: Buf12 = Buf12([0; 12]);
 static mut END_CTX: EndCtx = EndCtx {
     sema_id: 0,
     mode: EndMode::SignalOnly,
@@ -340,10 +355,10 @@ fn mc_end_callback(token: &mut InInterrupt, param: *mut core::ffi::c_void) {
                     // Old servers cannot report formatting: derive
                     // it (mcGetInfoApdxOld). Result is in RECV.
                     let result = i32::from_ne_bytes([
-                        *core::ptr::addr_of!(RECV[0]),
-                        *core::ptr::addr_of!(RECV[1]),
-                        *core::ptr::addr_of!(RECV[2]),
-                        *core::ptr::addr_of!(RECV[3]),
+                        (*core::ptr::addr_of!(RECV)).0[0],
+                        (*core::ptr::addr_of!(RECV)).0[1],
+                        (*core::ptr::addr_of!(RECV)).0[2],
+                        (*core::ptr::addr_of!(RECV)).0[3],
                     ]);
                     if card_type == TYPE_NONE || result == RES_NO_FORMAT {
                         0
@@ -412,7 +427,7 @@ fn mc_end_callback(token: &mut InInterrupt, param: *mut core::ffi::c_void) {
     let _ = i_signal_sema(token, ctx.sema_id);
 }
 
-static mut CURDIR_OUT: [u8; 1024] = [0; 1024];
+static mut CURDIR_OUT: Buf1024 = Buf1024([0; 1024]);
 
 /// Memory-card client bound to the IOP mcman/mcserv servers.
 pub struct McCard {
@@ -605,7 +620,7 @@ impl McCard {
             let send = unsafe {
                 core::slice::from_raw_parts(
                     core::ptr::addr_of!(NAMEP) as *const u8,
-                    core::mem::size_of::<NameParam>(),
+                    NAME_PARAM_SIZE,
                 )
             };
             let recv = unsafe {

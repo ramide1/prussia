@@ -18,6 +18,17 @@ const SCMD_GET_DISK_TYPE: i32 = 0x03;
 /// `CD_SCMD_TRAYREQ`.
 const SCMD_TRAY_REQ: i32 = 0x05;
 
+/// 16-byte aligned RPC buffer (SIFDMA transfers require qword
+/// alignment; unaligned recv buffers silently corrupt results).
+#[repr(C, align(16))]
+struct Recv4Buf([u8; 4]);
+#[repr(C, align(16))]
+struct Recv8Buf([u8; 8]);
+#[repr(C, align(16))]
+struct Recv16Buf([u8; 16]);
+#[repr(C, align(16))]
+struct WordsBuf<const N: usize>([u32; N]);
+
 /// Sector size modes (`SCECdSecS*` in libcdvd-common.h).
 pub mod sector_size {
     /// 2048-byte user data sectors.
@@ -200,13 +211,13 @@ impl Cdvd {
             None => return Err(SifError(E_RPC_BIND)),
         };
         let init_mode: i32 = 0; // SCECdINIT
-        static mut RECV16: [u8; 16] = [0; 16];
+        static mut RECV16: Recv16Buf = Recv16Buf([0; 16]);
         let recv = unsafe {
             core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV16) as *mut u8, 16)
         };
         client.call(0, &init_mode.to_ne_bytes(), recv)?;
         prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(16) });
-        let recv = unsafe { &*core::ptr::addr_of!(RECV16) };
+        let recv = unsafe { &(*core::ptr::addr_of!(RECV16)).0 };
         let word = |i: usize| i32::from_ne_bytes([recv[i * 4], recv[i * 4 + 1], recv[i * 4 + 2], recv[i * 4 + 3]]);
         Ok(Self {
             init_client: client,
@@ -246,14 +257,14 @@ impl Cdvd {
                 None => return Err(SifError(E_RPC_BIND)),
             });
         }
-        static mut RECV4: [u8; 4] = [0; 4];
+        static mut RECV4: Recv4Buf = Recv4Buf([0; 4]);
         let recv = unsafe {
             core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV4) as *mut u8, 4)
         };
         let client = self.disk_ready_client.as_mut().unwrap();
         client.call(0, &mode.to_ne_bytes(), recv)?;
         prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(4) });
-        Ok(i32::from_ne_bytes(unsafe { *core::ptr::addr_of!(RECV4) }))
+        Ok(i32::from_ne_bytes(unsafe { (*core::ptr::addr_of!(RECV4)).0 }))
     }
 
     /// Keep the init client alive for the Cdvd lifetime (it owns the bind).
@@ -264,7 +275,7 @@ impl Cdvd {
     /// Search the disc filesystem (`sceCdSearchFile`): `Ok(Some(file))`
     /// when found, `Ok(None)` when the server reports no match.
     pub fn search_file(&mut self, name: &str) -> Result<Option<CdFile>> {
-        #[repr(C)]
+        #[repr(C, align(16))]
         struct SearchPkt {
             padding: [u8; 32],
             name: [u8; 256],
@@ -275,7 +286,7 @@ impl Cdvd {
             name: [0; 256],
             dest: 0,
         };
-        static mut RECV4: [u8; 4] = [0; 4];
+        static mut RECV4: Recv4Buf = Recv4Buf([0; 4]);
         if self.search_client.is_none() {
             let mut c = None;
             for _ in 0..2000 {
@@ -297,8 +308,10 @@ impl Cdvd {
         let n = core::cmp::min(bytes.len(), 255);
         pkt.name[..n].copy_from_slice(&bytes[..n]);
         pkt.dest = pkt as *mut SearchPkt as usize;
+        // Exact C packet size (32 + 256 + dest); the aligned
+        // struct rounds its size up, so send the C size.
         let send = unsafe {
-            core::slice::from_raw_parts(pkt as *const SearchPkt as *const u8, core::mem::size_of::<SearchPkt>())
+            core::slice::from_raw_parts(pkt as *const SearchPkt as *const u8, 292)
         };
         let recv = unsafe {
             core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV4) as *mut u8, 4)
@@ -306,7 +319,7 @@ impl Cdvd {
         let client = self.search_client.as_mut().unwrap();
         client.call(0, send, recv)?;
         prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(4) });
-        let found = i32::from_ne_bytes(unsafe { *core::ptr::addr_of!(RECV4) });
+        let found = i32::from_ne_bytes(unsafe { (*core::ptr::addr_of!(RECV4)).0 });
         if found == 0 {
             return Ok(None);
         }
@@ -400,14 +413,14 @@ impl Cdvd {
         if buf.len() < need {
             return Err(SifError(-1));
         }
-        static mut READ_DATA: [u32; 6] = [0; 6];
-        static mut INTR_DATA: [u32; 8] = [0; 8];
+        static mut READ_DATA: WordsBuf<6> = WordsBuf([0; 6]);
+        static mut INTR_DATA: WordsBuf<8> = WordsBuf([0; 8]);
         static mut CUR_POS: u32 = 0;
-        static mut RECV4: [u8; 4] = [0; 4];
+        static mut RECV4: Recv4Buf = Recv4Buf([0; 4]);
         let sema = prussia_kernel::sema::Sema::create(prussia_kernel::sema::SemaConfig::signalling())
             .map_err(|e| SifError(e.0))?;
         {
-            let rd = unsafe { &mut *core::ptr::addr_of_mut!(READ_DATA) };
+            let rd = unsafe { &mut (*core::ptr::addr_of_mut!(READ_DATA)).0 };
             rd[0] = lbn;
             rd[1] = sectors;
             rd[2] = buf.as_ptr() as u32;
@@ -433,14 +446,14 @@ impl Cdvd {
     /// Tray request (`sceCdTrayReq`, SCMD): `param` 0=open/1=close
     /// style codes per libcdvd; returns `(result, tray_state)`.
     pub fn tray_req(&mut self, param: i32) -> Result<(i32, u32)> {
-        static mut RECV8: [u8; 8] = [0; 8];
+        static mut RECV8: Recv8Buf = Recv8Buf([0; 8]);
         let recv = unsafe {
             core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV8) as *mut u8, 8)
         };
         let client = Self::bind_client(&mut self.scmd_client, SERVER_SCMD)?;
         client.call(SCMD_TRAY_REQ, &param.to_ne_bytes(), recv)?;
         prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(8) });
-        let raw = unsafe { *core::ptr::addr_of!(RECV8) };
+        let raw = unsafe { (*core::ptr::addr_of!(RECV8)).0 };
         let result = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
         let traychk = u32::from_ne_bytes([raw[4], raw[5], raw[6], raw[7]]);
         Ok((result, traychk))
@@ -449,13 +462,13 @@ impl Cdvd {
     /// Disc media type (`sceCdGetDiskType`, SCMD): one of `media::*`
     /// or a negative kernel error.
     pub fn get_disk_type(&mut self) -> Result<i32> {
-        static mut RECV4: [u8; 4] = [0; 4];
+        static mut RECV4: Recv4Buf = Recv4Buf([0; 4]);
         let recv = unsafe {
             core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV4) as *mut u8, 4)
         };
         let client = Self::bind_client(&mut self.scmd_client, SERVER_SCMD)?;
         client.call(SCMD_GET_DISK_TYPE, &[], recv)?;
         prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(4) });
-        Ok(i32::from_ne_bytes(unsafe { *core::ptr::addr_of!(RECV4) }))
+        Ok(i32::from_ne_bytes(unsafe { (*core::ptr::addr_of!(RECV4)).0 }))
     }
 }
