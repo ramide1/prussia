@@ -78,6 +78,7 @@ dependencies = [
  "prussia-mpeg",
  "prussia-net",
  "prussia_alloc",
+ "prussia_audsrv",
  "prussia_bios",
  "prussia_debug",
  "prussia_devices",
@@ -137,6 +138,14 @@ version = "0.1.0"
 dependencies = [
  "prussia_kernel",
  "prussia_rt",
+]
+
+[[package]]
+name = "prussia_audsrv"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_sif",
 ]
 
 [[package]]

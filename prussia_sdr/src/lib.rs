@@ -1,9 +1,11 @@
-//! SPU2 sound driver RPC client (ps2sdk `libsdr` subset).
+//! SPU2 sound driver RPC client (ps2sdk `libsdr`).
 //!
 //! `sceSdRemoteInit` (bind), `sceSdTransToIOP` (direct SIF DMA),
 //! `sceSdRemote` default-branch commands (init/set-param/set-switch/
-//! set-addr), voice key on/off helpers, and batch processing
-//! (`rSdProcBatch2`/`Ex2`). EE callback registration is deferred.
+//! set-addr), voice key on/off helpers, batch processing
+//! (`rSdProcBatch2`/`Ex2`), and the EE callback server
+//! (`sceSdRemoteCallbackInit` equivalent: trans/IRQ callbacks and
+//! intr handlers dispatched from an RPC loop thread).
 
 #![no_std]
 #![deny(missing_docs)]
@@ -28,6 +30,150 @@ pub const CMD_SET_ADDR: i32 = 0x8050;
 pub const CMD_PROC_BATCH2: i32 = 0x81C0;
 /// `rSdProcBatchEx2`
 pub const CMD_PROC_BATCH_EX2: i32 = 0x81D0;
+/// EE callback server service id (`sce_SDRST_CB`).
+pub const CB_SID: i32 = 0x8000_0704u32 as i32;
+/// `SDR_CMD_CB_INIT`
+pub const CMD_CB_INIT: i32 = 0xE620;
+/// `SDR_CMD_CB_DEINIT`
+pub const CMD_CB_DEINIT: i32 = 0xE630;
+/// `rSdSetTransCallback`
+pub const CMD_SET_TRANS_CB: i32 = 0x8110;
+/// `rSdSetIRQCallback`
+pub const CMD_SET_IRQ_CB: i32 = 0x8120;
+/// `rSdSetTransIntrHandler`
+pub const CMD_SET_TRANS_INTR: i32 = 0x8160;
+/// `rSdSetSpu2IntrHandler`
+pub const CMD_SET_SPU2_INTR: i32 = 0x8170;
+
+/// Callback mode bit: transfer 0 done (`SDR_CB_DMA0`).
+pub const CB_DMA0: i32 = 1 << 0;
+/// Callback mode bit: transfer 1 done (`SDR_CB_DMA1`).
+pub const CB_DMA1: i32 = 1 << 1;
+/// Callback mode bit: IRQ (`SDR_CB_IRQ`).
+pub const CB_IRQ: i32 = 1 << 2;
+/// Callback mode bit: transfer-0 intr handler (`SDR_CB_DMA0INT`).
+pub const CB_DMA0INT: i32 = 1 << 8;
+/// Callback mode bit: transfer-1 intr handler (`SDR_CB_DMA1INT`).
+pub const CB_DMA1INT: i32 = 1 << 9;
+/// Callback mode bit: SPU2 intr handler (`SDR_CB_IRQINT`).
+pub const CB_IRQINT: i32 = 1 << 10;
+
+/// `SdrEECBData` (libsdr-common.h), 64 bytes: IOP→EE callback payload.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SdrEeCbData {
+    /// Mode bits (`CB_*`).
+    pub mode: i32,
+    /// Voice bitmask for IRQINT.
+    pub voice_bit: i32,
+    /// Status.
+    pub status: i32,
+    /// Option.
+    pub opt: i32,
+    /// Padding.
+    pub pad: [i32; 12],
+}
+
+const _: () = assert!(core::mem::size_of::<SdrEeCbData>() == 64);
+
+/// Transfer/IRQ callback (`SdIntrCallback`): invoked with a null
+/// argument, as in sdr_cb.c.
+pub type IntrCallback = fn(*mut core::ffi::c_void) -> i32;
+/// Transfer interrupt handler (`sceSdTransIntrHandler`): (core, userdata).
+pub type TransIntrHandler = fn(i32, *mut core::ffi::c_void) -> i32;
+/// SPU2 interrupt handler (`sceSdSpu2IntrHandler`): (voice_bit, userdata).
+pub type Spu2IntrHandler = fn(i32, *mut core::ffi::c_void) -> i32;
+
+static mut CB_SERVER: prussia_sif::server::ServerData = prussia_sif::server::ServerData::new();
+static mut CB_QUEUE: prussia_sif::server::DataQueue = prussia_sif::server::DataQueue {
+    thread_id: -1,
+    active: 0,
+    link: core::ptr::null_mut(),
+    start: core::ptr::null_mut(),
+    end: core::ptr::null_mut(),
+    next: core::ptr::null_mut(),
+};
+static mut CB_BUF: SdrEeCbData = SdrEeCbData {
+    mode: 0,
+    voice_bit: 0,
+    status: 0,
+    opt: 0,
+    pad: [0; 12],
+};
+static mut TRANS_CB: [Option<IntrCallback>; 2] = [None, None];
+static mut IRQ_CB: Option<IntrCallback> = None;
+static mut TRANS_INTR: [(Option<TransIntrHandler>, *mut core::ffi::c_void); 2] =
+    [(None, core::ptr::null_mut()), (None, core::ptr::null_mut())];
+static mut SPU2_INTR: (Option<Spu2IntrHandler>, *mut core::ffi::c_void) =
+    (None, core::ptr::null_mut());
+static mut CB_THREAD_ID: i32 = 0;
+
+fn cb_rpc_proc(req: &mut prussia_sif::server::RpcRequest) -> *const u8 {
+    let data = req.data_slice();
+    if data.len() < 16 {
+        return req.data;
+    }
+    let word = |off: usize| {
+        i32::from_ne_bytes([data[off], data[off + 1], data[off + 2], data[off + 3]])
+    };
+    let mode = word(0);
+    let voice_bit = word(4);
+    unsafe {
+        if mode & CB_DMA0 != 0 {
+            if let Some(f) = *core::ptr::addr_of!(TRANS_CB[0]) {
+                f(core::ptr::null_mut());
+            }
+        }
+        if mode & CB_DMA1 != 0 {
+            if let Some(f) = *core::ptr::addr_of!(TRANS_CB[1]) {
+                f(core::ptr::null_mut());
+            }
+        }
+        if mode & CB_IRQ != 0 {
+            if let Some(f) = *core::ptr::addr_of!(IRQ_CB) {
+                f(core::ptr::null_mut());
+            }
+        }
+        if mode & CB_DMA0INT != 0 {
+            let (f, ud) = *core::ptr::addr_of!(TRANS_INTR[0]);
+            if let Some(f) = f {
+                f(0, ud);
+            }
+        }
+        if mode & CB_DMA1INT != 0 {
+            let (f, ud) = *core::ptr::addr_of!(TRANS_INTR[1]);
+            if let Some(f) = f {
+                f(1, ud);
+            }
+        }
+        if mode & CB_IRQINT != 0 {
+            let (f, ud) = *core::ptr::addr_of!(SPU2_INTR);
+            if let Some(f) = f {
+                f(voice_bit, ud);
+            }
+        }
+    }
+    req.data
+}
+
+extern "C" fn cb_thread_main(_arg: *mut core::ffi::c_void) -> ! {
+    let _ = prussia_sif::rpc::init();
+    let queue = || -> &'static mut prussia_sif::server::DataQueue {
+        unsafe { &mut *core::ptr::addr_of_mut!(CB_QUEUE) }
+    };
+    prussia_sif::server::set_rpc_queue(queue(), prussia_kernel::thread::current_id());
+    let server = unsafe { &mut *core::ptr::addr_of_mut!(CB_SERVER) };
+    let buf = unsafe { core::ptr::addr_of_mut!(CB_BUF) as *mut u8 };
+    prussia_sif::server::register_rpc(
+        server,
+        CB_SID,
+        cb_rpc_proc,
+        buf,
+        core::mem::size_of::<SdrEeCbData>() as i32,
+        queue(),
+    );
+    prussia_sif::server::rpc_loop(queue())
+}
 
 /// Batch operation codes (`SD_BATCH_*`, libsd-common.h).
 pub mod batch_op {
@@ -197,6 +343,122 @@ impl Sdr {
     /// Key off for `voice`.
     pub fn key_off(&mut self, voice: u32) -> i32 {
         self.set_switch(switch::KOFF, 1i32 << voice)
+    }
+
+    /// Initialise the EE callback server thread
+    /// (`sceSdRemoteCallbackInit`): sends `SDR_CMD_CB_INIT` to the
+    /// IOP and starts the RPC loop thread on `stack`. Returns the
+    /// thread id; -1 via Err if already initialised (as upstream).
+    pub fn init_callbacks(&mut self, priority: i32, stack: &'static mut [u8]) -> Result<i32> {
+        unsafe {
+            if core::ptr::read_volatile(core::ptr::addr_of!(CB_THREAD_ID)) != 0 {
+                return Err(SifError(-1));
+            }
+        }
+        self.remote(CMD_CB_INIT, [0; 6]);
+        let thread = prussia_kernel::thread::Thread::create(cb_thread_main, stack, priority)
+            .map_err(|e| SifError(e.0))?;
+        let tid = thread.id();
+        thread
+            .start(core::ptr::null_mut())
+            .map_err(|e| SifError(e.0))?;
+        core::mem::forget(thread);
+        unsafe {
+            core::ptr::write_volatile(core::ptr::addr_of_mut!(CB_THREAD_ID), tid);
+        }
+        Ok(tid)
+    }
+
+    /// Tear down the EE callback server (`sceSdRemoteCallbackQuit`):
+    /// clears all handlers (remote calls), sends `SDR_CMD_CB_DEINIT`
+    /// and terminates the loop thread. Note the EE server slot
+    /// stays registered (prussia_sif has no remove-rpc); the IOP
+    /// stops sending callbacks after the clears/deinit.
+    pub fn quit_callbacks(&mut self) -> Result<()> {
+        self.set_irq_callback(None);
+        self.set_trans_callback(0, None);
+        self.set_trans_callback(1, None);
+        self.set_spu2_intr_handler(None, core::ptr::null_mut());
+        self.set_trans_intr_handler(0, None, core::ptr::null_mut());
+        self.set_trans_intr_handler(1, None, core::ptr::null_mut());
+        self.remote(CMD_CB_DEINIT, [0; 6]);
+        let tid = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CB_THREAD_ID)) };
+        if tid != 0 {
+            let thread = unsafe { prussia_kernel::thread::Thread::from_id(tid) };
+            let _ = thread.terminate();
+            // Drop deletes the thread (Terminate+Delete, as upstream).
+            drop(thread);
+            unsafe {
+                core::ptr::write_volatile(core::ptr::addr_of_mut!(CB_THREAD_ID), 0);
+            }
+        }
+        Ok(())
+    }
+
+    /// Register a transfer-completion callback for `core` (0/1)
+    /// (`SdrSetTransInterruptCallback` + `rSdSetTransCallback`);
+    /// returns the previous handler.
+    pub fn set_trans_callback(&mut self, core: i32, handler: Option<IntrCallback>) -> Option<IntrCallback> {
+        let idx = if core != 0 { 1 } else { 0 };
+        let old = unsafe {
+            let old = (*core::ptr::addr_of_mut!(TRANS_CB))[idx];
+            (*core::ptr::addr_of_mut!(TRANS_CB))[idx] = handler;
+            old
+        };
+        let addr = handler.map(|f| f as usize as i32).unwrap_or(0);
+        self.remote(CMD_SET_TRANS_CB, [idx as i32, addr, 0, 0, 0, 0]);
+        old
+    }
+
+    /// Register the IRQ callback (`SdrSetIRQInterruptCallback` +
+    /// `rSdSetIRQCallback`); returns the previous handler.
+    pub fn set_irq_callback(&mut self, handler: Option<IntrCallback>) -> Option<IntrCallback> {
+        let old = unsafe {
+            let old = *core::ptr::addr_of!(IRQ_CB);
+            *core::ptr::addr_of_mut!(IRQ_CB) = handler;
+            old
+        };
+        let addr = handler.map(|f| f as usize as i32).unwrap_or(0);
+        self.remote(CMD_SET_IRQ_CB, [addr, 0, 0, 0, 0, 0]);
+        old
+    }
+
+    /// Register a transfer interrupt handler
+    /// (`SdrSetTransInterruptHandler` + `rSdSetTransIntrHandler`);
+    /// returns the previous handler.
+    pub fn set_trans_intr_handler(
+        &mut self,
+        core: i32,
+        handler: Option<TransIntrHandler>,
+        userdata: *mut core::ffi::c_void,
+    ) -> Option<TransIntrHandler> {
+        let idx = if core != 0 { 1 } else { 0 };
+        let old = unsafe {
+            let old = (*core::ptr::addr_of_mut!(TRANS_INTR))[idx].0;
+            (*core::ptr::addr_of_mut!(TRANS_INTR))[idx] = (handler, userdata);
+            old
+        };
+        let addr = handler.map(|f| f as usize as i32).unwrap_or(0);
+        self.remote(CMD_SET_TRANS_INTR, [idx as i32, addr, userdata as i32, 0, 0, 0]);
+        old
+    }
+
+    /// Register the SPU2 interrupt handler
+    /// (`SdrSetIRQInterruptHandler` + `rSdSetSpu2IntrHandler`);
+    /// returns the previous handler.
+    pub fn set_spu2_intr_handler(
+        &mut self,
+        handler: Option<Spu2IntrHandler>,
+        userdata: *mut core::ffi::c_void,
+    ) -> Option<Spu2IntrHandler> {
+        let old = unsafe {
+            let old = (*core::ptr::addr_of_mut!(SPU2_INTR)).0;
+            *core::ptr::addr_of_mut!(SPU2_INTR) = (handler, userdata);
+            old
+        };
+        let addr = handler.map(|f| f as usize as i32).unwrap_or(0);
+        self.remote(CMD_SET_SPU2_INTR, [addr, userdata as i32, 0, 0, 0, 0]);
+        old
     }
 
     /// Note number -> pitch (`rSdNote2Pitch`).

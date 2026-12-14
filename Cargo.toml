@@ -4,6 +4,7 @@ members = [
     "biostation",
     "hello-rs",
     "prussia_alloc",
+    "prussia_audsrv",
     "prussia_debug",
     "prussia_kernel",
     "prussia_sif",

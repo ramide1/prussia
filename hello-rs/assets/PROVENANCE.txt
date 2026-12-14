@@ -24,3 +24,4 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - smap-ps2ip.irx    : ps2sdk iop/network/smap-ps2ip (built as smap-ps2ip.irx)
 - ps2ips.irx        : ps2sdk iop/tcpip/tcpips
   (network modules built with the same Docker recipe; see prussia_net)
+- audsrv.irx        : ps2sdk iop/sound/audsrv (prebuilt in ps2dev Docker image, copied from /usr/local/ps2dev/ps2sdk/iop/irx)
