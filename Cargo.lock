@@ -75,6 +75,7 @@ dependencies = [
  "aligned",
  "panic-halt",
  "prussia-erl",
+ "prussia-mpeg",
  "prussia-net",
  "prussia_alloc",
  "prussia_bios",
@@ -110,6 +111,15 @@ version = "0.1.0"
 dependencies = [
  "prussia_fileio",
  "prussia_kernel",
+]
+
+[[package]]
+name = "prussia-mpeg"
+version = "0.1.0"
+dependencies = [
+ "prussia_dma",
+ "prussia_kernel",
+ "prussia_rt",
 ]
 
 [[package]]

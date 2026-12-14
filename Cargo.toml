@@ -18,6 +18,7 @@ members = [
     "prussia_rt",
     "prussia_iop_rt",
     "prussia_net",
+    "prussia_mpeg",
     "prussia_iop_kernel",
     "prussia_libc",
     "playstation2-pac-rs"
