@@ -1,0 +1,20 @@
+[workspace]
+
+[package]
+name = "iop-blink"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Minimal Rust IOP module: DMAs a marker word to EE RAM, then stays resident"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = ".." }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false

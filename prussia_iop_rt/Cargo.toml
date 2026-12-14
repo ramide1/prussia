@@ -1,0 +1,17 @@
+[package]
+name = "prussia_iop_rt"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "IOP (MIPS R3000) runtime for Rust PS2 IOP modules: _start entry, IOP linkfile, IRX import tables"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
