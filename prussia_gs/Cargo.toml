@@ -1,0 +1,11 @@
+[package]
+name = "prussia_gs"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+
+[dependencies]
+aligned = "0.3.0"
+prussia_dma = { path = "../prussia_dma" }
+prussia_kernel = { path = "../prussia_kernel" }
+prussia_rt = { path = "../prussia_rt" }

@@ -2,5 +2,6 @@
 target = "./ps2.json"
 
 [unstable]
-build-std = ["core", "compiler_builtins"]
+json-target-spec = true
+build-std = ["core", "alloc", "compiler_builtins"]
 build-std-features = ["compiler-builtins-mem"]

@@ -1,0 +1,285 @@
+//! GS display initialisation (graph_* subset), VRAM allocator, vsync.
+//! Behavioural port of ps2sdk `ee/graph/src/graph{,_mode,_vram}.c`.
+
+use crate::regs;
+use prussia_kernel::handlers::{
+    add_intc_handler, enable_intc, remove_intc_handler, IntcHandler, IntcHandlerRegistration,
+};
+use prussia_kernel::Result as KernelResult;
+
+/// TV system for `SetGsCrt` (graph_mode table mode codes 2=NTSC, 3=PAL).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VideoMode {
+    /// NTSC interlaced (mode code 2).
+    Ntsc,
+    /// PAL interlaced (mode code 3).
+    Pal,
+}
+
+impl VideoMode {
+    fn crt_code(self) -> i16 {
+        match self {
+            VideoMode::Ntsc => 2,
+            VideoMode::Pal => 3,
+        }
+    }
+    // graph_mode table entries: {x, y, width, height}
+    fn table(self) -> (u64, u64, u64, u64) {
+        match self {
+            VideoMode::Ntsc => (652, 26, 2560, 224),
+            VideoMode::Pal => (680, 37, 2560, 256),
+        }
+    }
+}
+
+/// GS pixel storage modes (`GS_PSM_*` in gs_psm.h).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Psm {
+    /// 32-bit RGBA.
+    Ps32 = 0x00,
+    /// 24-bit RGB.
+    Ps24 = 0x01,
+    /// 16-bit RGBA (5551).
+    Ps16 = 0x02,
+    /// 16-bit RGBA swizzled.
+    Ps16S = 0x0a,
+    /// 8-bit paletted.
+    Ps8 = 0x13,
+    /// 4-bit paletted.
+    Ps4 = 0x14,
+}
+
+impl Psm {
+    fn code(self) -> u64 {
+        self as u64
+    }
+}
+
+/// Maximum VRAM in 32-bit words (4 MiB).
+pub const VRAM_MAX_WORDS: u32 = 1024 * 1024;
+/// Page alignment for framebuffers, in words (`GRAPH_ALIGN_PAGE`).
+pub const ALIGN_PAGE_WORDS: u32 = 2048;
+
+/// A framebuffer allocation in GS VRAM.
+#[derive(Clone, Copy, Debug)]
+pub struct Framebuffer {
+    /// VRAM byte address.
+    pub address: u32,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Pixel storage mode.
+    pub psm: Psm,
+}
+
+/// Size in VRAM words for a `width`x`height` buffer, aligned up to
+/// `alignment` words (`graph_vram_size`).
+pub fn vram_size_words(width: u32, height: u32, psm: Psm, alignment: u32) -> u32 {
+    let mut w = width;
+    if w > 16 {
+        w = match psm {
+            Psm::Ps8 | Psm::Ps4 => (w + 127) & !127,
+            _ => (w + 63) & !63,
+        };
+    }
+    let mut size = match psm {
+        Psm::Ps4 => w * (height >> 3),
+        Psm::Ps8 => w * (height >> 2),
+        Psm::Ps32 | Psm::Ps24 => w * height,
+        Psm::Ps16 | Psm::Ps16S => w * (height >> 1),
+    };
+    if alignment > 1 {
+        size = (size + alignment - 1) & !(alignment - 1);
+    }
+    size
+}
+
+static mut VRAM_PTR_WORDS: u32 = 0;
+
+/// Bump-allocate a VRAM buffer (`graph_vram_allocate`); returns byte address.
+pub fn vram_allocate(width: u32, height: u32, psm: Psm, alignment_words: u32) -> Option<u32> {
+    let size = vram_size_words(width, height, psm, alignment_words);
+    if size == 0 {
+        return None;
+    }
+    let ptr = unsafe {
+        VRAM_PTR_WORDS += size;
+        VRAM_PTR_WORDS = (VRAM_PTR_WORDS + alignment_words - 1) & !(alignment_words - 1);
+        if VRAM_PTR_WORDS > VRAM_MAX_WORDS {
+            VRAM_PTR_WORDS -= size;
+            return None;
+        }
+        VRAM_PTR_WORDS - size
+    };
+    Some(ptr * 4)
+}
+
+/// Release VRAM back to `address` (FIFO-style, `graph_vram_free`).
+pub fn vram_free(address: u32) {
+    unsafe {
+        VRAM_PTR_WORDS = address / 4;
+    }
+}
+
+/// Reset the VRAM allocator (`graph_vram_clear`).
+pub fn vram_clear() {
+    unsafe {
+        VRAM_PTR_WORDS = 0;
+    }
+}
+
+fn sync_p() {
+    // EE_SYNCP() in ps2sdk; LLVM asm only accepts the plain `sync` form.
+    unsafe {
+        core::arch::asm!("sync", options(nostack, nomem));
+    }
+}
+
+/// GS display state (single output configuration, flicker filter on,
+/// like `graph_initialize`).
+pub struct Display {
+    framebuffer: Framebuffer,
+    filter: bool,
+}
+
+impl Display {
+    /// Initialise the GS like `graph_initialize`: reset, SetGsCrt
+    /// interlaced FIELD, screen geometry, black bgcolor, framebuffer
+    /// (filtered), output enabled.
+    pub fn init(framebuffer: Framebuffer, mode: VideoMode) -> Self {
+        let (dx0, dy0, dw, dh_mode) = mode.table();
+        // Reset GS.
+        regs::write_reg(regs::REG_CSR, 1 << 9);
+        regs::write_reg(regs::REG_CSR, regs::set_csr_zero());
+        prussia_kernel::gs_put_imr(0x7700);
+        sync_p();
+        unsafe { core::arch::asm!("nop", options(nostack, nomem)) };
+        // interlace=1, ffmd=1 (FIELD), flicker filter on (graph_initialize).
+        prussia_kernel::set_gs_crt(1, mode.crt_code(), 1);
+        let display = Self {
+            framebuffer,
+            filter: true,
+        };
+        display.set_screen(0, 0, mode, dx0, dy0, dw, dh_mode);
+        display.set_bgcolor(0, 0, 0);
+        display.set_framebuffer_filtered(&framebuffer);
+        display.enable_output();
+        display
+    }
+
+    fn set_screen(&self, x: u32, y: u32, _mode: VideoMode, dx0: u64, dy0: u64, dw: u64, dh_mode: u64) {
+        let fb = self.framebuffer;
+        // Interlaced + FIELD: double Y offset (minus 1) and mode height.
+        let dy = (dy0 - 1) * 2 + y as u64;
+        let dh = dh_mode * 2;
+        let magh = core::cmp::max(1, dw / fb.width as u64);
+        let magv = core::cmp::max(1, dh / fb.height as u64);
+        let dx = dx0 + x as u64;
+        let d1 = regs::set_display(
+            dx,
+            dy,
+            magh - 1,
+            magv - 1,
+            dw - 1,
+            fb.height as u64 - 1,
+        );
+        regs::write_reg(regs::REG_DISPLAY1, d1);
+        let dh2 = if self.filter {
+            fb.height as u64 - 2
+        } else {
+            fb.height as u64 - 1
+        };
+        let d2 = regs::set_display(dx, dy, magh - 1, magv - 1, dw - 1, dh2);
+        regs::write_reg(regs::REG_DISPLAY2, d2);
+    }
+
+    /// Current framebuffer.
+    pub fn framebuffer(&self) -> &Framebuffer {
+        &self.framebuffer
+    }
+
+    /// Set both display framebuffer registers (filtered: +1 line offset).
+    pub fn set_framebuffer_filtered(&self, fb: &Framebuffer) {
+        let fbp = (fb.address >> 11) as u64;
+        let fbw = (fb.width >> 6) as u64;
+        regs::write_reg(
+            regs::REG_DISPFB1,
+            regs::set_dispfb(fbp, fbw, fb.psm.code(), 0, 0),
+        );
+        regs::write_reg(
+            regs::REG_DISPFB2,
+            regs::set_dispfb(fbp, fbw, fb.psm.code(), 0, 1),
+        );
+    }
+
+    /// Point DISPFB1/2 at `fb` after a vsync (double-buffer flip).
+    pub fn flip_to(&mut self, fb: Framebuffer) {
+        self.framebuffer = fb;
+        self.set_framebuffer_filtered(&fb);
+    }
+
+    /// Set background colour (visible where nothing is drawn).
+    pub fn set_bgcolor(&self, r: u8, g: u8, b: u8) {
+        regs::write_reg(regs::REG_BGCOLOR, regs::set_bgcolor(r as u64, g as u64, b as u64));
+    }
+
+    /// Enable display output (PMODE; flicker-filter blend when filtered).
+    pub fn enable_output(&self) {
+        if self.filter {
+            // graph_set_output(1,1, GRAPH_VALUE_ALPHA=1, GRAPH_RC1_ALPHA=0, GRAPH_BLEND_RC2=0, 0x70)
+            regs::write_reg(regs::REG_PMODE, regs::set_pmode(1, 1, 1, 0, 0, 0x70));
+        } else {
+            regs::write_reg(regs::REG_PMODE, regs::set_pmode(0, 1, 0, 1, 0, 0x80));
+        }
+    }
+
+    /// Disable display output.
+    pub fn disable_output(&self) {
+        regs::write_reg(regs::REG_PMODE, regs::set_pmode(0, 0, 0, 0, 0, 0));
+    }
+
+    /// Wait for the next vertical sync (CSR VSINT poll, as graph_wait_vsync).
+    pub fn wait_vsync(&self) {
+        let csr = regs::read_reg(regs::REG_CSR);
+        regs::write_reg(regs::REG_CSR, csr | (csr & 8));
+        while regs::read_reg(regs::REG_CSR) & 8 == 0 {}
+    }
+
+    /// Wait for the next horizontal sync (CSR HSINT poll).
+    pub fn wait_hsync(&self) {
+        let csr = regs::read_reg(regs::REG_CSR);
+        regs::write_reg(regs::REG_CSR, csr | (csr & 4));
+        while regs::read_reg(regs::REG_CSR) & 4 == 0 {}
+    }
+
+    /// Whether the vsync flag is currently set (CSR bit 3).
+    pub fn check_vsync(&self) -> bool {
+        regs::read_reg(regs::REG_CSR) & 8 != 0
+    }
+
+    /// Register a VBlank-start INTC handler (`graph_add_vsync_handler`).
+    pub fn add_vsync_handler(
+        handler: IntcHandler,
+        user: *mut core::ffi::c_void,
+    ) -> KernelResult<IntcHandlerRegistration> {
+        const INTC_VBLANK_S: i32 = 2;
+        let reg = add_intc_handler(INTC_VBLANK_S, handler, -1, user)?;
+        enable_intc(INTC_VBLANK_S)?;
+        Ok(reg)
+    }
+
+    /// Remove a vsync handler (`graph_remove_vsync_handler`).
+    pub fn remove_vsync_handler(reg: IntcHandlerRegistration) {
+        const INTC_VBLANK_S: i32 = 2;
+        let _ = prussia_kernel::handlers::disable_intc(INTC_VBLANK_S);
+        let _ = remove_intc_handler(reg);
+    }
+
+    /// Shut the GS output down and reset it (`graph_shutdown`).
+    pub fn shutdown(&self) {
+        self.disable_output();
+        regs::write_reg(regs::REG_CSR, 1 << 9);
+        regs::write_reg(regs::REG_CSR, regs::set_csr_zero());
+    }
+}

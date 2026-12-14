@@ -1,0 +1,63 @@
+//! GS privileged registers and bit-field setters.
+//! Addresses/macros ported from ps2sdk `gs_privileged.h` (AFL 2.0).
+
+use core::ptr;
+
+/// PMODE register.
+pub const REG_PMODE: usize = 0x1200_0000;
+/// DISPFB1 register.
+pub const REG_DISPFB1: usize = 0x1200_0070;
+/// DISPLAY1 register.
+pub const REG_DISPLAY1: usize = 0x1200_0080;
+/// DISPFB2 register.
+pub const REG_DISPFB2: usize = 0x1200_0090;
+/// DISPLAY2 register.
+pub const REG_DISPLAY2: usize = 0x1200_00A0;
+/// BGCOLOR register.
+pub const REG_BGCOLOR: usize = 0x1200_00E0;
+/// CSR register.
+pub const REG_CSR: usize = 0x1200_1000;
+
+/// Read a 64-bit GS privileged register.
+pub fn read_reg(addr: usize) -> u64 {
+    unsafe { ptr::read_volatile(addr as *const u64) }
+}
+
+/// Write a 64-bit GS privileged register.
+pub fn write_reg(addr: usize, val: u64) {
+    unsafe { ptr::write_volatile(addr as *mut u64, val) }
+}
+
+/// `GS_SET_PMODE(en1, en2, mmod, amod, slbg, alp)` (crtmd always 1).
+pub const fn set_pmode(en1: u64, en2: u64, mmod: u64, amod: u64, slbg: u64, alp: u64) -> u64 {
+    (en1 & 1) | ((en2 & 1) << 1) | (1 << 2) | ((mmod & 1) << 5) | ((amod & 1) << 6) | ((slbg & 1) << 7) | ((alp & 0xff) << 8)
+}
+
+/// `GS_SET_DISPLAY(dx, dy, magh, magv, dw, dh)`.
+pub const fn set_display(dx: u64, dy: u64, magh: u64, magv: u64, dw: u64, dh: u64) -> u64 {
+    ((dx & 0xfff) << 0)
+        | ((dy & 0x7ff) << 12)
+        | ((magh & 0xf) << 23)
+        | ((magv & 0x3) << 27)
+        | ((dw & 0xfff) << 32)
+        | ((dh & 0x7ff) << 44)
+}
+
+/// `GS_SET_DISPFB(fbp, fbw, psm, dbx, dby)` (fbp/psm pre-shifted by caller).
+pub const fn set_dispfb(fbp: u64, fbw: u64, psm: u64, dbx: u64, dby: u64) -> u64 {
+    ((fbp & 0x1ff) << 0)
+        | ((fbw & 0x3f) << 9)
+        | ((psm & 0x1f) << 15)
+        | ((dbx & 0x7ff) << 32)
+        | ((dby & 0x7ff) << 43)
+}
+
+/// `GS_SET_BGCOLOR(r, g, b)`.
+pub const fn set_bgcolor(r: u64, g: u64, b: u64) -> u64 {
+    (r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16)
+}
+
+/// `GS_SET_CSR(...)` with all-zero fields (used for GS reset sequence).
+pub const fn set_csr_zero() -> u64 {
+    0
+}

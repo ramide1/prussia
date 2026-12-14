@@ -16,7 +16,6 @@ extern crate prussia_dma as dma;
 extern crate prussia_intc as intc;
 
 use core::fmt::Write;
-use core::intrinsics;
 use core::mem;
 use core::panic::PanicInfo;
 use core::ptr;
@@ -35,13 +34,7 @@ mod thread;
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
-    // Write the panic message to EE output.
-    let mut out = EEOut;
-    writeln!(out, "[EE] {}", info).unwrap();
-
-    // Then crash to trigger the emulator.
-    // This gets converted to `break` by LLVM.
-    intrinsics::abort();
+    prussia_debug::panic_handler(info)
 }
 
 #[no_mangle]

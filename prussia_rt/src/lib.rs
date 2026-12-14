@@ -12,6 +12,7 @@
 #![deny(missing_docs)]
 #![feature(asm_experimental_arch)]
 
+pub mod args;
 pub mod atomic;
 pub mod cop0;
 pub mod interrupts;
@@ -34,14 +35,18 @@ unsafe fn zero_bss() {
 
 // A PS2 program's execution flow begins in _start, which calls the EE kernel to set up this thread
 // and then calls _rust_start. Our job here is to provide a safe Rust startup and then call main().
+//
+// `pargs` arrives in `$a0` from the loader (PS2Link / kernel `LoadExecPS2`),
+// preserved untouched by `routines.S`; see the `args` module.
 #[doc(hidden)]
 #[no_mangle]
-pub unsafe extern "C" fn _rust_start() -> ! {
+pub unsafe extern "C" fn _rust_start(pargs: *const args::SArgsStart) -> ! {
     extern "Rust" {
         fn main() -> !;
     }
 
     zero_bss();
+    args::init(pargs);
 
     main()
 }

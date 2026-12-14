@@ -39,15 +39,14 @@ pub fn enable() {
 }
 
 /// Execute a closure in an interrupt-free context, preserving previous interrupt state.
-pub fn free<T: FnOnce()>(f: T) {
+pub fn free<T: FnOnce() -> R, R>(f: T) -> R {
     match status() {
         Status::Enabled => {
             disable();
-            f();
+            let ret = f();
             enable();
+            ret
         }
-        Status::Disabled => {
-            f();
-        }
+        Status::Disabled => f(),
     }
 }

@@ -1,3 +1,9 @@
 *.un~
 *.elf
 target/
+spawn-sample/target/
+
+# AI tooling local files (not tracked)
+AGENTS.md
+.agents/
+skills-lock.json

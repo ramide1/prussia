@@ -1,0 +1,19 @@
+IOP module binaries used by the hello-rs samples (loaded at runtime via
+prussia_sif::bootstrap::exec_module_buffer):
+
+- prussietest.irx   : custom minimal RPC test module; source in prussietest.c
+- sio2man.irx       : ps2sdk iop/sio/sio2man (required by padman)
+- padman.irx        : ps2sdk iop/input/padman (freepad)
+- mcserv.irx        : ps2sdk iop/memorycard/mcserv
+- mcman.irx         : ps2sdk iop/memorycard/mcman
+- sdrdrv.irx        : ps2sdk iop/sound/sdrdrv
+
+All ps2sdk modules are Academic Free License 2.0 (see ps2sdk LICENSE);
+binaries here were built from ps2sdk sources with the ps2dev Docker image:
+
+  docker run --rm --entrypoint sh \
+    -v <ps2sdk-clone>:/ps2sdk-src -e PS2SDKSRC=/ps2sdk-src \
+    ps2dev/ps2dev:latest -c \
+    'apk add --no-cache make gcc musl-dev; cd /ps2sdk-src/iop/<mod> && make'
+
+prussietest.irx: same command with the testmod dir mounted at /src.

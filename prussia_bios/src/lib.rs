@@ -1,10 +1,10 @@
 //! A Rust implementation of the PlayStation 2 BIOS.
+//!
+//! Compatibility shim: the actual syscall wrappers now live in
+//! `prussia_kernel`; this crate keeps its original two-function API.
 
 #![no_std]
 #![deny(missing_docs)]
-#![feature(asm_experimental_arch)]
-
-use core::arch::asm;
 
 /// The Graphics Synthesizer video mode, passed to `set_gs_crt`.
 #[repr(i16)]
@@ -35,15 +35,7 @@ pub enum FieldFrameMode {
 
 /// Configure the Graphics Synthesizer's display controller to output a given VideoMode.
 pub fn set_gs_crt(imode: Interlacing, vmode: VideoMode, ffmode: FieldFrameMode) {
-    unsafe {
-        asm!(
-            "syscall",
-            in("$3") 0x2, // v1
-            in("$4") imode as i16, // a0
-            in("$5") vmode as i16, // a1
-            in("$6") ffmode as i16, // a2
-        );
-    }
+    prussia_kernel::set_gs_crt(imode as i16, vmode as i16, ffmode as i16);
 }
 
 /// Exit the program and return to the PS2 browser.
@@ -52,12 +44,5 @@ pub fn set_gs_crt(imode: Interlacing, vmode: VideoMode, ffmode: FieldFrameMode) 
 /// but instead go straight to the browser, meaning you'll need to relaunch PS2Link. Instead, use
 /// `sleep_thread`.
 pub fn exit(return_code: u32) -> ! {
-    unsafe {
-        asm!(
-            "syscall",
-            in("$3") 0x4, // v1
-            in("$4") return_code, // a0
-            options(noreturn),
-        );
-    }
+    prussia_kernel::exit(return_code as i32)
 }

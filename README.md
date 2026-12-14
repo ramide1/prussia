@@ -95,20 +95,38 @@ PCSX2 offers a "Run ELF" option under the System menu, that will let you select 
 
 ## Features
 
-- Startup/bootstrapping crate (`prussia_rt`)
-- Direct Memory Access Controller crate (`prussia_dma` - WIP)
+Prussia now covers the EE-side surface of [ps2sdk](https://github.com/ps2dev/ps2sdk)
+(C reference implementation) in Rust:
 
-## TODO (in rough order)
+- Startup/bootstrapping, COP0, interrupts (`prussia_rt`, incl. loader `argc`/`argv`)
+- EE kernel syscalls: threads, semaphores, event flags, timers/alarms,
+  cache/TLB/OSD wrappers, INTC/DMAC handlers (`prussia_kernel`)
+- Global allocator over the EE heap (+ C ABI `malloc` family) (`prussia_alloc`)
+- DMAC: GIF/VIF/SIF/IPU/SPRAM channels with ownership-typed transfers (`prussia_dma`)
+- INTC MMIO (`prussia_intc`), EE debug port + SIO serial + shared panic handler (`prussia_debug`)
+- SIFCMD transport + RPC client, IOP bootstrap (loadfile/iopheap/reset) (`prussia_sif`)
+- File I/O client over the IOP fileio server (`prussia_fileio`)
+- GS display init, VRAM allocator, GIF packed-mode packets, vsync (`prussia_gs`)
+- Peripheral clients: pad (OLD+NEW padman protocols), CDVD, memory card via fileio,
+  poweroff, SDR/SPU2 remote (`prussia_pad`, `prussia_devices`, `prussia_sdr`)
+- Generated peripheral access crate from `ps2.xml` (`playstation2-pac-rs`, via `make gen_svd`)
+- `biostation`: work-in-progress free BIOS replacement (separate effort)
+- `hello-rs`: example/smoke binaries per subsystem (`src/bin/*_sample.rs`)
 
-- GS Interface (GIF) to Graphics Synthesizer - requires `prussia_dma`
-- SBUS Interface (SIF) to Input/Output Processor - requires `prussia_dma`
-  - Console I/O - requires SIF
-  - Controller I/O - requires SIF
-  - Sound Output - requires SIF
-  - Memory Card I/O - requires SIF
-  - DEV9 (hard disk/ethernet controller) I/O - requires SIF
-    - Ethernet I/O - requires DEV9
-    - Hard Disk I/O - requires DEV9
-- VU Interface 0 (VIF0) to Vector Unit 0 - requires `prussia_dma`
-- VU Interface 1 (VIF1) to Vector Unit 1 - requires `prussia_dma`
-- Image Processing Unit - requires `prussia_dma`
+Build (nightly Rust + MIPS GNU binutils on PATH, see `.github/actions/setup-build-env`):
+
+```sh
+cargo build --release -p hello-rs
+cargo build --release -p biostation
+```
+
+Specifications and the capability audit against ps2sdk live in `spec/`
+(start with `spec/capability-map.md`); implementation plan in `tasks/`.
+
+## Still TODO (V2)
+
+- IOP modules written in Rust (IOP currently reuses ROM/ps2sdk `.irx` modules)
+- VU0/VU1 microcode + `libvux`, `font`, `mpeg`/IPU, `erl` relocatable ELF loader
+- Networking (`tcpip`/`netman`), HDD/DEV9, audsrv streaming
+- EE-side RPC servers (callbacks), `lab`/`erl-loader` equivalents
+- Completing `biostation` into a bootable BIOS

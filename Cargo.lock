@@ -73,9 +73,18 @@ name = "hello-rs"
 version = "0.1.0"
 dependencies = [
  "panic-halt",
+ "prussia_alloc",
  "prussia_bios",
+ "prussia_debug",
+ "prussia_devices",
  "prussia_dma",
+ "prussia_fileio",
+ "prussia_gs",
+ "prussia_kernel",
+ "prussia_pad",
  "prussia_rt",
+ "prussia_sdr",
+ "prussia_sif",
 ]
 
 [[package]]
@@ -92,12 +101,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "prussia_alloc"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_rt",
+]
+
+[[package]]
 name = "prussia_bios"
 version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+]
 
 [[package]]
 name = "prussia_debug"
 version = "0.1.0"
+
+[[package]]
+name = "prussia_devices"
+version = "0.1.0"
+dependencies = [
+ "prussia_fileio",
+ "prussia_kernel",
+ "prussia_sif",
+]
 
 [[package]]
 name = "prussia_dma"
@@ -108,10 +137,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "prussia_fileio"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_rt",
+ "prussia_sif",
+]
+
+[[package]]
+name = "prussia_gs"
+version = "0.1.0"
+dependencies = [
+ "aligned",
+ "prussia_dma",
+ "prussia_kernel",
+ "prussia_rt",
+]
+
+[[package]]
 name = "prussia_intc"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "prussia_kernel"
+version = "0.1.0"
+dependencies = [
+ "prussia_rt",
+]
+
+[[package]]
+name = "prussia_pad"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_sif",
 ]
 
 [[package]]
@@ -120,6 +183,22 @@ version = "0.4.2"
 dependencies = [
  "bitflags",
  "r0",
+]
+
+[[package]]
+name = "prussia_sdr"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_sif",
+]
+
+[[package]]
+name = "prussia_sif"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_rt",
 ]
 
 [[package]]

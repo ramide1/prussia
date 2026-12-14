@@ -1,0 +1,12 @@
+[package]
+name = "prussia_kernel"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+
+[dependencies]
+prussia_rt = { path = "../prussia_rt" }
+
+[features]
+# thread::spawn (Box-based closures); requires a global allocator in the final binary
+spawn = []

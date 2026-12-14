@@ -1,0 +1,16 @@
+# Standalone workspace: enabling prussia_kernel's `spawn` feature must
+# not force a global allocator onto the other sample binaries.
+[workspace]
+
+[package]
+name = "spawn-sample"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+
+[dependencies]
+panic-halt = "0.2.0"
+prussia_alloc = { path = "../prussia_alloc" }
+prussia_debug = { path = "../prussia_debug" }
+prussia_kernel = { path = "../prussia_kernel", features = ["spawn"] }
+prussia_rt = { path = "../prussia_rt" }
