@@ -18,6 +18,7 @@ prussia_gs = { path = "../prussia_gs" }
 prussia_pad = { path = "../prussia_pad" }
 prussia_sdr = { path = "../prussia_sdr" }
 prussia_kernel = { path = "../prussia_kernel" }
+prussia-net = { path = "../prussia_net" }
 prussia_libc = { path = "../prussia_libc" }
 prussia_sif = { path = "../prussia_sif" }
 prussia_rt = { path = "../prussia_rt" }

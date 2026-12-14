@@ -378,6 +378,14 @@ const fn lo16(addr: u32) -> u32 {
     0x3631_0000 | ((addr) & 0xffff)
 }
 
+/// Environment note (verified on PCSX2): the pattern matches
+/// and the stub installs, but invoking RPC 6 through it hangs
+/// PCSX2's HLE loadfile/modload (its exports differ from the
+/// retail layout the stub was written for). PCSX2's LOADFILE
+/// supports LoadModuleBuffer natively, so the patch is
+/// unnecessary there; on retail BIOS with an old LOADFILE it is
+/// the upstream-proven path.
+///
 /// `sbv_patch_enable_lmb`: enable the LoadModuleBuffer RPC
 /// (call 6) in the stock LOADFILE dispatcher by installing a
 /// stub (vendored from ps2sdk, AFL 2.0) on the IOP and patching

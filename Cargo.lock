@@ -75,6 +75,7 @@ dependencies = [
  "aligned",
  "panic-halt",
  "prussia-erl",
+ "prussia-net",
  "prussia_alloc",
  "prussia_bios",
  "prussia_debug",
@@ -109,6 +110,15 @@ version = "0.1.0"
 dependencies = [
  "prussia_fileio",
  "prussia_kernel",
+]
+
+[[package]]
+name = "prussia-net"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_rt",
+ "prussia_sif",
 ]
 
 [[package]]

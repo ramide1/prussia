@@ -19,3 +19,8 @@ binaries here were built from ps2sdk sources with the ps2dev Docker image:
     'apk add --no-cache make gcc musl-dev; cd /ps2sdk-src/iop/<mod> && make'
 
 prussietest.irx: same command with the testmod dir mounted at /src.
+- ps2dev9.irx       : ps2sdk iop/dev9/dev9
+- netman.irx        : ps2sdk iop/network/netman
+- smap-ps2ip.irx    : ps2sdk iop/network/smap-ps2ip (built as smap-ps2ip.irx)
+- ps2ips.irx        : ps2sdk iop/tcpip/tcpips
+  (network modules built with the same Docker recipe; see prussia_net)
