@@ -1,5 +1,6 @@
-//! CDVD client (ps2sdk `libcdvd` subset: init/disk-ready/search,
-//! synchronous sector reads, tray control, disk type).
+//! CDVD client (ps2sdk `libcdvd`: init/disk-ready/search,
+//! synchronous sector reads, tray control, disk type, and the
+//! EE callback thread for asynchronous command completion).
 
 use core::convert::TryInto;
 
@@ -91,6 +92,45 @@ pub mod media {
 pub const READY: i32 = 2;
 /// Drive busy/not ready (`SCECdNotReady`).
 pub const NOT_READY: i32 = 6;
+/// Callback reason: data ready (`CdlDataReady`).
+pub const DATA_READY: i32 = 1;
+/// Callback reason: command complete (`SCECdComplete`).
+pub const COMPLETE: i32 = 2;
+/// Callback reason: error detected (`CdlDiskError`).
+pub const DISK_ERROR: i32 = 5;
+
+/// EE callback invoked from the callback thread with a
+/// `SCECdvdInterruptCode` reason (`sceCdCBFunc`).
+pub type CallbackFunc = fn(i32);
+
+static mut CB_FUNC: Option<CallbackFunc> = None;
+static mut CB_SEMA_ID: i32 = 0;
+static mut CB_THREAD_ID: i32 = 0;
+static mut CB_REASON: i32 = 0;
+
+extern "C" fn cd_callback_loop(_arg: *mut core::ffi::c_void) -> ! {
+    loop {
+        let sema_id = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CB_SEMA_ID)) };
+        if sema_id == 0 {
+            prussia_kernel::thread::exit_thread();
+        }
+        let sema = unsafe { prussia_kernel::sema::Sema::from_id(sema_id) };
+        let _ = sema.wait();
+        // Sema::from_id takes ownership; keep the kernel semaphore
+        // alive for the next iteration.
+        core::mem::forget(sema);
+        let reason = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CB_REASON)) };
+        if reason == -1 {
+            prussia_kernel::thread::exit_thread();
+        }
+        let func = unsafe { core::ptr::read_volatile(core::ptr::addr_of!(CB_FUNC)) };
+        if let Some(f) = func {
+            if reason != 0 {
+                f(reason);
+            }
+        }
+    }
+}
 
 /// `sceCdlFILE` (32 bytes, libcdvd-common.h).
 #[repr(C)]
@@ -117,6 +157,16 @@ impl CdFile {
 const SERVER_SEARCHFILE: i32 = 0x8000_0597u32 as i32;
 
 fn cd_end_callback(token: &mut prussia_kernel::InInterrupt, param: *mut core::ffi::c_void) {
+    // libcdvd's generic callback: record the completion reason,
+    // wake the EE callback thread (if any), then signal the
+    // waiting synchronous reader.
+    unsafe {
+        core::ptr::write_volatile(core::ptr::addr_of_mut!(CB_REASON), COMPLETE);
+        let cb_sema = core::ptr::read_volatile(core::ptr::addr_of!(CB_SEMA_ID));
+        if cb_sema != 0 {
+            let _ = prussia_kernel::sema::i_signal_sema(token, cb_sema);
+        }
+    }
     let sema_id = param as i32;
     let _ = prussia_kernel::sema::i_signal_sema(token, sema_id);
 }
@@ -270,6 +320,53 @@ impl Cdvd {
             name: raw[8..24].try_into().unwrap(),
             date: raw[24..32].try_into().unwrap(),
         }))
+    }
+
+    /// Start the EE callback thread (`sceCdInitEeCB` equivalent)
+    /// on the caller-provided `stack`; returns its thread id.
+    /// Calling again only changes the thread priority, as in
+    /// libcdvd. Completion of async reads is dispatched to the
+    /// registered [`CallbackFunc`] from this thread.
+    pub fn init_callback_thread(&mut self, priority: i32, stack: &'static mut [u8]) -> Result<i32> {
+        unsafe {
+            let existing = core::ptr::read_volatile(core::ptr::addr_of!(CB_THREAD_ID));
+            if existing != 0 {
+                let thread = prussia_kernel::thread::Thread::from_id(existing);
+                let result = thread.change_priority(priority);
+                core::mem::forget(thread);
+                result.map_err(|e| SifError(e.0))?;
+                return Ok(existing);
+            }
+        }
+        let sema = prussia_kernel::sema::Sema::create(prussia_kernel::sema::SemaConfig::signalling())
+            .map_err(|e| SifError(e.0))?;
+        let sema_id = sema.id();
+        core::mem::forget(sema);
+        unsafe {
+            core::ptr::write_volatile(core::ptr::addr_of_mut!(CB_SEMA_ID), sema_id);
+        }
+        let thread = prussia_kernel::thread::Thread::create(cd_callback_loop, stack, priority)
+            .map_err(|e| SifError(e.0))?;
+        let thread_id = thread.id();
+        thread
+            .start(core::ptr::null_mut())
+            .map_err(|e| SifError(e.0))?;
+        core::mem::forget(thread);
+        unsafe {
+            core::ptr::write_volatile(core::ptr::addr_of_mut!(CB_THREAD_ID), thread_id);
+        }
+        Ok(thread_id)
+    }
+
+    /// Register (or clear, with `None`) the EE completion
+    /// callback; returns the previously registered function
+    /// (`sceCdCallback` equivalent).
+    pub fn set_callback(&mut self, func: Option<CallbackFunc>) -> Option<CallbackFunc> {
+        unsafe {
+            let old = core::ptr::read_volatile(core::ptr::addr_of!(CB_FUNC));
+            core::ptr::write_volatile(core::ptr::addr_of_mut!(CB_FUNC), func);
+            old
+        }
     }
 
     fn bind_client(slot: &mut Option<Client>, sid: i32) -> Result<&mut Client> {
