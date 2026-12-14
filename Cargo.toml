@@ -16,6 +16,7 @@ members = [
     "prussia_intc",
     "prussia_rt",
     "prussia_iop_rt",
+    "prussia_iop_kernel",
     "playstation2-pac-rs"
 ]
 

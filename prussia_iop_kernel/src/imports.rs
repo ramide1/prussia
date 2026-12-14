@@ -1,0 +1,245 @@
+//! Raw IOP kernel/library imports (IRX import tables + `extern "C"`
+//! declarations). Every function here is the C ps2sdk kernel function
+//! of the same name; the safe wrappers in sibling modules document
+//! the mapping. Ordinals and table versions mirror the ps2sdk
+//! headers (`iop/system/{threadman,intrman,loadcore,sysmem}/include`).
+
+use core::ffi::{c_int, c_uint, c_void};
+
+/// `iop_sys_clock_t` (thbase.h): 64-bit kernel system clock.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SysClock {
+    /// Low word.
+    pub lo: u32,
+    /// High word.
+    pub hi: u32,
+}
+
+extern "C" {
+    // ---- thbase (threadman) ----
+    /// `CreateThread` (thbase ordinal 4).
+    pub fn CreateThread(param: *mut c_void) -> c_int;
+    /// `DeleteThread` (5).
+    pub fn DeleteThread(thread_id: c_int) -> c_int;
+    /// `StartThread` (6).
+    pub fn StartThread(thread_id: c_int, param: *mut c_void) -> c_int;
+    /// `ExitThread` (8): never returns.
+    pub fn ExitThread() -> !;
+    /// `ExitDeleteThread` (9): never returns.
+    pub fn ExitDeleteThread() -> !;
+    /// `ChangeThreadPriority` (14).
+    pub fn ChangeThreadPriority(thread_id: c_int, priority: c_int) -> c_int;
+    /// `GetThreadId` (20).
+    pub fn GetThreadId() -> c_int;
+    /// `SleepThread` (24).
+    pub fn SleepThread() -> c_int;
+    /// `WakeupThread` (25).
+    pub fn WakeupThread(thread_id: c_int) -> c_int;
+    /// `iWakeupThread` (26).
+    pub fn iWakeupThread(thread_id: c_int) -> c_int;
+    /// `DelayThread` (33): suspend the calling thread for `usec`.
+    pub fn DelayThread(usec: c_uint) -> c_int;
+    /// `GetSystemTime` (34).
+    pub fn GetSystemTime(sys_clock: *mut SysClock) -> c_int;
+    /// `SetAlarm` (35).
+    pub fn SetAlarm(
+        sys_clock: *const SysClock,
+        alarm_cb: extern "C" fn(*mut c_void) -> c_uint,
+        arg: *mut c_void,
+    ) -> c_int;
+    /// `iSetAlarm` (36).
+    pub fn iSetAlarm(
+        sys_clock: *const SysClock,
+        alarm_cb: extern "C" fn(*mut c_void) -> c_uint,
+        arg: *mut c_void,
+    ) -> c_int;
+    /// `CancelAlarm` (37).
+    pub fn CancelAlarm(alarm_cb: extern "C" fn(*mut c_void) -> c_uint, arg: *mut c_void) -> c_int;
+    /// `iCancelAlarm` (38).
+    pub fn iCancelAlarm(alarm_cb: extern "C" fn(*mut c_void) -> c_uint, arg: *mut c_void) -> c_int;
+    /// `USec2SysClock` (39).
+    pub fn USec2SysClock(usec: c_uint, sys_clock: *mut SysClock);
+    /// `SysClock2USec` (40).
+    pub fn SysClock2USec(sys_clock: *const SysClock, sec: *mut c_uint, usec: *mut c_uint);
+    /// `GetSystemStatusFlag` (41).
+    pub fn GetSystemStatusFlag() -> c_int;
+
+    // ---- thsemap ----
+    /// `CreateSema` (thsemap ordinal 4). Param is `iop_sema_t*`.
+    pub fn CreateSema(param: *const c_void) -> c_int;
+    /// `DeleteSema` (5).
+    pub fn DeleteSema(sema_id: c_int) -> c_int;
+    /// `SignalSema` (6).
+    pub fn SignalSema(sema_id: c_int) -> c_int;
+    /// `iSignalSema` (7).
+    pub fn iSignalSema(sema_id: c_int) -> c_int;
+    /// `WaitSema` (8).
+    pub fn WaitSema(sema_id: c_int) -> c_int;
+    /// `PollSema` (9).
+    pub fn PollSema(sema_id: c_int) -> c_int;
+
+    // ---- thevent ----
+    /// `CreateEventFlag` (thevent ordinal 4). Param is `iop_event_t*`.
+    pub fn CreateEventFlag(param: *const c_void) -> c_int;
+    /// `DeleteEventFlag` (5).
+    pub fn DeleteEventFlag(ef_id: c_int) -> c_int;
+    /// `SetEventFlag` (6).
+    pub fn SetEventFlag(ef_id: c_int, bits: c_uint) -> c_int;
+    /// `iSetEventFlag` (7).
+    pub fn iSetEventFlag(ef_id: c_int, bits: c_uint) -> c_int;
+    /// `ClearEventFlag` (8).
+    pub fn ClearEventFlag(ef_id: c_int, bits: c_uint) -> c_int;
+    /// `iClearEventFlag` (9).
+    pub fn iClearEventFlag(ef_id: c_int, bits: c_uint) -> c_int;
+    /// `WaitEventFlag` (10).
+    pub fn WaitEventFlag(ef_id: c_int, bits: c_uint, wait_type: c_int, resbits: *mut c_uint) -> c_int;
+    /// `PollEventFlag` (11).
+    pub fn PollEventFlag(ef_id: c_int, bits: c_uint, wait_type: c_int, resbits: *mut c_uint) -> c_int;
+
+    // ---- thmsgbx ----
+    /// `CreateMbx` (thmsgbx ordinal 4). Param is `iop_mbx_t*`.
+    pub fn CreateMbx(param: *const c_void) -> c_int;
+    /// `DeleteMbx` (5).
+    pub fn DeleteMbx(mbx_id: c_int) -> c_int;
+    /// `SendMbx` (6).
+    pub fn SendMbx(mbx_id: c_int, msg: *mut c_void) -> c_int;
+    /// `iSendMbx` (7).
+    pub fn iSendMbx(mbx_id: c_int, msg: *mut c_void) -> c_int;
+    /// `ReceiveMbx` (8).
+    pub fn ReceiveMbx(mbx_id: c_int, msg: *mut *mut c_void, flag: c_int) -> c_int;
+    /// `PollMbx` (9).
+    pub fn PollMbx(mbx_id: c_int, msg: *mut *mut c_void) -> c_int;
+
+    // ---- intrman ----
+    /// `RegisterIntrHandler` (intrman ordinal 4).
+    pub fn RegisterIntrHandler(irq: c_int, mode: c_int, handler: *const c_void, arg: *mut c_void) -> c_int;
+    /// `ReleaseIntrHandler` (5).
+    pub fn ReleaseIntrHandler(irq: c_int, handler: *const c_void, arg: *mut c_void) -> c_int;
+    /// `EnableIntr` (6).
+    pub fn EnableIntr(irq: c_int) -> c_int;
+    /// `DisableIntr` (7).
+    pub fn DisableIntr(irq: c_int) -> c_int;
+    /// `CpuSuspendIntr` (17).
+    pub fn CpuSuspendIntr(state: *mut c_int) -> c_int;
+    /// `CpuResumeIntr` (18).
+    pub fn CpuResumeIntr(state: c_int) -> c_int;
+
+    // ---- loadcore ----
+    /// `FlushIcache` (loadcore ordinal 4).
+    pub fn FlushIcache() -> c_int;
+    /// `FlushDcache` (5).
+    pub fn FlushDcache() -> c_int;
+
+    // ---- sysmem ----
+    /// `AllocSysMemory` (sysmem ordinal 4).
+    pub fn AllocSysMemory(mode: c_int, size: c_int, ptr: *mut c_void) -> *mut c_void;
+    /// `FreeSysMemory` (5).
+    pub fn FreeSysMemory(ptr: *mut c_void) -> c_int;
+    /// `QueryMemSize` (6).
+    pub fn QueryMemSize() -> c_uint;
+    /// `QueryMaxFreeMemSize` (7).
+    pub fn QueryMaxFreeMemSize() -> c_uint;
+    /// `QueryTotalFreeMemSize` (8).
+    pub fn QueryTotalFreeMemSize() -> c_uint;
+    /// `Kprintf` (14): IOP kernel printf (variadic).
+    pub fn Kprintf(fmt: *const u8, ...) -> c_int;
+}
+
+// IRX import tables. Each stub word pair encodes (jr $ra, ordinal);
+// the loadcore patches the jump word at load time.
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_thbase\n_imp_thbase:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"thbase\\0\\0\"\n",
+    ".globl CreateThread\nCreateThread:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl DeleteThread\nDeleteThread:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl StartThread\nStartThread:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl ExitThread\nExitThread:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl ExitDeleteThread\nExitDeleteThread:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl ChangeThreadPriority\nChangeThreadPriority:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl GetThreadId\nGetThreadId:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl SleepThread\nSleepThread:\n.word 0x03e00008\n.word 0x24000018\n",
+    ".globl WakeupThread\nWakeupThread:\n.word 0x03e00008\n.word 0x24000019\n",
+    ".globl iWakeupThread\niWakeupThread:\n.word 0x03e00008\n.word 0x2400001a\n",
+    ".globl DelayThread\nDelayThread:\n.word 0x03e00008\n.word 0x24000021\n",
+    ".globl GetSystemTime\nGetSystemTime:\n.word 0x03e00008\n.word 0x24000022\n",
+    ".globl SetAlarm\nSetAlarm:\n.word 0x03e00008\n.word 0x24000023\n",
+    ".globl iSetAlarm\niSetAlarm:\n.word 0x03e00008\n.word 0x24000024\n",
+    ".globl CancelAlarm\nCancelAlarm:\n.word 0x03e00008\n.word 0x24000025\n",
+    ".globl iCancelAlarm\niCancelAlarm:\n.word 0x03e00008\n.word 0x24000026\n",
+    ".globl USec2SysClock\nUSec2SysClock:\n.word 0x03e00008\n.word 0x24000027\n",
+    ".globl SysClock2USec\nSysClock2USec:\n.word 0x03e00008\n.word 0x24000028\n",
+    ".globl GetSystemStatusFlag\nGetSystemStatusFlag:\n.word 0x03e00008\n.word 0x24000029\n",
+    ".word 0, 0\n",
+);
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_thsemap\n_imp_thsemap:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0102\n.short 0\n.ascii \"thsemap\\0\"\n",
+    ".globl CreateSema\nCreateSema:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl DeleteSema\nDeleteSema:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl SignalSema\nSignalSema:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl iSignalSema\niSignalSema:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl WaitSema\nWaitSema:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl PollSema\nPollSema:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".word 0, 0\n",
+);
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_thevent\n_imp_thevent:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"thevent\\0\"\n",
+    ".globl CreateEventFlag\nCreateEventFlag:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl DeleteEventFlag\nDeleteEventFlag:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl SetEventFlag\nSetEventFlag:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl iSetEventFlag\niSetEventFlag:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl ClearEventFlag\nClearEventFlag:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl iClearEventFlag\niClearEventFlag:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl WaitEventFlag\nWaitEventFlag:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl PollEventFlag\nPollEventFlag:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".word 0, 0\n",
+);
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_thmsgbx\n_imp_thmsgbx:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"thmsgbx\\0\"\n",
+    ".globl CreateMbx\nCreateMbx:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl DeleteMbx\nDeleteMbx:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl SendMbx\nSendMbx:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl iSendMbx\niSendMbx:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl ReceiveMbx\nReceiveMbx:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl PollMbx\nPollMbx:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".word 0, 0\n",
+);
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_intrman\n_imp_intrman:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0102\n.short 0\n.ascii \"intrman\\0\"\n",
+    ".globl RegisterIntrHandler\nRegisterIntrHandler:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl ReleaseIntrHandler\nReleaseIntrHandler:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl EnableIntr\nEnableIntr:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl DisableIntr\nDisableIntr:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl CpuSuspendIntr\nCpuSuspendIntr:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl CpuResumeIntr\nCpuResumeIntr:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".word 0, 0\n",
+);
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_loadcore\n_imp_loadcore:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"loadcore\"\n",
+    ".globl FlushIcache\nFlushIcache:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl FlushDcache\nFlushDcache:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".word 0, 0\n",
+);
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_sysmem\n_imp_sysmem:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"sysmem\\0\\0\"\n",
+    ".globl AllocSysMemory\nAllocSysMemory:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl FreeSysMemory\nFreeSysMemory:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl QueryMemSize\nQueryMemSize:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl QueryMaxFreeMemSize\nQueryMaxFreeMemSize:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl QueryTotalFreeMemSize\nQueryTotalFreeMemSize:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl Kprintf\nKprintf:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".word 0, 0\n",
+);

@@ -165,6 +165,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "prussia_iop_kernel"
+version = "0.1.0"
+dependencies = [
+ "prussia_iop_rt",
+]
+
+[[package]]
 name = "prussia_iop_rt"
 version = "0.1.0"
 dependencies = [

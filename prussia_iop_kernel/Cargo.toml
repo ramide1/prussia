@@ -1,0 +1,22 @@
+[package]
+name = "prussia_iop_kernel"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Safe Rust wrappers over the IOP kernel (threadman/thsemap/thevent/timrman/intrman/sysmem/loadcore) for Rust PS2 IOP modules"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt" }
+
+[features]
+# Enables `thread::spawn` (needs the `alloc` crate + a global allocator
+# installed by the module binary, as on EE).
+spawn = []
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
