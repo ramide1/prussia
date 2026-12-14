@@ -1,4 +1,5 @@
-//! CDVD client (ps2sdk `sceCdInit`/`sceCdDiskReady` subset).
+//! CDVD client (ps2sdk `libcdvd` subset: init/disk-ready/search,
+//! synchronous sector reads, tray control, disk type).
 
 use core::convert::TryInto;
 
@@ -7,6 +8,84 @@ use prussia_sif::{Result, SifError, E_RPC_BIND};
 
 const SERVER_INIT: i32 = 0x8000_0592u32 as i32;
 const SERVER_DISK_READY: i32 = 0x8000_059au32 as i32;
+const SERVER_NCMD: i32 = 0x8000_0595u32 as i32;
+const SERVER_SCMD: i32 = 0x8000_0593u32 as i32;
+/// `CD_NCMD_READ` (ncmd.c).
+const NCMD_READ: i32 = 0x01;
+/// `CD_SCMD_GETDISKTYPE`.
+const SCMD_GET_DISK_TYPE: i32 = 0x03;
+/// `CD_SCMD_TRAYREQ`.
+const SCMD_TRAY_REQ: i32 = 0x05;
+
+/// Sector size modes (`SCECdSecS*` in libcdvd-common.h).
+pub mod sector_size {
+    /// 2048-byte user data sectors.
+    pub const S2048: u8 = 0;
+    /// 2328-byte sectors.
+    pub const S2328: u8 = 1;
+    /// 2340-byte sectors.
+    pub const S2340: u8 = 2;
+}
+
+/// Spin control values (`SCECdSpin*`).
+pub mod spin {
+    /// Standard speed.
+    pub const STM: u8 = 0;
+    /// Nominal speed.
+    pub const NOM: u8 = 1;
+}
+
+/// Read mode (`sceCdRMode` in libcdvd-common.h).
+#[derive(Clone, Copy, Debug)]
+pub struct CdRMode {
+    /// Retry count on read errors.
+    pub trycount: u8,
+    /// Spin control (`spin::*`).
+    pub spindlctrl: u8,
+    /// Sector size (`sector_size::*`).
+    pub datapattern: u8,
+}
+
+impl Default for CdRMode {
+    fn default() -> Self {
+        Self {
+            trycount: 0,
+            spindlctrl: spin::STM,
+            datapattern: sector_size::S2048,
+        }
+    }
+}
+
+impl CdRMode {
+    /// Bytes per sector for this mode's pattern.
+    pub fn sector_bytes(&self) -> usize {
+        match self.datapattern {
+            sector_size::S2328 => 2328,
+            sector_size::S2340 => 2340,
+            _ => 2048,
+        }
+    }
+}
+
+/// Disk media types (`SCECd*` media enum in libcdvd-common.h).
+pub mod media {
+    /// PS1 CD (`SCECdPSCD`).
+    pub const PS1_CD: i32 = 0x10;
+    /// PS1 CD with CDDA (`SCECdPSCDDA`).
+    pub const PS1_CDDA: i32 = 0x11;
+    /// PS2 CD (`SCECdPS2CD`).
+    pub const PS2_CD: i32 = 0x12;
+    /// PS2 CD with CDDA (`SCECdPS2CDDA`).
+    pub const PS2_CDDA: i32 = 0x13;
+    /// PS2 DVD (`SCECdPS2DVD`).
+    pub const PS2_DVD: i32 = 0x14;
+    /// DVD-VR (`SCECdDVDVR`).
+    pub const DVD_VR: i32 = 0xFC;
+    /// CDDA disc (`SCECdCDDA`).
+    pub const CDDA: i32 = 0xFD;
+    /// DVD Video (`SCECdDVDV`).
+    pub const DVD_VIDEO: i32 = 0xFE;
+}
 
 /// Drive ready result (`SCECdComplete`).
 pub const READY: i32 = 2;
@@ -37,11 +116,18 @@ impl CdFile {
 
 const SERVER_SEARCHFILE: i32 = 0x8000_0597u32 as i32;
 
+fn cd_end_callback(token: &mut prussia_kernel::InInterrupt, param: *mut core::ffi::c_void) {
+    let sema_id = param as i32;
+    let _ = prussia_kernel::sema::i_signal_sema(token, sema_id);
+}
+
 /// CDVD client bound to the IOP CDVD servers.
 pub struct Cdvd {
     init_client: Client,
     disk_ready_client: Option<Client>,
     search_client: Option<Client>,
+    ncmd_client: Option<Client>,
+    scmd_client: Option<Client>,
     cdvdfsv_version: i32,
     cdvdman_version: i32,
 }
@@ -76,6 +162,8 @@ impl Cdvd {
             init_client: client,
             disk_ready_client: None,
             search_client: None,
+            ncmd_client: None,
+            scmd_client: None,
             cdvdfsv_version: word(1),
             cdvdman_version: word(2),
         })
@@ -182,5 +270,95 @@ impl Cdvd {
             name: raw[8..24].try_into().unwrap(),
             date: raw[24..32].try_into().unwrap(),
         }))
+    }
+
+    fn bind_client(slot: &mut Option<Client>, sid: i32) -> Result<&mut Client> {
+        if slot.is_none() {
+            let mut c = None;
+            for _ in 0..2000 {
+                let cl = Client::bind(sid)?;
+                if cl.server_bound() {
+                    c = Some(cl);
+                    break;
+                }
+            }
+            *slot = Some(match c {
+                Some(c) => c,
+                None => return Err(SifError(E_RPC_BIND)),
+            });
+        }
+        Ok(slot.as_mut().unwrap())
+    }
+
+    /// Synchronous sector read (`sceCdRead` via async n-cmd + sema):
+    /// reads `sectors` sectors starting at `lbn` into `buf` (IOP DMA
+    /// target, must be 64-byte aligned and at least
+    /// `sectors * mode.sector_bytes()` long) and waits for completion.
+    /// Returns 1 on completion (sceCdRead's async-accept value).
+    pub fn read_sync(&mut self, lbn: u32, sectors: u32, buf: &mut [u8], mode: &CdRMode) -> Result<i32> {
+        if buf.as_ptr() as usize % 64 != 0 {
+            return Err(SifError(-1));
+        }
+        let need = sectors as usize * mode.sector_bytes();
+        if buf.len() < need {
+            return Err(SifError(-1));
+        }
+        static mut READ_DATA: [u32; 6] = [0; 6];
+        static mut INTR_DATA: [u32; 8] = [0; 8];
+        static mut CUR_POS: u32 = 0;
+        static mut RECV4: [u8; 4] = [0; 4];
+        let sema = prussia_kernel::sema::Sema::create(prussia_kernel::sema::SemaConfig::signalling())
+            .map_err(|e| SifError(e.0))?;
+        {
+            let rd = unsafe { &mut *core::ptr::addr_of_mut!(READ_DATA) };
+            rd[0] = lbn;
+            rd[1] = sectors;
+            rd[2] = buf.as_ptr() as u32;
+            rd[3] = mode.trycount as u32 | ((mode.spindlctrl as u32) << 8) | ((mode.datapattern as u32) << 16);
+            rd[4] = unsafe { core::ptr::addr_of_mut!(INTR_DATA) as u32 };
+            rd[5] = unsafe { core::ptr::addr_of_mut!(CUR_POS) as u32 };
+            unsafe { *core::ptr::addr_of_mut!(CUR_POS) = 0; }
+        }
+        prussia_kernel::sync_dcache(buf.as_ptr(), unsafe { buf.as_ptr().add(need) });
+        let send = unsafe {
+            core::slice::from_raw_parts(core::ptr::addr_of!(READ_DATA) as *const u8, 24)
+        };
+        let recv = unsafe {
+            core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV4) as *mut u8, 4)
+        };
+        let client = Self::bind_client(&mut self.ncmd_client, SERVER_NCMD)?;
+        client.call_async(NCMD_READ, send, recv, Some(cd_end_callback), sema.id() as *mut core::ffi::c_void)?;
+        sema.wait().map_err(|e| SifError(e.0))?;
+        prussia_kernel::invalid_dcache(buf.as_ptr(), unsafe { buf.as_ptr().add(need) });
+        Ok(1)
+    }
+
+    /// Tray request (`sceCdTrayReq`, SCMD): `param` 0=open/1=close
+    /// style codes per libcdvd; returns `(result, tray_state)`.
+    pub fn tray_req(&mut self, param: i32) -> Result<(i32, u32)> {
+        static mut RECV8: [u8; 8] = [0; 8];
+        let recv = unsafe {
+            core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV8) as *mut u8, 8)
+        };
+        let client = Self::bind_client(&mut self.scmd_client, SERVER_SCMD)?;
+        client.call(SCMD_TRAY_REQ, &param.to_ne_bytes(), recv)?;
+        prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(8) });
+        let raw = unsafe { *core::ptr::addr_of!(RECV8) };
+        let result = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        let traychk = u32::from_ne_bytes([raw[4], raw[5], raw[6], raw[7]]);
+        Ok((result, traychk))
+    }
+
+    /// Disc media type (`sceCdGetDiskType`, SCMD): one of `media::*`
+    /// or a negative kernel error.
+    pub fn get_disk_type(&mut self) -> Result<i32> {
+        static mut RECV4: [u8; 4] = [0; 4];
+        let recv = unsafe {
+            core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV4) as *mut u8, 4)
+        };
+        let client = Self::bind_client(&mut self.scmd_client, SERVER_SCMD)?;
+        client.call(SCMD_GET_DISK_TYPE, &[], recv)?;
+        prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(4) });
+        Ok(i32::from_ne_bytes(unsafe { *core::ptr::addr_of!(RECV4) }))
     }
 }

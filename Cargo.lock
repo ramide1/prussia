@@ -189,6 +189,7 @@ dependencies = [
 name = "prussia_pad"
 version = "0.1.0"
 dependencies = [
+ "prussia_fileio",
  "prussia_kernel",
  "prussia_sif",
 ]

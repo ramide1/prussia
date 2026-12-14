@@ -5,7 +5,8 @@ use core::fmt::Write;
 
 extern crate panic_halt;
 
-use prussia_devices::{cdvd::Cdvd, mc, poweroff::Poweroff};
+use prussia_devices::cdvd::{CdRMode, Cdvd};
+use prussia_devices::{mc, poweroff::Poweroff};
 use prussia_fileio::FileIo;
 
 #[no_mangle]
@@ -29,6 +30,38 @@ fn main() -> ! {
                 }
                 Err(e) => {
                     let _ = writeln!(out, "[devices] disk_ready err: {:?}", e);
+                }
+            }
+            match cd.get_disk_type() {
+                Ok(t) => {
+                    let _ = writeln!(out, "[devices] disk_type=0x{:x}", t);
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[devices] get_disk_type err: {:?}", e);
+                }
+            }
+            match cd.search_file("SYSTEM.CNF") {
+                Ok(Some(f)) => {
+                    let _ = writeln!(out, "[devices] SYSTEM.CNF lsn={} size={}", f.lsn, f.size);
+                    // Read the first sector of the file back.
+                    #[repr(C, align(64))]
+                    struct SectorBuf([u8; 2048]);
+                    static mut SECTOR: SectorBuf = SectorBuf([0; 2048]);
+                    let buf = unsafe { &mut (*core::ptr::addr_of_mut!(SECTOR)).0 };
+                    match cd.read_sync(f.lsn, 1, buf, &CdRMode::default()) {
+                        Ok(_) => {
+                            let _ = writeln!(out, "[devices] read sector0 first8={:02x?}", &buf[..8]);
+                        }
+                        Err(e) => {
+                            let _ = writeln!(out, "[devices] read_sync err: {:?}", e);
+                        }
+                    }
+                }
+                Ok(None) => {
+                    let _ = writeln!(out, "[devices] SYSTEM.CNF not found (no disc?)");
+                }
+                Err(e) => {
+                    let _ = writeln!(out, "[devices] search err: {:?}", e);
                 }
             }
         }
