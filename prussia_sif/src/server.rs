@@ -401,6 +401,25 @@ pub struct ReceiveData {
     pub size: i32,
 }
 
+/// Convenience wrapper for [`get_other_data`] with a fresh
+/// zeroed [`ReceiveData`] (client-side pulls such as the camera
+/// packet fetch, where `src` is the IOP buffer address returned
+/// by the RPC and `dest` is the EE-side buffer).
+pub fn get_other_data_simple(src: *const u8, dest: *mut u8, size: usize) -> Result<()> {
+    let mut rd = ReceiveData {
+        hdr: crate::rpc::RpcHeader {
+            pkt_addr: ptr::null_mut(),
+            rpc_id: 0,
+            sema_id: 0,
+            mode: 0,
+        },
+        src: ptr::null_mut(),
+        dest: ptr::null_mut(),
+        size: 0,
+    };
+    get_other_data(&mut rd, src, dest, size)
+}
+
 /// Pull/push bulk data to the IOP client (`sceSifGetOtherData`, sync).
 /// `src` is an EE address, `dest` an IOP address for EE-server handlers
 /// that need to fetch larger payloads than the inline buffer.

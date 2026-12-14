@@ -1,0 +1,9 @@
+[package]
+name = "prussia_ps2snd"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ramide1@gmail.com>"]
+edition = "2018"
+
+[dependencies]
+prussia_kernel = { path = "../prussia_kernel" }
+prussia_sif = { path = "../prussia_sif" }

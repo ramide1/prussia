@@ -5,6 +5,8 @@ authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
 edition = "2018"
 
 [dependencies]
+prussia_debug = { path = "../prussia_debug" }
 prussia_fileio = { path = "../prussia_fileio" }
 prussia_kernel = { path = "../prussia_kernel" }
+prussia_rt = { path = "../prussia_rt" }
 prussia_sif = { path = "../prussia_sif" }

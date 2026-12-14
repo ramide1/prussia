@@ -22,5 +22,6 @@ prussia_kernel = { path = "../prussia_kernel" }
 prussia-net = { path = "../prussia_net" }
 prussia-mpeg = { path = "../prussia_mpeg" }
 prussia_libc = { path = "../prussia_libc" }
+prussia_ps2snd = { path = "../prussia_ps2snd" }
 prussia_sif = { path = "../prussia_sif" }
 prussia_rt = { path = "../prussia_rt" }

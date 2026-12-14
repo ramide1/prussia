@@ -88,6 +88,7 @@ dependencies = [
  "prussia_kernel",
  "prussia_libc",
  "prussia_pad",
+ "prussia_ps2snd",
  "prussia_rt",
  "prussia_sdr",
  "prussia_sif",
@@ -163,8 +164,10 @@ version = "0.1.0"
 name = "prussia_devices"
 version = "0.1.0"
 dependencies = [
+ "prussia_debug",
  "prussia_fileio",
  "prussia_kernel",
+ "prussia_rt",
  "prussia_sif",
 ]
 
@@ -242,6 +245,14 @@ name = "prussia_pad"
 version = "0.1.0"
 dependencies = [
  "prussia_fileio",
+ "prussia_kernel",
+ "prussia_sif",
+]
+
+[[package]]
+name = "prussia_ps2snd"
+version = "0.1.0"
+dependencies = [
  "prussia_kernel",
  "prussia_sif",
 ]
