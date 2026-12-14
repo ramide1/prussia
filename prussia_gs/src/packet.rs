@@ -5,7 +5,7 @@
 use crate::display::{Framebuffer, Psm};
 use aligned::{Aligned, A16};
 use core::ptr;
-use prussia_dma::{Gif, Transfer};
+use prussia_dma::{Gif, Transfer, Vif1};
 
 /// GIF register ids.
 pub mod gifreg {
@@ -406,6 +406,13 @@ impl Packet {
         self.push(gs_set_texa(0x80, 0, 0x80), gsreg::TEXA);
     }
 
+    /// Set XYOFFSET_1 (drawing context 1) in pixels
+    /// (`draw_primitive_xyoffset`); coordinates are stored 12.4.
+    pub fn set_xyoffset1(&mut self, x_px: u32, y_px: u32) {
+        self.tag_packed(1);
+        self.push(gs_set_xyoffset((x_px as u64) << 4, (y_px as u64) << 4), gsreg::XYOFFSET);
+    }
+
     /// Fill a rectangle with a sprite primitive (sample-style coords:
     /// pixel coords pre-offset by the 2048px GS origin).
     pub fn fill_rect(&mut self, x: u32, y: u32, w: u32, h: u32, r: u8, g: u8, b: u8) {
@@ -559,17 +566,23 @@ impl Packet {
     }
 }
 
-/// Owner of the GIF DMA channel; sends packets and waits for completion.
+/// Owner of the GIF and VIF1 DMA channels; sends packets and
+/// waits for completion. (One `Channels::take()` per program, so
+/// VU1 traffic shares this sender.)
 pub struct GifSender {
     gif: Option<Gif>,
+    vif1: Option<Vif1>,
 }
 
 impl GifSender {
-    /// Take the DMA channels (once) and keep the GIF channel.
+    /// Take the DMA channels (once) and keep the GIF and VIF1 channels.
     pub fn new() -> Option<Self> {
         let channels = prussia_dma::Channels::take()?;
-        let (_, _, gif, _, _, _, _, _, _, _) = channels.split();
-        Some(Self { gif: Some(gif) })
+        let (_, vif1, gif, _, _, _, _, _, _, _) = channels.split();
+        Some(Self {
+            gif: Some(gif),
+            vif1: Some(vif1),
+        })
     }
 
     /// Send a packet over GIF DMA and wait until the transfer completes
@@ -580,6 +593,25 @@ impl GifSender {
         let tx = Transfer::from_mem(gif, packet.as_aligned());
         let (gif, _) = tx.wait();
         self.gif = Some(gif);
+    }
+
+    /// Send a chain-mode image over VIF1 (packet2-style, TTE=1:
+    /// required for VIF1 REF/CNT payload marking to work; see
+    /// `crate::vu::VuPacket`) and wait for completion (the packet
+    /// buffer must not be touched before this returns).
+    pub fn send_vif1_chain(&mut self, image: prussia_dma::ChainImage) {
+        let vif1 = self.vif1.take().expect("VIF1 channel present");
+        let tx = Transfer::<prussia_dma::Vif1, u64>::chain_from_mem_tte(vif1, image, true);
+        let (vif1, _) = tx.wait();
+        self.vif1 = Some(vif1);
+    }
+
+    /// Send a normal-mode VIF1 packet and wait for completion.
+    pub fn send_vif1(&mut self, data: &'static mut Aligned<A16, [u64]>) {
+        let vif1 = self.vif1.take().expect("VIF1 channel present");
+        let tx = Transfer::from_mem(vif1, data);
+        let (vif1, _) = tx.wait();
+        self.vif1 = Some(vif1);
     }
 
     /// Upload a PSM32 texture (`width`x`height` row-major `u32`

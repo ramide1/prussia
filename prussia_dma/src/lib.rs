@@ -267,59 +267,158 @@ impl<DEVICE: devices::Address, T: 'static> Transfer<DEVICE, T> {
 
 /// DMA tag IDs (dma_tags.h).
 pub mod dmatag_id {
-    /// CNT: transfer QWC qwords from ADDR, next tag follows the data.
+    /// REFE: transfer QWC qwords from ADDR, then end.
+    pub const REFE: u64 = 0x00;
+    /// CNT: transfer QWC qwords following the tag, next tag follows the data.
     pub const CNT: u64 = 0x01;
-    /// REF: transfer from ADDR/qwc, next tag immediately follows this tag.
+    /// NEXT: transfer QWC qwords following the tag, next tag at ADDR.
+    pub const NEXT: u64 = 0x02;
+    /// REF: transfer QWC qwords from ADDR, next tag follows this tag.
     pub const REF: u64 = 0x03;
-    /// END: transfer QWC qwords from ADDR, then end.
+    /// END: transfer QWC qwords following the tag, then end.
     pub const END: u64 = 0x07;
 }
 
-/// Build a DMAC tag qword: `DMATAG(QWC, PCE=0, ID, IRQ=0, ADDR, SPR=0)`.
+/// Build a DMAC tag's low 64 bits: `QWC | PCE<<26 | ID<<28 | IRQ<<31 |
+/// ADDR<<32 | SPR<<63` (PCE/IRQ/SPR are 0 here; see ps2sdk
+/// `dma_tag_t`). The tag's upper 64 bits in memory are the first
+/// transferred qword when TTE=1, and must be 0 when TTE=0.
 pub const fn make_dmatag(qwc: u64, id: u64, addr: u64) -> u64 {
-    (qwc & 0xffff) | ((id & 0x7) << 28) | ((addr & 0x7fff_ffff) << 32)
+    (qwc & 0xffff) | ((id & 0x7) << 28) | (((addr & 0x7fff_ffff) & 0xffff_ffff) << 32)
 }
 
 /// A chain-mode DMA image under construction in caller-owned memory.
 ///
-/// Layout written per segment: `[tag][data qwords]`, with REF tags for
-/// all but the last segment and an END tag for the last (patched at
-/// `finish` time by the transfer call). The buffer must be the
-/// `'static` allocation later handed to [`Transfer::chain_from_mem`].
+/// Every tag occupies a full 128 bits in memory
+/// (`[tag_lo][tag_hi]`), as the DMAC fetches 128 bits per tag:
+///
+/// * **TTE=0** ([`ChainImage::new`]): `tag_hi` is 0 and never
+///   reaches the device. CNT/END data follows the tag; REF data
+///   lives at the tag's ADDR and the next tag follows this tag.
+/// * **TTE=1** ([`ChainImage::new_tte`], packet2 style): `tag_hi`
+///   *is* transferred to the device before the QWC qwords, so it
+///   carries the segment's first data qword (e.g. two VIF codes).
+///   CNT/END QWC counts only the qwords *after* `tag_hi`.
+///
+/// Data slices are `&[u64]` (64-bit words): CNT/END data must be a
+/// whole number of 128-bit qwords (even length; odd in TTE mode,
+/// where the first word rides in `tag_hi`), REF payloads likewise
+/// (even length). The buffer must be the `'static` allocation
+/// handed to [`Transfer::chain_from_mem`] /
+/// [`Transfer::chain_from_mem_tte`], and payloads referenced by
+/// REF segments must stay alive until the transfer completes.
 pub struct ChainImage {
     buf: &'static mut Aligned<A16, [u64]>,
     len: usize,
     last_tag: usize,
+    last_id: u64,
     segments: usize,
+    tte: bool,
 }
 
 impl ChainImage {
-    /// Start building into `buf` (contents overwritten segment by segment).
+    /// Start building a TTE=0 chain image in `buf`.
     pub fn new(buf: &'static mut Aligned<A16, [u64]>) -> Self {
         Self {
             buf,
             len: 0,
             last_tag: 0,
+            last_id: 0,
             segments: 0,
+            tte: false,
         }
     }
 
-    /// Append one segment (tag + data). `data` is copied into the image.
-    pub fn push_segment(&mut self, data: &[u64]) {
-        let base = self.buf.as_mut_ptr() as usize;
-        assert!(self.len + 1 + data.len() <= self.buf.len(), "chain image overflow");
-        self.last_tag = self.len;
-        let data_addr = (base + (self.len + 1) * 16) as u64;
-        // CNT (not REF): inline layout [tag][data][tag]... — the next tag
-        // is located after this segment's data. REF would point the DMAC
-        // at the data itself as the next tag.
-        let tag = make_dmatag(data.len() as u64, dmatag_id::CNT, data_addr);
-        unsafe {
-            ptr::write(self.buf.as_mut_ptr().add(self.len), tag);
-            ptr::copy_nonoverlapping(data.as_ptr(), self.buf.as_mut_ptr().add(self.len + 1), data.len());
+    /// Start building a TTE=1 (packet2-style) chain image in `buf`.
+    pub fn new_tte(buf: &'static mut Aligned<A16, [u64]>) -> Self {
+        Self {
+            tte: true,
+            ..Self::new(buf)
         }
-        self.len += 1 + data.len();
+    }
+
+    /// Whether this image is built for TTE=1 transfers.
+    pub fn is_tte(&self) -> bool {
+        self.tte
+    }
+
+    fn write_tag(&mut self, lo: u64, hi: u64) {
+        let base = self.buf.as_mut_ptr();
+        unsafe {
+            ptr::write(base.add(self.len), lo);
+            ptr::write(base.add(self.len + 1), hi);
+        }
+        self.last_tag = self.len;
+        self.len += 2;
         self.segments += 1;
+    }
+
+    /// Append an inline CNT segment. In TTE mode `data` must have
+    /// an odd number of words (the first rides in the tag's upper
+    /// half); in normal mode an even number (whole qwords) after
+    /// a zero upper half.
+    pub fn push_segment(&mut self, data: &[u64]) {
+        self.push_inline(dmatag_id::CNT, data);
+    }
+
+    /// Append an inline END segment (terminates the chain; no
+    /// later segment may follow).
+    pub fn push_end_segment(&mut self, data: &[u64]) {
+        self.push_inline(dmatag_id::END, data);
+    }
+
+    fn push_inline(&mut self, id: u64, data: &[u64]) {
+        if self.tte {
+            assert!(
+                data.len() % 2 == 1,
+                "TTE CNT/END data must have an odd number of 64-bit words (first word rides in tag hi)"
+            );
+            assert!(self.len + 1 + data.len() <= self.buf.len(), "chain image overflow");
+            let qwc = ((data.len() - 1) / 2) as u64;
+            self.write_tag(make_dmatag(qwc, id, 0), data[0]);
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    data[1..].as_ptr(),
+                    self.buf.as_mut_ptr().add(self.len),
+                    data.len() - 1,
+                );
+            }
+            self.len += data.len() - 1;
+        } else {
+            assert!(data.len() % 2 == 0, "CNT/END data must be whole 128-bit qwords");
+            assert!(self.len + 2 + data.len() <= self.buf.len(), "chain image overflow");
+            let qwc = (data.len() / 2) as u64;
+            self.write_tag(make_dmatag(qwc, id, 0), 0);
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    self.buf.as_mut_ptr().add(self.len),
+                    data.len(),
+                );
+            }
+            self.len += data.len();
+        }
+        self.last_id = id;
+    }
+
+    /// Append a REF segment whose tag upper half is 0 (invisible
+    /// in TTE=0 mode; two NOP VIF codes in TTE=1 mode).
+    pub fn push_ref_segment(&mut self, data: &[u64]) {
+        self.push_ref_segment_hi(data, 0);
+    }
+
+    /// Append a REF segment: transfer `data` (whole qwords, from
+    /// its own address) after first transferring `hi` in TTE mode.
+    /// The next tag follows this tag.
+    pub fn push_ref_segment_hi(&mut self, data: &[u64], hi: u64) {
+        assert!(data.len() % 2 == 0, "REF data must be whole 128-bit qwords");
+        assert!(self.len + 2 <= self.buf.len(), "chain image overflow");
+        let qwc = (data.len() / 2) as u64;
+        self.write_tag(
+            make_dmatag(qwc, dmatag_id::REF, data.as_ptr() as u64),
+            hi,
+        );
+        self.last_id = dmatag_id::REF;
     }
 
     /// Number of segments pushed.
@@ -329,11 +428,16 @@ impl ChainImage {
 
     fn finish(&mut self) {
         assert!(self.segments > 0, "chain image needs at least one segment");
-        // Patch ID bits (28..31) to END, preserving QWC/ADDR.
-        unsafe {
-            let slot = self.buf.as_mut_ptr().add(self.last_tag);
-            let tag = ptr::read(slot);
-            ptr::write(slot, (tag & !(0x7u64 << 28)) | (dmatag_id::END << 28));
+        match self.last_id {
+            dmatag_id::END => {}
+            // CNT and END have identical source-chain data
+            // semantics except termination, so patching suffices.
+            dmatag_id::CNT => unsafe {
+                let slot = self.buf.as_mut_ptr().add(self.last_tag);
+                let tag = ptr::read(slot);
+                ptr::write(slot, (tag & !(0x7u64 << 28)) | (dmatag_id::END << 28));
+            },
+            _ => panic!("chain image must end with a CNT or END segment (add push_end_segment)"),
         }
     }
 
@@ -346,9 +450,25 @@ impl<DEVICE: devices::WriteChannel + devices::Address> Transfer<DEVICE, u64> {
     /// Transfer a chain image in DMAC chain mode (TADR + MODE=1):
     /// the DMAC walks the tags in `image` until the END tag.
     ///
+    /// The image's TTE mode (see [`ChainImage::new`] /
+    /// [`ChainImage::new_tte`]) selects the CHCR TTE bit.
+    ///
     /// The `Transfer` owns the channel token and the image buffer until
     /// `wait()` returns it.
-    pub fn chain_from_mem(dev: DEVICE, mut image: ChainImage) -> Transfer<DEVICE, u64> {
+    pub fn chain_from_mem(dev: DEVICE, image: ChainImage) -> Transfer<DEVICE, u64> {
+        let tte = image.is_tte();
+        Self::chain_from_mem_tte(dev, image, tte)
+    }
+
+    /// Chain transfer with explicit TTE (transfer-tag) bit; must
+    /// match the mode the image was built with (see
+    /// [`ChainImage::new_tte`]).
+    pub fn chain_from_mem_tte(
+        dev: DEVICE,
+        mut image: ChainImage,
+        tte: bool,
+    ) -> Transfer<DEVICE, u64> {
+        assert_eq!(image.is_tte(), tte, "chain image TTE mode mismatch");
         image.finish();
         let (buf, _len) = image.into_parts();
         let tag_addr = buf.as_ptr() as usize;
@@ -365,9 +485,14 @@ impl<DEVICE: devices::WriteChannel + devices::Address> Transfer<DEVICE, u64> {
         }
         atomic::compiler_fence(atomic::Ordering::SeqCst);
         let control = unsafe { ptr::read_volatile(DEVICE::CONTROL) };
-        // DIR=1 (from mem), MODE=1 (chain, bits 2..3), TTE=0 (tags not
-        // transferred, as packet2 GIF chains use), TIE=1, STR=1 (bit 8).
-        let control = (control & !0x7) | 0x1 | (0x1 << 2) | (1 << 7) | (1 << 8);
+        // DIR=1 (from mem), MODE=1 (chain, bits 2..3), TTE per image,
+        // TIE=1, STR=1 (bit 8).
+        let control = (control & !0x7)
+            | 0x1
+            | (0x1 << 2)
+            | ((tte as usize) << 6)
+            | (1 << 7)
+            | (1 << 8);
         unsafe {
             ptr::write_volatile(DEVICE::CONTROL, control);
         }

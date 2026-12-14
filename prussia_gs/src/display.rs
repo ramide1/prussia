@@ -253,6 +253,37 @@ impl Display {
         while regs::read_reg(regs::REG_CSR) & 4 == 0 {}
     }
 
+    /// Clear the CSR FINISH flag (bit 1; write-1-to-clear). Call
+    /// before sending a packet ending in the FINISH register
+    /// (`Packet::finish`), then [`Display::wait_finish_flag`]
+    /// after the send — the `draw_wait_finish` sequence. Clearing
+    /// first avoids losing a FINISH that lands between the
+    /// sender's DMA completion and the poll.
+    ///
+    /// [`Display::wait_finish_flag`]: Display::wait_finish_flag
+    pub fn clear_finish_flag(&self) {
+        let csr = regs::read_reg(regs::REG_CSR);
+        regs::write_reg(regs::REG_CSR, csr | (csr & 2));
+    }
+
+    /// Wait until the CSR FINISH flag is set (a FINISH register
+    /// write has been processed and all preceding GS transfers
+    /// completed).
+    pub fn wait_finish_flag(&self) {
+        while regs::read_reg(regs::REG_CSR) & 2 == 0 {}
+    }
+
+    /// Clear-then-wait on the CSR FINISH flag. Prefer the
+    /// clear/wait pair around the send if the GS might finish
+    /// the packet before this call (see
+    /// [`Display::clear_finish_flag`]).
+    ///
+    /// [`Display::clear_finish_flag`]: Display::clear_finish_flag
+    pub fn wait_finish(&self) {
+        self.clear_finish_flag();
+        self.wait_finish_flag();
+    }
+
     /// Whether the vsync flag is currently set (CSR bit 3).
     pub fn check_vsync(&self) -> bool {
         regs::read_reg(regs::REG_CSR) & 8 != 0

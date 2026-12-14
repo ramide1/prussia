@@ -14,6 +14,8 @@ pub mod display;
 pub mod font;
 pub mod packet;
 pub mod regs;
+/// VU1/VIF1 packet building and microprogram upload.
+pub mod vu;
 
 pub use display::{Display, Framebuffer, Psm, VideoMode};
 pub use packet::{GifSender, Packet, Vertex};
