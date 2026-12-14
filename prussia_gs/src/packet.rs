@@ -13,14 +13,44 @@ pub mod gifreg {
     pub const PRIM: u64 = 0x00;
     /// RGBAQ
     pub const RGBAQ: u64 = 0x01;
+    /// ST (texture coordinates, with Q in RGBAQ)
+    pub const ST: u64 = 0x02;
+    /// XYZF2 (with fog, drawing kick)
+    pub const XYZF2: u64 = 0x04;
     /// XYZ2
     pub const XYZ2: u64 = 0x05;
+    /// XYZF3 (with fog, no drawing kick)
+    pub const XYZF3: u64 = 0x0C;
+    /// XYZ3 (no drawing kick)
+    pub const XYZ3: u64 = 0x0D;
     /// AD (A+D register)
     pub const AD: u64 = 0x0E;
+    /// NOP
+    pub const NOP: u64 = 0x0F;
+}
+
+/// GS primitive types (`GIF_PRIM_*` in gif_tags.h).
+pub mod primtype {
+    /// Point.
+    pub const POINT: u64 = 0x00;
+    /// Line.
+    pub const LINE: u64 = 0x01;
+    /// Line strip.
+    pub const LINESTRIP: u64 = 0x02;
+    /// Triangle.
+    pub const TRIANGLE: u64 = 0x03;
+    /// Triangle strip.
+    pub const TRISTRIP: u64 = 0x04;
+    /// Triangle fan.
+    pub const TRIFAN: u64 = 0x05;
+    /// Sprite.
+    pub const SPRITE: u64 = 0x06;
 }
 
 /// GS giftag register ids used by the drawing environment.
 pub mod gsreg {
+    /// TEX0_1
+    pub const TEX0: u64 = 0x06;
     /// CLAMP_1
     pub const CLAMP: u64 = 0x08;
     /// XYOFFSET_1
@@ -55,6 +85,18 @@ pub mod gsreg {
     pub const ZBUF: u64 = 0x4E;
     /// FINISH
     pub const FINISH: u64 = 0x61;
+    /// TEXFLUSH
+    pub const TEXFLUSH: u64 = 0x3F;
+    /// TEXCLUT
+    pub const TEXCLUT: u64 = 0x1C;
+    /// BITBLTBUF
+    pub const BITBLTBUF: u64 = 0x50;
+    /// TRXPOS
+    pub const TRXPOS: u64 = 0x51;
+    /// TRXREG
+    pub const TRXREG: u64 = 0x52;
+    /// TRXDIR
+    pub const TRXDIR: u64 = 0x53;
 }
 
 /// `GIF_SET_TAG(nloop, eop, pre, prim, flg, nreg)`; flg 0 = packed.
@@ -144,6 +186,134 @@ const fn gs_set_texa(a0: u64, am: u64, a1: u64) -> u64 {
     (a0 & 0xff) | ((am & 1) << 15) | ((a1 & 0xff) << 32)
 }
 
+/// `GS_SET_TEX0(...)` (full form; CLUT fields zero for direct-color PSMs).
+pub const fn gs_set_tex0(
+    tba: u64,
+    tbw: u64,
+    psm: u64,
+    tw: u64,
+    th: u64,
+    tcc: u64,
+    tfx: u64,
+    cba: u64,
+    cpsm: u64,
+    csm: u64,
+    csa: u64,
+    cld: u64,
+) -> u64 {
+    (tba & 0x3fff)
+        | ((tbw & 0x3f) << 14)
+        | ((psm & 0x3f) << 20)
+        | ((tw & 0xf) << 26)
+        | ((th & 0xf) << 30)
+        | ((tcc & 1) << 34)
+        | ((tfx & 3) << 35)
+        | ((cba & 0x3fff) << 37)
+        | ((cpsm & 0xf) << 51)
+        | ((csm & 1) << 55)
+        | ((csa & 0x1f) << 56)
+        | ((cld & 7) << 61)
+}
+
+/// `GS_SET_BITBLTBUF(...)`.
+pub const fn gs_set_bitbltbuf(sba: u64, sbw: u64, spsm: u64, dba: u64, dbw: u64, dpsm: u64) -> u64 {
+    (sba & 0x3fff)
+        | ((sbw & 0x3f) << 16)
+        | ((spsm & 0x3f) << 24)
+        | ((dba & 0x3fff) << 32)
+        | ((dbw & 0x3f) << 48)
+        | ((dpsm & 0x3f) << 56)
+}
+
+/// `GS_SET_TRXPOS(...)` (DIR=0: host to GS).
+pub const fn gs_set_trxpos(sx: u64, sy: u64, dx: u64, dy: u64) -> u64 {
+    (sx & 0x7ff) | ((sy & 0x7ff) << 16) | ((dx & 0x7ff) << 32) | ((dy & 0x7ff) << 48)
+}
+
+/// `GS_SET_TRXREG(W, H)`.
+pub const fn gs_set_trxreg(w: u64, h: u64) -> u64 {
+    (w & 0xfff) | ((h & 0xfff) << 32)
+}
+
+/// `GS_SET_TEXCLUT(CBW, CU, CV)`.
+pub const fn gs_set_texclut(cbw: u64, cu: u64, cv: u64) -> u64 {
+    (cbw & 0x3f) | ((cu & 0x3f) << 6) | ((cv & 0xfff) << 12)
+}
+
+/// log2 of a power-of-two texture dimension (0 for 1, 6 for 64).
+pub const fn log2_pow2(v: u32) -> u64 {
+    let mut r = 0u64;
+    let mut x = v;
+    while x > 1 {
+        x >>= 1;
+        r += 1;
+    }
+    r
+}
+
+/// A drawing vertex: vertex color + perspective `q`, position in
+/// pixels (sample-style coordinates, 2048-pixel GS origin folded in
+/// like `Packet::fill_rect`), and texture `s`/`t` (floats when the
+/// primitive is textured with FST=0).
+#[derive(Clone, Copy, Debug)]
+pub struct Vertex {
+    /// RGBA color bytes.
+    pub rgba: [u8; 4],
+    /// X position in pixels.
+    pub x: f32,
+    /// Y position in pixels.
+    pub y: f32,
+    /// Z position (12.4-style units pre-shifted by caller via `z` raw
+    /// integer in the low field; 0.0 is the framebuffer plane here).
+    pub z: f32,
+    /// Texture S coordinate.
+    pub s: f32,
+    /// Texture T coordinate.
+    pub t: f32,
+    /// Perspective divide Q (pass 1.0 for affine).
+    pub q: f32,
+}
+
+impl Vertex {
+    /// Untextured vertex with color and pixel position.
+    pub const fn colored(rgba: [u8; 4], x: f32, y: f32) -> Self {
+        Self {
+            rgba,
+            x,
+            y,
+            z: 0.0,
+            s: 0.0,
+            t: 0.0,
+            q: 1.0,
+        }
+    }
+
+    /// Textured vertex (affine, q=1).
+    pub const fn textured(rgba: [u8; 4], x: f32, y: f32, s: f32, t: f32) -> Self {
+        Self {
+            rgba,
+            x,
+            y,
+            z: 0.0,
+            s,
+            t,
+            q: 1.0,
+        }
+    }
+}
+
+/// Pixel coordinate to GS 12.4 fixed point with the 2048 origin:
+/// `(px << 4) | (2048 << 4)` — as a signed 16-bit field this is
+/// `(px - 2048) << 4`, which the XYOFFSET (2048) then cancels to
+/// `px << 4` on screen (same convention as `fill_rect`).
+fn coord12(px: f32) -> u64 {
+    (((px * 16.0) as i32) & 0xffff) as u64 | (2048 << 4)
+}
+
+fn coordz(z: f32) -> u64 {
+    ((z * 16.0) as i32 & 0xffffff) as u32 as u64
+}
+
 const fn gs_set_clamp(wms: u64, wmt: u64, minu: u64, maxu: u64, minv: u64, maxv: u64) -> u64 {
     (wms & 3) | ((wmt & 3) << 2) | ((minu & 0x3ff) << 4) | ((maxu & 0x3ff) << 14) | ((minv & 0x3ff) << 24) | ((maxv & 0x3ff) << 34)
 }
@@ -207,7 +377,9 @@ impl Packet {
             gsreg::FRAME,
         );
         self.push(gs_set_zbuf(0, 0, 1), gsreg::ZBUF);
-        self.push(0, gsreg::PRMODECONT);
+        // PRIM_OVERRIDE_DISABLE (1): primitive attributes come from
+        // the PRIM register, not PRMODE (draw_setup_environment).
+        self.push(1, gsreg::PRMODECONT);
         self.push(gs_set_xyoffset(2048 << 4, 2048 << 4), gsreg::XYOFFSET);
         self.push(
             gs_set_scissor(0, fb.width as u64 - 1, 0, fb.height as u64 - 1),
@@ -246,6 +418,126 @@ impl Packet {
         );
     }
 
+    /// Open an IMAGE-mode GIF tag for `nloop` following raw qwords
+    /// (texture/CLUT data; see `GifSender::send_texture_psm32`).
+    pub fn tag_image(&mut self, nloop: u64) {
+        self.push(gif_set_tag(nloop, 0, 0, 0, 2, 1), 0);
+    }
+
+    /// Append one raw qword (image data; no register word follows).
+    pub fn push_raw(&mut self, data: u64) {
+        let base = unsafe { core::ptr::addr_of_mut!(PACKET_DATA) as *mut u64 };
+        debug_assert!(self.len < PACKET_QWORDS);
+        unsafe {
+            core::ptr::write_volatile(base.add(self.len), data);
+        }
+        self.len += 1;
+    }
+
+    /// Write the TEX0_1 register for a direct-color texture upload
+    /// target (no CLUT): `vram_addr` and `width` in pixels.
+    pub fn set_texture_psm32(&mut self, vram_addr: u32, width: u32, height: u32) {
+        self.push(gif_set_tag(1, 0, 0, 0, 0, 1), gifreg::AD);
+        self.push(
+            gs_set_tex0(
+                (vram_addr >> 6) as u64,
+                (width >> 6) as u64,
+                Psm::Ps32 as u64,
+                log2_pow2(width),
+                log2_pow2(height),
+                0,
+                1,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ),
+            gsreg::TEX0,
+        );
+    }
+
+    /// Emit one vertex in reglist order: RGBAQ, ST (when textured),
+    /// XYZ2 (DRAW_STQ_REGLIST, as in ps2sdk draw3d).
+    fn push_vertex(&mut self, v: &Vertex, textured: bool) {
+        self.push_raw(gif_set_rgbaq(
+            v.rgba[0] as u64,
+            v.rgba[1] as u64,
+            v.rgba[2] as u64,
+            v.rgba[3] as u64,
+            v.q.to_bits() as u64,
+        ));
+        if textured {
+            self.push_raw((v.s.to_bits() as u64) | ((v.t.to_bits() as u64) << 32));
+        }
+        self.push_raw(gif_set_xyz(coord12(v.x), coord12(v.y), coordz(v.z)));
+    }
+
+    /// draw_prim_start equivalent: PACKED+AD packet setting PRIM and
+    /// the first vertex color, followed by the REGLIST tag for the
+    /// vertex stream (`first` supplies the initial RGBAQ).
+    fn prim_header(&mut self, prim: u64, textured: bool, vert_count: usize, first: &Vertex) {
+        self.push(gif_set_tag(2, 0, 0, 0, 0, 1), gifreg::AD);
+        // IIP=1 (Gouraud), TME=textured, FGE=0, ABE=0, AA1=0, FST=0,
+        // CTXT=0, FIX=0.
+        self.push(
+            gif_set_prim(prim, 1, textured as u64, 0, 0, 0, 0, 0, 0),
+            gifreg::PRIM,
+        );
+        self.push(
+            gif_set_rgbaq(
+                first.rgba[0] as u64,
+                first.rgba[1] as u64,
+                first.rgba[2] as u64,
+                first.rgba[3] as u64,
+                first.q.to_bits() as u64,
+            ),
+            gifreg::RGBAQ,
+        );
+        // REGLIST tag for the vertex stream.
+        let per: u64 = if textured { 3 } else { 2 };
+        let nreg = per * vert_count as u64;
+        let mut reglist: u64 = 0;
+        let mut shift = 0;
+        for _ in 0..vert_count {
+            reglist |= gifreg::RGBAQ << shift;
+            shift += 4;
+            if textured {
+                reglist |= gifreg::ST << shift;
+                shift += 4;
+            }
+            reglist |= gifreg::XYZ2 << shift;
+            shift += 4;
+        }
+        self.push(gif_set_tag(1, 1, 0, 0, 1, nreg), reglist);
+    }
+
+    /// Draw a line from `a` to `b` (textured when `textured`).
+    pub fn prim_line(&mut self, a: &Vertex, b: &Vertex, textured: bool) {
+        self.prim_header(primtype::LINE, textured, 2, a);
+        self.push_vertex(a, textured);
+        self.push_vertex(b, textured);
+    }
+
+    /// Draw a triangle (textured when `textured`).
+    pub fn prim_triangle(&mut self, verts: [Vertex; 3], textured: bool) {
+        self.prim_header(primtype::TRIANGLE, textured, 3, &verts[0]);
+        for v in &verts {
+            self.push_vertex(v, textured);
+        }
+    }
+
+    /// Draw a triangle strip (at least 3 vertices).
+    pub fn prim_triangle_strip(&mut self, verts: &[Vertex], textured: bool) {
+        if verts.len() < 3 {
+            return;
+        }
+        self.prim_header(primtype::TRISTRIP, textured, verts.len(), &verts[0]);
+        for v in verts {
+            self.push_vertex(v, textured);
+        }
+    }
+
     /// The built qwords (for copying into chain images).
     pub fn as_slice(&self) -> &[u64] {
         let base = unsafe { ptr::addr_of!(PACKET_DATA) as *const u64 };
@@ -282,6 +574,88 @@ impl GifSender {
         let tx = Transfer::from_mem(gif, packet.as_aligned());
         let (gif, _) = tx.wait();
         self.gif = Some(gif);
+    }
+
+    /// Upload a PSM32 texture (`width`x`height` row-major `u32`
+    /// pixels) to VRAM at `vram_addr` with row stride `fb_width`
+    /// pixels, via BITBLTBUF/TRXPOS/TRXREG/TRXDIR + IMAGE packets
+    /// (`draw_texture_transfer` equivalent, chunked to the packet
+    /// buffer size), then a TEXFLUSH.
+    pub fn send_texture_psm32(
+        &mut self,
+        pixels: &[u32],
+        width: u32,
+        height: u32,
+        vram_addr: u32,
+        fb_width: u32,
+    ) {
+        debug_assert_eq!(pixels.len() as u64, width as u64 * height as u64);
+        let mut header = Packet::new();
+        header.push(gif_set_tag(4, 1, 0, 0, 0, 1), gifreg::AD);
+        header.push(
+            gs_set_bitbltbuf(0, 0, 0, (vram_addr >> 6) as u64, (fb_width >> 6) as u64, Psm::Ps32 as u64),
+            gsreg::BITBLTBUF,
+        );
+        header.push(gs_set_trxpos(0, 0, 0, 0), gsreg::TRXPOS);
+        header.push(gs_set_trxreg(width as u64, height as u64), gsreg::TRXREG);
+        header.push(0, gsreg::TRXDIR);
+        self.send(&mut header);
+
+        // Image data, libgs style: a one-qword IMAGE tag packet,
+        // then raw pixel qwords in packet-sized chunks.
+        const CHUNK_PIXELS: usize = PACKET_QWORDS * 2;
+        for chunk in pixels.chunks(CHUNK_PIXELS) {
+            let mut tag = Packet::new();
+            tag.push_raw(gif_set_tag((chunk.len() / 2) as u64, 1, 0, 0, 2, 0));
+            tag.push_raw(0);
+            self.send(&mut tag);
+            let mut pkt = Packet::new();
+            for pair in chunk.chunks(2) {
+                let lo = pair[0] as u64;
+                let hi = if pair.len() > 1 { pair[1] as u64 } else { 0 };
+                pkt.push_raw(lo | (hi << 32));
+            }
+            self.send(&mut pkt);
+        }
+
+        let mut flush = Packet::new();
+        flush.tag_packed(1);
+        flush.push(0, gsreg::TEXFLUSH);
+        flush.finish();
+        self.send(&mut flush);
+    }
+
+    /// Upload a 256-entry PSM32 CLUT to VRAM at `clut_byte_addr`
+    /// (image transfer after a TEXCLUT register write).
+    pub fn send_clut_psm32(&mut self, pixels: &[u32], clut_byte_addr: u32) {
+        debug_assert_eq!(pixels.len(), 256);
+        let mut header = Packet::new();
+        header.tag_packed(5);
+        header.push(
+            gs_set_bitbltbuf(0, 0, 0, (clut_byte_addr >> 6) as u64, 1, Psm::Ps32 as u64),
+            gsreg::BITBLTBUF,
+        );
+        header.push(gs_set_trxpos(0, 0, 0, 0), gsreg::TRXPOS);
+        header.push(gs_set_trxreg(16, 16), gsreg::TRXREG);
+        header.push(0, gsreg::TRXDIR);
+        header.push(gs_set_texclut(4, 0, 0), gsreg::TEXCLUT);
+        self.send(&mut header);
+
+        let mut tag = Packet::new();
+        tag.push_raw(gif_set_tag(128, 1, 0, 0, 2, 0));
+        tag.push_raw(0);
+        self.send(&mut tag);
+        let mut pkt = Packet::new();
+        for pair in pixels.chunks(2) {
+            pkt.push_raw(pair[0] as u64 | ((pair[1] as u64) << 32));
+        }
+        self.send(&mut pkt);
+
+        let mut flush = Packet::new();
+        flush.tag_packed(1);
+        flush.push(0, gsreg::TEXFLUSH);
+        flush.finish();
+        self.send(&mut flush);
     }
 
     /// Send a chain-mode DMA image (`prussia_dma::ChainImage`) and wait.

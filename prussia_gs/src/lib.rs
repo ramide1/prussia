@@ -14,4 +14,4 @@ pub mod packet;
 pub mod regs;
 
 pub use display::{Display, Framebuffer, Psm, VideoMode};
-pub use packet::{GifSender, Packet};
+pub use packet::{GifSender, Packet, Vertex};
