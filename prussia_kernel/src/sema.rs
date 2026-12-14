@@ -76,6 +76,17 @@ impl Sema {
         check(id).map(|id| Self { id })
     }
 
+    /// Wrap a kernel semaphore id (ownership transfer, like
+    /// `Thread::from_id`): dropping the handle deletes the semaphore.
+    ///
+    /// # Safety
+    /// `id` must be a live semaphore id whose ownership transfers;
+    /// for temporary signalling handles, `mem::forget` the wrapper
+    /// to avoid deleting the semaphore on drop.
+    pub unsafe fn from_id(id: i32) -> Self {
+        Self { id }
+    }
+
     /// Raw semaphore id.
     pub fn id(&self) -> i32 {
         self.id
@@ -171,6 +182,12 @@ impl Mutex {
             }
         }
         MutexGuard { mutex: self }
+    }
+
+    /// Release the lock (for C-ABI pthread glue that cannot hold a
+    /// Rust guard across calls; pair with a prior [`Mutex::lock`]).
+    pub fn unlock(&self) {
+        let _ = self.sema.signal();
     }
 
     /// Acquire without sleeping; `None` if already held.

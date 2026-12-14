@@ -82,6 +82,7 @@ dependencies = [
  "prussia_fileio",
  "prussia_gs",
  "prussia_kernel",
+ "prussia_libc",
  "prussia_pad",
  "prussia_rt",
  "prussia_sdr",
@@ -183,6 +184,17 @@ name = "prussia_kernel"
 version = "0.1.0"
 dependencies = [
  "prussia_rt",
+]
+
+[[package]]
+name = "prussia_libc"
+version = "0.1.0"
+dependencies = [
+ "prussia_debug",
+ "prussia_fileio",
+ "prussia_kernel",
+ "prussia_rt",
+ "prussia_sif",
 ]
 
 [[package]]

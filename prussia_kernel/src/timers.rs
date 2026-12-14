@@ -751,3 +751,91 @@ pub fn delay_thread(microseconds: i32) -> Result<()> {
     Ok(())
 }
 
+
+/// Small std-like duration (microsecond resolution, kernel timer base).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct Duration(pub u64);
+
+impl Duration {
+    /// Zero duration.
+    pub const ZERO: Self = Self(0);
+    /// Duration from microseconds.
+    pub const fn from_micros(usec: u64) -> Self {
+        Self(usec)
+    }
+    /// Duration from milliseconds.
+    pub const fn from_millis(ms: u64) -> Self {
+        Self(ms * 1_000)
+    }
+    /// Duration from seconds.
+    pub const fn from_secs(secs: u64) -> Self {
+        Self(secs * 1_000_000)
+    }
+    /// Total microseconds.
+    pub fn as_micros(&self) -> u64 {
+        self.0
+    }
+    /// Whole milliseconds (truncated).
+    pub fn as_millis(&self) -> u64 {
+        self.0 / 1_000
+    }
+    /// Whole seconds (truncated).
+    pub fn as_secs(&self) -> u64 {
+        self.0 / 1_000_000
+    }
+}
+
+impl core::ops::Add for Duration {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self(self.0 + rhs.0)
+    }
+}
+
+impl core::ops::Sub for Duration {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0.saturating_sub(rhs.0))
+    }
+}
+
+/// Monotonic instant on the kernel system-time base (not wall clock).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Instant(u64);
+
+impl Instant {
+    /// Current instant since kernel timer start.
+    pub fn now() -> Self {
+        let (sec, usec) = busclock_to_usec(get_system_time());
+        Self(sec as u64 * 1_000_000 + usec as u64)
+    }
+
+    /// Microseconds since kernel timer start.
+    pub fn as_micros(&self) -> u64 {
+        self.0
+    }
+
+    /// Elapsed duration since this instant.
+    pub fn elapsed(&self) -> Duration {
+        Self::now().duration_since(*self)
+    }
+
+    /// Duration from `earlier` to this instant (zero if earlier is later).
+    pub fn duration_since(&self, earlier: Instant) -> Duration {
+        Duration(self.0.saturating_sub(earlier.0))
+    }
+}
+
+impl core::ops::Add<Duration> for Instant {
+    type Output = Self;
+    fn add(self, rhs: Duration) -> Self {
+        Self(self.0 + rhs.0)
+    }
+}
+
+impl core::ops::Sub for Instant {
+    type Output = Duration;
+    fn sub(self, rhs: Self) -> Duration {
+        self.duration_since(rhs)
+    }
+}

@@ -1,0 +1,21 @@
+[package]
+name = "prussia_libc"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "C ABI libc subset for PS2 homebrew: stdio over fileio/SIO, time, errno, pthread subset"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_rt = { path = "../prussia_rt" }
+prussia_kernel = { path = "../prussia_kernel" }
+prussia_fileio = { path = "../prussia_fileio" }
+prussia_sif = { path = "../prussia_sif" }
+prussia_debug = { path = "../prussia_debug" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true
