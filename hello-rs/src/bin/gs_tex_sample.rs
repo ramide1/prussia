@@ -24,9 +24,9 @@ fn make_texture() {
         for x in 0..TEX_W {
             let checker = ((x / 8) + (y / 8)) % 2 == 0;
             tex[(y * TEX_W + x) as usize] = if checker {
-                0x00ff_0000 // ABGR: red-ish in GS PSM32 byte order
+                0x80ff_0000 // ABGR: red-ish in GS PSM32 byte order
             } else {
-                0x0000_ffff // yellow-ish
+                0x8000_ffff // yellow-ish
             };
         }
     }

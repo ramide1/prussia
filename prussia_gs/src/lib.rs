@@ -10,6 +10,8 @@
 #![feature(asm_experimental_arch)]
 
 pub mod display;
+/// Bitmap font (KROM) with VRAM glyph atlas.
+pub mod font;
 pub mod packet;
 pub mod regs;
 

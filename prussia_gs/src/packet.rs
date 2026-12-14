@@ -319,7 +319,7 @@ const fn gs_set_clamp(wms: u64, wmt: u64, minu: u64, maxu: u64, minv: u64, maxv:
 }
 
 /// Capacity of the static packet buffer in qwords.
-pub const PACKET_QWORDS: usize = 256;
+pub const PACKET_QWORDS: usize = 1024;
 
 static mut PACKET_DATA: Aligned<A16, [u64; PACKET_QWORDS]> = Aligned([0; PACKET_QWORDS]);
 
@@ -347,8 +347,11 @@ impl Packet {
     }
 
     fn push(&mut self, data: u64, reg: u64) {
+        if self.len + 1 >= PACKET_QWORDS {
+            debug_assert!(false, "packet overflow: increase PACKET_QWORDS");
+            return;
+        }
         let base = unsafe { core::ptr::addr_of_mut!(PACKET_DATA) as *mut u64 };
-        debug_assert!(self.len + 1 < PACKET_QWORDS);
         unsafe {
             core::ptr::write_volatile(base.add(self.len), data);
             core::ptr::write_volatile(base.add(self.len + 1), reg);
@@ -426,8 +429,11 @@ impl Packet {
 
     /// Append one raw qword (image data; no register word follows).
     pub fn push_raw(&mut self, data: u64) {
+        if self.len >= PACKET_QWORDS {
+            debug_assert!(false, "packet overflow: increase PACKET_QWORDS");
+            return;
+        }
         let base = unsafe { core::ptr::addr_of_mut!(PACKET_DATA) as *mut u64 };
-        debug_assert!(self.len < PACKET_QWORDS);
         unsafe {
             core::ptr::write_volatile(base.add(self.len), data);
         }
@@ -445,8 +451,8 @@ impl Packet {
                 Psm::Ps32 as u64,
                 log2_pow2(width),
                 log2_pow2(height),
-                0,
                 1,
+                0,
                 0,
                 0,
                 0,
@@ -583,7 +589,7 @@ impl GifSender {
     /// buffer size), then a TEXFLUSH.
     pub fn send_texture_psm32(
         &mut self,
-        pixels: &[u32],
+        pixels: &'static [u32],
         width: u32,
         height: u32,
         vram_addr: u32,
@@ -606,7 +612,9 @@ impl GifSender {
         const CHUNK_PIXELS: usize = PACKET_QWORDS * 2;
         for chunk in pixels.chunks(CHUNK_PIXELS) {
             let mut tag = Packet::new();
-            tag.push_raw(gif_set_tag((chunk.len() / 2) as u64, 1, 0, 0, 2, 0));
+            // NLOOP counts 128-bit quadwords (4 PSM32 pixels each),
+            // matching the DMACREF count in libgs draw_texture_transfer.
+            tag.push_raw(gif_set_tag((chunk.len() / 4) as u64, 1, 0, 0, 2, 0));
             tag.push_raw(0);
             self.send(&mut tag);
             let mut pkt = Packet::new();
@@ -627,7 +635,7 @@ impl GifSender {
 
     /// Upload a 256-entry PSM32 CLUT to VRAM at `clut_byte_addr`
     /// (image transfer after a TEXCLUT register write).
-    pub fn send_clut_psm32(&mut self, pixels: &[u32], clut_byte_addr: u32) {
+    pub fn send_clut_psm32(&mut self, pixels: &'static [u32], clut_byte_addr: u32) {
         debug_assert_eq!(pixels.len(), 256);
         let mut header = Packet::new();
         header.tag_packed(5);
@@ -642,7 +650,8 @@ impl GifSender {
         self.send(&mut header);
 
         let mut tag = Packet::new();
-        tag.push_raw(gif_set_tag(128, 1, 0, 0, 2, 0));
+        // 256 pixels = 64 quadwords.
+        tag.push_raw(gif_set_tag(64, 1, 0, 0, 2, 0));
         tag.push_raw(0);
         self.send(&mut tag);
         let mut pkt = Packet::new();

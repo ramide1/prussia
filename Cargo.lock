@@ -154,8 +154,10 @@ version = "0.1.0"
 dependencies = [
  "aligned",
  "prussia_dma",
+ "prussia_fileio",
  "prussia_kernel",
  "prussia_rt",
+ "prussia_sif",
 ]
 
 [[package]]
