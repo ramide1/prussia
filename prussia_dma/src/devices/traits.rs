@@ -13,7 +13,8 @@ pub trait Address {
     const ADDRESS: *mut usize;
     // Number of 128-bit quadwords to read/write.
     const COUNT: *mut usize;
-    // TAG_ADDRESS is used for devices that support DMA Chain Mode. However, we currently don't use
-    // DMA Chain Mode, so it is irrelevant for now.
-    // const TAG_ADDRESS: Option<u32>;
+    // DMAC channel index (for STAT clear in chain mode).
+    const CHANNEL: u32;
+    // DMA tag address register (chain mode), at ADDRESS + 0x20.
+    const TAG_ADDRESS: *mut usize;
 }

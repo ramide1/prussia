@@ -15,6 +15,7 @@ use core::fmt;
 pub mod bootstrap;
 pub mod cmd;
 pub mod rpc;
+pub mod server;
 
 /// SIF error code (ps2lib_err values preserved where applicable).
 #[derive(Clone, Copy, PartialEq, Eq)]

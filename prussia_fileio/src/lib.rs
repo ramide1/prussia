@@ -663,6 +663,16 @@ impl FileIo {
     }
 }
 
+/// Read the console ROM version string (`rom0:ROMVER`, as in ps2sdk's
+/// `rom0_info`/`GetRomName`); returns the first 14 bytes.
+pub fn rom_name(io: &FileIo) -> Result<[u8; 14]> {
+    let mut file = io.open("rom0:ROMVER", O_RDONLY)?;
+    let mut buf = [0u8; 14];
+    let n = file.read(&mut buf)?;
+    let _ = n;
+    Ok(buf)
+}
+
 /// Directory iteration (`fioDopen`/`fioDread`/`fioDclose`).
 /// Single-instance: entries share one static buffer (see DIRENT_BUF).
 pub struct Dir<'a> {

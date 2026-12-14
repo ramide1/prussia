@@ -25,6 +25,9 @@ SECTIONS {
         *(.rodata .rodata.*);
     }
 
+    /* Global pointer for GP-relative small data (mirrors ps2sdk linkfile). */
+    _gp = ALIGN(128) + 0x7ff0;
+
     /* The .bss segment contains mutable globals initialised with a zero value. */
     .sbss ALIGN(128) : {
         START_OF_BSS = .;
@@ -37,4 +40,9 @@ SECTIONS {
     }
 
     PROVIDE(END_OF_RAM = 0x02000000);
+
+    /* Main-thread stack at the top of RAM (absolute, not BSS-reserved):
+       _start sets SP to _stack_top. 512 KiB stack ending at 31.5 MiB. */
+    PROVIDE(_stack = 0x01F00000);
+    PROVIDE(_stack_top = 0x01F80000);
 }

@@ -6,6 +6,8 @@ pub struct Gif;
 impl traits::Address for Gif {
     const CONTROL: *mut usize = 0x1000_a000 as *mut usize;
     const ADDRESS: *mut usize = 0x1000_a010 as *mut usize;
+    const TAG_ADDRESS: *mut usize = 0x1000a030 as *mut usize;
+    const CHANNEL: u32 = 2;
     const COUNT: *mut usize = 0x1000_a020 as *mut usize;
 }
 

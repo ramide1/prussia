@@ -7,3 +7,7 @@ spawn-sample/target/
 AGENTS.md
 .agents/
 skills-lock.json
+
+# AI planning artifacts (not tracked)
+spec/
+tasks/

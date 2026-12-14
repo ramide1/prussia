@@ -246,6 +246,12 @@ impl Packet {
         );
     }
 
+    /// The built qwords (for copying into chain images).
+    pub fn as_slice(&self) -> &[u64] {
+        let base = unsafe { ptr::addr_of!(PACKET_DATA) as *const u64 };
+        unsafe { core::slice::from_raw_parts(base, self.len) }
+    }
+
     fn as_aligned(&self) -> &'static mut Aligned<A16, [u64]> {
         let base = unsafe { ptr::addr_of_mut!(PACKET_DATA) as *mut u64 };
         let slice = core::ptr::slice_from_raw_parts_mut(base, self.len);
@@ -274,6 +280,14 @@ impl GifSender {
     pub fn send(&mut self, packet: &mut Packet) {
         let gif = self.gif.take().expect("GIF channel present");
         let tx = Transfer::from_mem(gif, packet.as_aligned());
+        let (gif, _) = tx.wait();
+        self.gif = Some(gif);
+    }
+
+    /// Send a chain-mode DMA image (`prussia_dma::ChainImage`) and wait.
+    pub fn send_chain(&mut self, image: prussia_dma::ChainImage) {
+        let gif = self.gif.take().expect("GIF channel present");
+        let tx = Transfer::<Gif, u64>::chain_from_mem(gif, image);
         let (gif, _) = tx.wait();
         self.gif = Some(gif);
     }

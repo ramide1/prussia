@@ -8,3 +8,4 @@ edition = "2018"
 [dependencies]
 aligned = "0.3.0"
 bitflags = "1.0.4"
+prussia_kernel = { path = "../prussia_kernel" }

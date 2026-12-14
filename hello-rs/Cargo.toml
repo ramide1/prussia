@@ -5,6 +5,7 @@ authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
 edition = "2018"
 
 [dependencies]
+aligned = "0.3.0"
 panic-halt = "0.2.0"
 prussia_alloc = { path = "../prussia_alloc" }
 prussia_bios = { path = "../prussia_bios" }

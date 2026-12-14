@@ -6,8 +6,12 @@
 .extern _rust_start
 .global _start
 _start:
-	j	_rust_start		# Call Rust
-	lui	$sp, 0x20		# Set the stack pointer to 0x0020'0000.
+	lui	$gp, %hi(_gp)
+	addiu	$gp, $gp, %lo(_gp)
+	lui	$sp, %hi(_stack_top)
+	addiu	$sp, $sp, %lo(_stack_top)
+	j	_rust_start		# Call Rust ($a0 = loader args ptr, preserved)
+	nop
 
 # Read coprocessor 0 Status register. This *could* be done with inline assembly, but I'm going to
 # aim for compilation on stable.

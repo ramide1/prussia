@@ -27,10 +27,15 @@ SECTIONS {
         *(.data .data.*);
     }
 
+    _gp = ALIGN(128) + 0x7ff0;
+
     .bss : {
         START_OF_BSS = .;
         *(.bss .bss.*);
     }
 
     END_OF_BSS = .;
+
+    PROVIDE(_stack = 0x01F00000);
+    PROVIDE(_stack_top = 0x01F80000);
 }

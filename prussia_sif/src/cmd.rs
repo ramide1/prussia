@@ -327,6 +327,25 @@ pub fn exit() {
     }
 }
 
+/// Re-send the INIT_CMD system packets: opt=1 sets IOP system-flag bit
+/// 0x800 that `sceSifInitRpc` waits on, opt=0 sets bit 0x100 that
+/// `sceSifInitCmd` waits on. Late-loaded IOP modules block on both, and
+/// the boot-time bits were consumed long ago on PCSX2. Call right
+/// before (and/or after) loading an IOP module via bootstrap.
+pub fn reinit_hint() {
+    let ca = unsafe { ptr::addr_of_mut!(CA_PKT) };
+    for opt in [1u32, 0u32] {
+        unsafe {
+            (*ca).header.opt = opt;
+            (*ca).header.set_sizes(core::mem::size_of::<CaPkt>(), 0);
+            (*ca).header.cid = CMD_INIT_CMD;
+            (*ca).header.dest = ptr::null_mut();
+            (*ca).buf = pktbuf_uncached() as *mut core::ffi::c_void;
+        }
+        let _ = send_cmd(CMD_INIT_CMD, ca as *mut u8, core::mem::size_of::<CaPkt>(), None, None);
+    }
+}
+
 /// Send a SIF command packet, optionally with an extra DMA payload
 /// (`(src, dest, size)`; dest is an IOP address). `token` selects the
 /// interrupt-context DMA variant.

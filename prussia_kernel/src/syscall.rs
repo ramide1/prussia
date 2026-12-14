@@ -190,6 +190,8 @@ pub(crate) const NR_I_GET_COP0: i32 = -0x67;
 pub(crate) const NR_I_CPU_CONFIG: i32 = -0x6a;
 /// `SetOsdConfigParam2`
 pub(crate) const NR_SET_OSD_CONFIG_PARAM2: i32 = 0x6e;
+/// `_InitTLB`
+pub(crate) const NR_INIT_TLB: i32 = 0x82;
 /// `_ExecOSD`
 pub(crate) const NR_EXEC_OSD: i32 = 0x7b;
 /// `GsGetIMR`

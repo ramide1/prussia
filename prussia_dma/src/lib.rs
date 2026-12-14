@@ -265,6 +265,116 @@ impl<DEVICE: devices::Address, T: 'static> Transfer<DEVICE, T> {
     }
 }
 
+/// DMA tag IDs (dma_tags.h).
+pub mod dmatag_id {
+    /// CNT: transfer QWC qwords from ADDR, next tag follows the data.
+    pub const CNT: u64 = 0x01;
+    /// REF: transfer from ADDR/qwc, next tag immediately follows this tag.
+    pub const REF: u64 = 0x03;
+    /// END: transfer QWC qwords from ADDR, then end.
+    pub const END: u64 = 0x07;
+}
+
+/// Build a DMAC tag qword: `DMATAG(QWC, PCE=0, ID, IRQ=0, ADDR, SPR=0)`.
+pub const fn make_dmatag(qwc: u64, id: u64, addr: u64) -> u64 {
+    (qwc & 0xffff) | ((id & 0x7) << 28) | ((addr & 0x7fff_ffff) << 32)
+}
+
+/// A chain-mode DMA image under construction in caller-owned memory.
+///
+/// Layout written per segment: `[tag][data qwords]`, with REF tags for
+/// all but the last segment and an END tag for the last (patched at
+/// `finish` time by the transfer call). The buffer must be the
+/// `'static` allocation later handed to [`Transfer::chain_from_mem`].
+pub struct ChainImage {
+    buf: &'static mut Aligned<A16, [u64]>,
+    len: usize,
+    last_tag: usize,
+    segments: usize,
+}
+
+impl ChainImage {
+    /// Start building into `buf` (contents overwritten segment by segment).
+    pub fn new(buf: &'static mut Aligned<A16, [u64]>) -> Self {
+        Self {
+            buf,
+            len: 0,
+            last_tag: 0,
+            segments: 0,
+        }
+    }
+
+    /// Append one segment (tag + data). `data` is copied into the image.
+    pub fn push_segment(&mut self, data: &[u64]) {
+        let base = self.buf.as_mut_ptr() as usize;
+        assert!(self.len + 1 + data.len() <= self.buf.len(), "chain image overflow");
+        self.last_tag = self.len;
+        let data_addr = (base + (self.len + 1) * 16) as u64;
+        // CNT (not REF): inline layout [tag][data][tag]... — the next tag
+        // is located after this segment's data. REF would point the DMAC
+        // at the data itself as the next tag.
+        let tag = make_dmatag(data.len() as u64, dmatag_id::CNT, data_addr);
+        unsafe {
+            ptr::write(self.buf.as_mut_ptr().add(self.len), tag);
+            ptr::copy_nonoverlapping(data.as_ptr(), self.buf.as_mut_ptr().add(self.len + 1), data.len());
+        }
+        self.len += 1 + data.len();
+        self.segments += 1;
+    }
+
+    /// Number of segments pushed.
+    pub fn segments(&self) -> usize {
+        self.segments
+    }
+
+    fn finish(&mut self) {
+        assert!(self.segments > 0, "chain image needs at least one segment");
+        // Patch ID bits (28..31) to END, preserving QWC/ADDR.
+        unsafe {
+            let slot = self.buf.as_mut_ptr().add(self.last_tag);
+            let tag = ptr::read(slot);
+            ptr::write(slot, (tag & !(0x7u64 << 28)) | (dmatag_id::END << 28));
+        }
+    }
+
+    fn into_parts(self) -> (&'static mut Aligned<A16, [u64]>, usize) {
+        (self.buf, self.len)
+    }
+}
+
+impl<DEVICE: devices::WriteChannel + devices::Address> Transfer<DEVICE, u64> {
+    /// Transfer a chain image in DMAC chain mode (TADR + MODE=1):
+    /// the DMAC walks the tags in `image` until the END tag.
+    ///
+    /// The `Transfer` owns the channel token and the image buffer until
+    /// `wait()` returns it.
+    pub fn chain_from_mem(dev: DEVICE, mut image: ChainImage) -> Transfer<DEVICE, u64> {
+        image.finish();
+        let (buf, _len) = image.into_parts();
+        let tag_addr = buf.as_ptr() as usize;
+        // Writeback D-cache so the DMAC sees the tag words (ps2sdk
+        // SyncDCache in send_chain; FlushCache is our whole-cache form).
+        prussia_kernel::flush_cache(0);
+        // Clear channel status (DMAC STAT at 0x1000e010), as ps2sdk's
+        // dma_channel_send_chain does before programming the channel.
+        unsafe {
+            ptr::write_volatile(0x1000_e010 as *mut usize, 1usize << DEVICE::CHANNEL);
+            ptr::write_volatile(DEVICE::COUNT, 0);
+            ptr::write_volatile(DEVICE::ADDRESS, 0);
+            ptr::write_volatile(DEVICE::TAG_ADDRESS, tag_addr);
+        }
+        atomic::compiler_fence(atomic::Ordering::SeqCst);
+        let control = unsafe { ptr::read_volatile(DEVICE::CONTROL) };
+        // DIR=1 (from mem), MODE=1 (chain, bits 2..3), TTE=0 (tags not
+        // transferred, as packet2 GIF chains use), TIE=1, STR=1 (bit 8).
+        let control = (control & !0x7) | 0x1 | (0x1 << 2) | (1 << 7) | (1 << 8);
+        unsafe {
+            ptr::write_volatile(DEVICE::CONTROL, control);
+        }
+        Transfer { data: buf, dev }
+    }
+}
+
 mod tests {
     use aligned::{Aligned, A16};
 

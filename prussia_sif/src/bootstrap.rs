@@ -128,6 +128,8 @@ fn copy_bytes(dst: &mut [u8], src: &[u8]) -> usize {
     n
 }
 
+
+
 /// Load and start a module from a path on the IOP (`SifLoadModule`).
 /// Returns `(result, modres)`; result >= 0 is the module id.
 pub fn load_module(path: &str, args: &[u8]) -> Result<(i32, i32)> {
@@ -255,6 +257,8 @@ pub fn exec_module_buffer(data: &[u8], args: &[u8]) -> Result<(i32, i32)> {
         return Err(SifError(-1));
     }
     while sifdma::dma_stat(qid) >= 0 {}
+    // Unblock the module thread's sceSifInitCmd wait (eventflag 0x100).
+    crate::cmd::reinit_hint();
     let res = load_start_module_buffer(iop_addr, args);
     let _ = free_iop_heap(iop_addr);
     res

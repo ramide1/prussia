@@ -77,6 +77,16 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// Wrap a kernel thread id (ownership transfer).
+    ///
+    /// # Safety
+    /// `id` must be a live thread id whose ownership the caller
+    /// transfers to the returned handle (it will be deleted on Drop).
+    /// For wakeup-only use without ownership, wrap and `mem::forget`.
+    pub unsafe fn from_id(id: i32) -> Self {
+        Self { id }
+    }
+
     /// Create a dormant thread with `entry` running on `stack`
     /// (16-byte aligned recommended; the kernel sets SP to the top).
     pub fn create(entry: ThreadEntry, stack: &mut [u8], priority: i32) -> Result<Self> {

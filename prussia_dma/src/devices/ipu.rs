@@ -8,6 +8,8 @@ pub struct IpuTo;
 impl traits::Address for IpuFrom {
     const CONTROL: *mut usize = 0x1000_b000 as *mut usize;
     const ADDRESS: *mut usize = 0x1000_b010 as *mut usize;
+    const TAG_ADDRESS: *mut usize = 0x1000b030 as *mut usize;
+    const CHANNEL: u32 = 3;
     const COUNT: *mut usize = 0x1000_b020 as *mut usize;
 }
 
@@ -16,6 +18,8 @@ impl traits::ReadChannel for IpuFrom {}
 impl traits::Address for IpuTo {
     const CONTROL: *mut usize = 0x1000_b400 as *mut usize;
     const ADDRESS: *mut usize = 0x1000_b410 as *mut usize;
+    const TAG_ADDRESS: *mut usize = 0x1000b430 as *mut usize;
+    const CHANNEL: u32 = 4;
     const COUNT: *mut usize = 0x1000_b420 as *mut usize;
 }
 

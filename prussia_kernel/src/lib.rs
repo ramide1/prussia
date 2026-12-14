@@ -15,6 +15,7 @@ extern crate alloc;
 use core::arch::asm;
 use core::fmt;
 
+pub mod alarm;
 pub mod eventflag;
 pub mod handlers;
 pub mod sema;
@@ -148,6 +149,12 @@ pub fn invalid_dcache(_start: *const u8, _end: *const u8) {
 /// `iSyncDCache`: like [`sync_dcache`], callable from interrupt context.
 pub fn i_sync_dcache(_token: &InInterrupt, _start: *const u8, _end: *const u8) {
     unsafe { syscall1(NR_I_FLUSH_CACHE, 0) };
+}
+
+/// Initialise TLB handling (`_InitTLB`, syscall 0x82). Most programs
+/// must never call this (the BIOS sets it up); exposed for parity.
+pub fn init_tlb() -> Result<i32> {
+    check(unsafe { syscall0(NR_INIT_TLB) })
 }
 
 /// Install a TLB entry (`PutTLBEntry`).

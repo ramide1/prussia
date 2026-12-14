@@ -15,45 +15,45 @@ const PACKET_COUNT: usize = 32;
 /// `SifRpcPktHeader_t` (after the embedded SifCmdHeader).
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct PktHeader {
-    sifcmd: SifCmdHeader,
-    rec_id: i32,
-    pkt_addr: *mut core::ffi::c_void,
-    rpc_id: i32,
+pub(crate) struct PktHeader {
+    pub(crate) sifcmd: SifCmdHeader,
+    pub(crate) rec_id: i32,
+    pub(crate) pkt_addr: *mut core::ffi::c_void,
+    pub(crate) rpc_id: i32,
 }
 
 const _: () = assert!(core::mem::size_of::<PktHeader>() == 28);
 
 /// `SifRpcBindPkt_t`.
 #[repr(C)]
-struct BindPkt {
-    hdr: PktHeader,
-    cd: *mut ClientData,
-    sid: i32,
+pub(crate) struct BindPkt {
+    pub(crate) hdr: PktHeader,
+    pub(crate) cd: *mut ClientData,
+    pub(crate) sid: i32,
 }
 
 /// `SifRpcCallPkt_t`.
 #[repr(C)]
-struct CallPkt {
-    hdr: PktHeader,
-    cd: *mut ClientData,
-    rpc_number: i32,
-    send_size: i32,
-    recvbuf: *mut core::ffi::c_void,
-    recv_size: i32,
-    rmode: i32,
-    sd: *mut core::ffi::c_void,
+pub(crate) struct CallPkt {
+    pub(crate) hdr: PktHeader,
+    pub(crate) cd: *mut ClientData,
+    pub(crate) rpc_number: i32,
+    pub(crate) send_size: i32,
+    pub(crate) recvbuf: *mut core::ffi::c_void,
+    pub(crate) recv_size: i32,
+    pub(crate) rmode: i32,
+    pub(crate) sd: *mut core::ffi::c_void,
 }
 
 /// `SifRpcRendPkt_t` (RPC_END response).
 #[repr(C)]
-struct RendPkt {
-    hdr: PktHeader,
-    cd: *mut ClientData,
-    cid: u32,
-    sd: *mut core::ffi::c_void,
-    buf: *mut core::ffi::c_void,
-    cbuf: *mut core::ffi::c_void,
+pub(crate) struct RendPkt {
+    pub(crate) hdr: PktHeader,
+    pub(crate) cd: *mut ClientData,
+    pub(crate) cid: u32,
+    pub(crate) sd: *mut core::ffi::c_void,
+    pub(crate) buf: *mut core::ffi::c_void,
+    pub(crate) cbuf: *mut core::ffi::c_void,
 }
 
 /// Completion callback invoked from `_request_end` (interrupt context)
@@ -62,35 +62,35 @@ pub type EndFunc = fn(&mut InInterrupt, *mut core::ffi::c_void);
 
 /// `SifRpcOtherDataPkt_t` (RPC_RDATA requests from the IOP).
 #[repr(C)]
-struct OtherDataPkt {
-    hdr: PktHeader,
-    recvbuf: *mut core::ffi::c_void,
-    src: *mut core::ffi::c_void,
-    dest: *mut core::ffi::c_void,
-    size: i32,
+pub(crate) struct OtherDataPkt {
+    pub(crate) hdr: PktHeader,
+    pub(crate) recvbuf: *mut core::ffi::c_void,
+    pub(crate) src: *mut core::ffi::c_void,
+    pub(crate) dest: *mut core::ffi::c_void,
+    pub(crate) size: i32,
 }
 
 /// `SifRpcHeader_t`.
 #[repr(C)]
-struct RpcHeader {
-    pkt_addr: *mut core::ffi::c_void,
-    rpc_id: u32,
-    sema_id: i32,
-    mode: u32,
+pub(crate) struct RpcHeader {
+    pub(crate) pkt_addr: *mut core::ffi::c_void,
+    pub(crate) rpc_id: u32,
+    pub(crate) sema_id: i32,
+    pub(crate) mode: u32,
 }
 
 /// `SifRpcClientData_t`. Layout must match ps2sdk exactly: the IOP
 /// dereferences `server`/`buf` through pointers we hand it, and the
 /// RPC_END handler writes `server`/`buf`/`cbuf` here.
 #[repr(C)]
-pub struct ClientData {
-    hdr: RpcHeader,
-    command: u32,
-    buf: *mut core::ffi::c_void,
-    cbuf: *mut core::ffi::c_void,
-    end_function: Option<EndFunc>,
-    end_param: *mut core::ffi::c_void,
-    server: *mut core::ffi::c_void,
+pub(crate) struct ClientData {
+    pub(crate) hdr: RpcHeader,
+    pub(crate) command: u32,
+    pub(crate) buf: *mut core::ffi::c_void,
+    pub(crate) cbuf: *mut core::ffi::c_void,
+    pub(crate) end_function: Option<EndFunc>,
+    pub(crate) end_param: *mut core::ffi::c_void,
+    pub(crate) server: *mut core::ffi::c_void,
 }
 
 impl ClientData {
@@ -123,12 +123,16 @@ fn pkt_table_uncached() -> *mut u8 {
     uncached(unsafe { ptr::addr_of_mut!(PKT_TABLE.0) as *mut u8 })
 }
 
-fn packet_free(p: *mut u8) {
+pub(crate) fn packet_free(p: *mut u8) {
     let h = p as *mut PktHeader;
     unsafe {
         (*h).rpc_id = 0;
         (*h).rec_id &= !PACKET_F_ALLOC;
     }
+}
+
+pub(crate) fn alloc_packet_raw() -> Option<*mut u8> {
+    get_packet()
 }
 
 fn get_packet() -> Option<*mut u8> {
@@ -163,7 +167,7 @@ fn get_packet() -> Option<*mut u8> {
 static mut FPKT_TABLE: PktTable = PktTable([[0; RPC_PACKET_SIZE]; PACKET_COUNT]);
 static mut FPKT_IDX: usize = 0;
 
-fn get_fpacket() -> *mut u8 {
+pub(crate) fn get_fpacket() -> *mut u8 {
     let idx = unsafe {
         let i = FPKT_IDX % PACKET_COUNT;
         FPKT_IDX = i + 1;
