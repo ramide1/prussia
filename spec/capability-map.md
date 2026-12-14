@@ -121,11 +121,37 @@ startup-runtime ─► ee-kernel ─► alloc-heap
   `playstation2-pac-rs/src/lib.rs`, reimplementar módulos IOP en V1, copiar código
   ps2sdk sin su aviso AFL 2.0.
 
-## Out of Scope (Deferred, V2+)
+## Out of Scope (Deferred, V2+) — specs V2 escritas
 
-- Módulos IOP en Rust (`iop/*` de ps2sdk) y `biostation` como BIOS completo: iniciativa propia, depende de que el lado EE exista.
-- VU0/VU1 + `libvux`, `math3d`, `font`, `mpeg`/IPU, `erl` (ELF relocatable), red (`tcpip`/`netman`), `audsrv`/`ps2snd` si `audio-sdr` cubre el caso base.
-- Paridad 1:1 de nombres C: la API es Rust idiomática; paridad = capacidad, no símbolos.
+Paridad 1:1 de nombres C: la API es Rust idiomática; paridad = capacidad, no símbolos.
+Las siguientes delta-specs (`spec/SPEC-<id>-v2.md`, estado: **proposed**, pendientes de
+aprobación → Plan por módulo) cubren el 100% restante contra ps2sdk:
+
+| Module id (V2) | Spec | Depends on |
+|---|---|---|
+| `iop-rust-tooling` | `SPEC-iop-rust-tooling-v2.md` | V1 bootstrap |
+| `iop-kernel` | `SPEC-iop-kernel-v2.md` | iop-rust-tooling |
+| `iop-drivers` | `SPEC-iop-drivers-v2.md` | iop-kernel, ee-rpc-server |
+| `ee-rpc-server` | `SPEC-ee-rpc-server-v2.md` | V1 sif (clienta ya tiene endpoints) |
+| `kernel-completion` | `SPEC-kernel-completion-v2.md` | V1 kernel/rt |
+| `dma-chain` | `SPEC-dma-chain-v2.md` | V1 prussia_dma |
+| `graphics-complete` | `SPEC-graphics-complete-v2.md` | dma-chain |
+| `devices-complete` | `SPEC-devices-complete-v2.md` | ee-rpc-server, iop-drivers (HDD) |
+| `audio-complete` | `SPEC-audio-complete-v2.md` | ee-rpc-server, iop-drivers (sdrdrv) |
+| `input-extended` | `SPEC-input-extended-v2.md` | iop-drivers Fase A |
+| `network` | `SPEC-network-v2.md` | iop-drivers Fase D |
+| `font` | `SPEC-font-v2.md` | graphics-complete |
+| `mpeg` | `SPEC-mpeg-v2.md` | graphics-complete |
+| `erl-loader` | `SPEC-erl-loader-v2.md` | V1 alloc/kernel |
+| `libc-glue` | `SPEC-libc-glue-v2.md` | V1 fileio/kernel/alloc |
+| `sbv-ioprp` | `SPEC-sbv-ioprp-v2.md` | V1 bootstrap |
+| `biostation-complete` | `SPEC-biostation-complete-v2.md` (iniciativa separada) | iop-rust-tooling, kernel-completion |
+
+Build order sugerido: `kernel-completion` + `dma-chain` + `ee-rpc-server`
+(paralelos, desbloquean todo) → `iop-rust-tooling` → `iop-kernel` →
+`iop-drivers` (A→B→C/D), `graphics-complete`, `devices/audio/input-complete`
+→ `network`, `font`, `mpeg`, `erl-loader`, `libc-glue`, `sbv-ioprp`
+(según necesidad de samples) → `biostation-complete` (independiente).
 
 ## Decisiones (resueltas por el usuario)
 

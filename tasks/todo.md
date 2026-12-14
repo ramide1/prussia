@@ -116,6 +116,13 @@ Runtime PCSX2 = checkpoint manual del usuario (no hay PCSX2 en este entorno).
   - Files: `prussia_sdr/{Cargo.toml,src/lib.rs}`, `hello-rs/src/bin/sdr_sample.rs`, assets sdrdrv.irx.
   - Fix incluido: `cmd::init` ahora también envía INIT_CMD opt=0 tras CHANGE_SADDR (setea eventflag IOP 0x100 para módulos tardíos; inocuo en hardware).
 
+## Fase V2 — Specs (delta, propuestas)
+
+- [x] Delta-specs escritas para el 100% restante contra ps2sdk (17 specs `spec/SPEC-*-v2.md` + sección V2 en `spec/capability-map.md`)
+  - Acceptance: cada módulo V2 con objetivo, referencia ps2sdk exacta, comportamiento actual, API, criterios de éxito, boundaries y open questions.
+  - Verify: revisión del usuario; luego Plan por módulo (gate de spec-driven-development: no implementar sin aprobación de specs).
+  - Orden sugerido: kernel-completion + dma-chain + ee-rpc-server → iop-rust-tooling → iop-kernel → iop-drivers → graphics/devices/audio/input → network/font/mpeg/erl/libc/sbv → biostation (separada).
+
 ## Cierre V1
 
 - [x] Barrido final: builds de CI verdes, samples de cada módulo compilando, checklist runtime PCSX2 pasada por el usuario módulo a módulo
