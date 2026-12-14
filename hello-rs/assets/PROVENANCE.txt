@@ -3,6 +3,7 @@ prussia_sif::bootstrap::exec_module_buffer):
 
 - prussietest.irx   : custom minimal RPC test module; source in prussietest.c
 - blink.irx         : Rust-built IOP module (prussia_iop_rt/blink), no C toolchain
+- ramfs.irx         : Rust-built IOP ramfs driver (prussia_iop_ramdrv), no C toolchain
 - sio2man.irx       : ps2sdk iop/sio/sio2man (required by padman)
 - padman.irx        : ps2sdk iop/input/padman (freepad)
 - mcserv.irx        : ps2sdk iop/memorycard/mcserv

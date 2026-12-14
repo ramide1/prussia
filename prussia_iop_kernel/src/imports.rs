@@ -144,6 +144,12 @@ extern "C" {
     pub fn QueryTotalFreeMemSize() -> c_uint;
     /// `Kprintf` (14): IOP kernel printf (variadic).
     pub fn Kprintf(fmt: *const u8, ...) -> c_int;
+
+    // ---- ioman (device drivers) ----
+    /// `AddDrv` (ioman ordinal 20). Param is `iop_device_t*`.
+    pub fn AddDrv(device: *const c_void) -> c_int;
+    /// `DelDrv` (21).
+    pub fn DelDrv(name: *const u8) -> c_int;
 }
 
 // IRX import tables. Each stub word pair encodes (jr $ra, ordinal);
@@ -241,5 +247,13 @@ core::arch::global_asm!(
     ".globl QueryMaxFreeMemSize\nQueryMaxFreeMemSize:\n.word 0x03e00008\n.word 0x24000007\n",
     ".globl QueryTotalFreeMemSize\nQueryTotalFreeMemSize:\n.word 0x03e00008\n.word 0x24000008\n",
     ".globl Kprintf\nKprintf:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".word 0, 0\n",
+);
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_ioman\n_imp_ioman:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"ioman\\0\\0\\0\"\n",
+    ".globl AddDrv\nAddDrv:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl DelDrv\nDelDrv:\n.word 0x03e00008\n.word 0x24000015\n",
     ".word 0, 0\n",
 );

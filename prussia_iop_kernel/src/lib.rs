@@ -29,6 +29,8 @@ pub mod mbx;
 pub mod mem;
 /// Threads (`thbase`).
 pub mod thread;
+/// IOMAN device-driver framework (`ioman`).
+pub mod ioman;
 /// Semaphores (`thsemap`).
 pub mod sema;
 /// Kernel timers/alarms (`thbase` timer functions).
