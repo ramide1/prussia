@@ -1,0 +1,10 @@
+[package]
+name = "ioprpgen"
+version = "0.1.0"
+edition = "2018"
+description = "Generate PS2 IOPRP images from .irx modules (host tool, mirror of ps2sdk ee/ioprpgen)"
+license = "MIT OR Apache-2.0"
+
+[workspace]
+
+[dependencies]

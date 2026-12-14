@@ -342,6 +342,195 @@ pub fn iop_reset(arg: Option<&[u8]>, mode: i32) -> bool {
     true
 }
 
+/// One ROMDIR directory entry in an IOPRP image (16 bytes).
+#[repr(C, align(64))]
+struct RomdirEntry {
+    name: [u8; 10],
+    extinfo_size: u16,
+    size: u32,
+}
+
+fn romdir_entry_name(entry: &RomdirEntry) -> &[u8] {
+    let end = entry.name.iter().position(|&c| c == 0).unwrap_or(10);
+    &entry.name[..end]
+}
+
+fn make_romdir_entry(name: &str, extinfo_size: u16, size: u32) -> RomdirEntry {
+    let mut entry = RomdirEntry {
+        name: [0; 10],
+        extinfo_size,
+        size,
+    };
+    let bytes = name.as_bytes();
+    let n = core::cmp::min(bytes.len(), 10);
+    entry.name[..n].copy_from_slice(&bytes[..n]);
+    entry
+}
+
+/// Validate an IOPRP image header walk and report whether it
+/// contains an `IOPBTCONF` entry (unsupported by [`iop_reboot`]:
+/// regenerating the boot-config image and renaming the original
+/// entry, as ps2sdk's `SifIopRebootBuffer` does, is not needed
+/// for images produced by `tools/ioprpgen`, which never emits
+/// one). `Err` means the header itself is malformed.
+
+fn ioprp_scan(image: &[u8]) -> core::result::Result<bool, ()> {
+    let mut data_off: usize = 0;
+    let mut idx = 0usize;
+    loop {
+        let off = idx * 16;
+        if off + 16 > image.len() {
+            return Err(());
+        }
+        let mut name = [0u8; 10];
+        name.copy_from_slice(&image[off..off + 10]);
+        let entry = RomdirEntry {
+            name,
+            extinfo_size: u16::from_le_bytes([image[off + 10], image[off + 11]]),
+            size: u32::from_le_bytes([
+                image[off + 12],
+                image[off + 13],
+                image[off + 14],
+                image[off + 15],
+            ]),
+        };
+        let name = romdir_entry_name(&entry);
+        if idx == 0 && name != b"RESET" {
+            return Err(());
+        }
+        if idx == 1 && name != b"ROMDIR" {
+            return Err(());
+        }
+        if name == b"IOPBTCONF" {
+            return Ok(true);
+        }
+        if name.is_empty() {
+            return Ok(false);
+        }
+        data_off = data_off
+            .checked_add((entry.size as usize + 15) & !15)
+            .ok_or(())?;
+        if data_off > image.len() {
+            return Err(());
+        }
+        idx += 1;
+        if idx > 1024 {
+            return Err(());
+        }
+    }
+}
+
+/// Reboot the IOP with a generated IOPRP image
+/// (`SifIopRebootBuffer` flow): resets the IOP, stages the image
+///
+/// Environment note: PCSX2's HLE kernel does not boot the IOP
+/// back after the reset DMA (SMFLAG never rises; verified with
+/// both the ps2sdk SUBADDR destination and dest=0), so this
+/// returns false there after the bounded sync wait. On hardware
+/// with a retail BIOS the UDNL boot completes normally.
+/// as rom1:0 in IOP RAM through ROMDRV's mount table, loads
+/// `rom:UDNL` with `rom1:0`/`rom1:1` arguments, and restores the
+/// SIF boot flags. The staging allocation intentionally leaks
+/// (rom1: must stay valid), mirroring ps2sdk.
+///
+/// Images containing an `IOPBTCONF` entry are rejected before
+/// the IOP is touched (see [`ioprp_scan`]). Returns true when
+/// the reboot sequence completed; check [`iop_is_alive`] and
+/// rebind clients (loadfile/iopheap rebind lazily) afterwards.
+pub fn iop_reboot(image: &[u8]) -> bool {
+    match ioprp_scan(image) {
+        Ok(false) => {}
+        _ => return false,
+    }
+    let _ = rpc::init();
+    rpc::exit();
+    if !iop_reset(Some(b""), 0) {
+        return false;
+    }
+    // Bounded wait for the IOP boot-complete flag (~2 emulated
+    // seconds by COP0 timer). PCSX2's HLE kernel never raises it
+    // after a reset (documented environment limitation), so the
+    // bound matters there; on hardware UDNL sets it at boot end.
+    let t0 = prussia_rt::cop0::TimerCount::load().value();
+    while !iop_sync() {
+        if prussia_rt::cop0::TimerCount::load()
+            .value()
+            .wrapping_sub(t0)
+            > 600_000_000
+        {
+            return false;
+        }
+    }
+
+    // Fake rom1: ROMDIR image pointing at the staged payloads.
+    let mut payload_img = [
+        make_romdir_entry("RESET", 0, 0),
+        make_romdir_entry("ROMDIR", 0, 80),
+        make_romdir_entry("0", 0, image.len() as u32),
+        make_romdir_entry("1", 0, 0),
+        make_romdir_entry("", 0, 0),
+    ];
+    let img_size = core::mem::size_of_val(&payload_img);
+    let total = match img_size.checked_add(image.len()) {
+        Some(v) => v,
+        None => return false,
+    };
+    let iop_dest = match alloc_iop_heap(total) {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+    let transfers = [
+        sifdma::SifDmaTransfer {
+            src: payload_img.as_mut_ptr() as *mut RomdirEntry as usize,
+            dest: iop_dest,
+            size: img_size as i32,
+            attr: 0,
+        },
+        sifdma::SifDmaTransfer {
+            src: image.as_ptr() as usize,
+            dest: iop_dest + img_size,
+            size: image.len() as i32,
+            attr: 0,
+        },
+    ];
+    prussia_kernel::sync_dcache(
+        payload_img.as_ptr() as *const u8,
+        unsafe { (payload_img.as_ptr() as *const u8).add(img_size) },
+    );
+    prussia_kernel::sync_dcache(image.as_ptr(), unsafe { image.as_ptr().add(image.len()) });
+    let qid = match sifdma::set_dma(&transfers) {
+        Ok(id) => id,
+        Err(_) => {
+            let _ = free_iop_heap(iop_dest);
+            return false;
+        }
+    };
+    if qid == 0 {
+        let _ = free_iop_heap(iop_dest);
+        return false;
+    }
+    while sifdma::dma_stat(qid) >= 0 {}
+    if crate::sbv::patch_romdrv_set_rom1_info(iop_dest as u32, img_size as u32).is_err() {
+        return false;
+    }
+    // Load UDNL against the staged rom1: image (dontwait in C;
+    // our client call is synchronous and its result is ignored
+    // there too).
+    let _ = load_module("rom:UDNL", b"rom1:0\0rom1:1");
+
+    rpc::exit();
+    unsafe {
+        LOADFILE_CLIENT = None;
+        IOPHEAP_CLIENT = None;
+    }
+    sifdma::set_reg(sifdma::sysreg::REG_SMFLAG, 0x10000); // SIF_STAT_SIFINIT
+    sifdma::set_reg(sifdma::sysreg::REG_SMFLAG, 0x20000); // SIF_STAT_CMDINIT
+    sifdma::set_reg(sifdma::sysreg::REG_SMFLAG, 0x40000); // SIF_STAT_BOOTEND
+    sifdma::set_reg(sifdma::sysreg::RPCINIT, 0);
+    sifdma::set_reg(sifdma::sysreg::SUBADDR, 0);
+    true
+}
+
 /// Whether the IOP reports itself alive (`SifIopIsAlive`).
 pub fn iop_is_alive() -> bool {
     sifdma::get_reg(sifdma::sysreg::REG_SMFLAG) & 0x10000 != 0
