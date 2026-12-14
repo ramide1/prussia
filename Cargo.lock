@@ -74,6 +74,7 @@ version = "0.1.0"
 dependencies = [
  "aligned",
  "panic-halt",
+ "prussia-erl",
  "prussia_alloc",
  "prussia_bios",
  "prussia_debug",
@@ -100,6 +101,14 @@ name = "playstation2"
 version = "0.1.3"
 dependencies = [
  "vcell",
+]
+
+[[package]]
+name = "prussia-erl"
+version = "0.1.0"
+dependencies = [
+ "prussia_fileio",
+ "prussia_kernel",
 ]
 
 [[package]]
