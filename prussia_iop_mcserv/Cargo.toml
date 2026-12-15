@@ -12,6 +12,10 @@ license = "MIT OR Apache-2.0"
 # mcserv-1300 flavor: BUILDING_XMCSERV off — only the old fno range
 # (0x70..) is handled; XMCSERV small-number aliases are rejected.
 mcserv1300 = []
+# xfromserv flavor (BUILDING_XFROMSERV + BUILDING_XMCSERV): SID
+# 0x80000480, module name xfrmserv v3.1, export table xfromsrv.
+# See tasks/mc-extras-audit-v312.md.
+xfromserv = []
 
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["mcman-imports"] }

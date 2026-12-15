@@ -27,6 +27,14 @@
 //! The `mc0:`/`mc1:` devices are registered as the `mc` IOMAN
 //! driver (`mcdev.c` port), with the modload kelf-path callback.
 //!
+//! The `dongleman` cargo feature builds the upstream
+//! `BUILDING_DONGLEMAN` flavor (module name `dongleman`,
+//! `mcman_getcnum` always `0xF` for secrman dongle auth);
+//! it is the only delta in the shared upstream sources
+//! (see `tasks/mc-extras-audit-v312.md`). The `vmcman` /
+//! `xfromman` flavors are NOT built from this crate yet
+//! (audit documents the iomanX/flash-backend triggers).
+//!
 //! //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o mcman.irx
 //! target/iop/release/prussia_iop_mcman`.
@@ -47,6 +55,9 @@ use prussia_iop_rt::imports::{
 };
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_REMOVABLE_END, MODULE_RESIDENT_END};
 
+#[cfg(feature = "dongleman")]
+irx_id!("dongleman", 2, 11);
+#[cfg(not(feature = "dongleman"))]
 irx_id!("mcman", 2, 11);
 
 /// `sceMcResSucceed`.
@@ -7403,8 +7414,19 @@ fn replace_bad_block_inner(port: i32, slot: i32, badblock: i32) -> Result<i32, (
 
 
 /// `mcman_getcnum`: card number for secrman authentication.
+/// Dongleman flavor (upstream `BUILDING_DONGLEMAN`): always
+/// the impossible-with-4-slots value `0xF` (xored with 0x40
+/// by the mechacon dongle auth path).
 fn get_cnum(port: i32, slot: i32) -> i32 {
-    ((port & 1) << 3) + slot
+    #[cfg(feature = "dongleman")]
+    {
+        let _ = (port, slot);
+        0xF
+    }
+    #[cfg(not(feature = "dongleman"))]
+    {
+        ((port & 1) << 3) + slot
+    }
 }
 
 /// `secrman_mc_command`: secrman command handler (runs the

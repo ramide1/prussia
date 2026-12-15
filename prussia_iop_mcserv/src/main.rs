@@ -18,8 +18,11 @@
 //! its devinfo by the EE port directly, so the port goes
 //! through unchanged (see op_erase_block).
 //!
-//! The DEV9 variant (`xfromserv`, SID `0x80000480`) is not built;
-//! the EE client only ever drives the SIO2 interface.
+//! The DEV9 variant is the `xfromserv` cargo feature
+//! (`BUILDING_XFROMSERV` + `BUILDING_XMCSERV` upstream):
+//! SID `0x80000480`, module `xfrmserv` v3.1, export table
+//! `xfromsrv`; the EE client only ever drives the SIO2
+//! interface, so the flavor is load/bind-level parity.
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o mcserv.irx
@@ -53,13 +56,24 @@ use prussia_iop_rt::imports::{
 };
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_REMOVABLE_END, MODULE_RESIDENT_END};
 
+#[cfg(feature = "xfromserv")]
+irx_id!("xfrmserv", 3, 1);
+#[cfg(not(feature = "xfromserv"))]
 irx_id!("mcserv", 2, 8);
 
-/// SIO2 mc RPC service id (`MCSERV_RPC_ID`, non-XFROMSERV build).
+/// mc RPC service id (`MCSERV_RPC_ID`): `0x80000480` for the
+/// XFROMSERV build, `0x80000400` otherwise.
+#[cfg(feature = "xfromserv")]
+const SID_SIO2: i32 = 0x8000_0480u32 as i32;
+#[cfg(not(feature = "xfromserv"))]
 const SID_SIO2: i32 = 0x8000_0400u32 as i32;
 /// RPC thread priority (mcserv.c).
 const RPC_PRIORITY: i32 = 0x68;
-/// Claimed mcserv version (`MODVER` XMCSERV).
+/// Claimed mcserv version (`MODVER`): 0x301 for XFROMSERV,
+/// else 0x208 (XMCSERV).
+#[cfg(feature = "xfromserv")]
+const MCSERV_VERSION: u32 = 0x301;
+#[cfg(not(feature = "xfromserv"))]
 const MCSERV_VERSION: u32 = 0x208;
 
 /// `mcDescParam_t` (libmc-common.h), 48 bytes.
@@ -933,7 +947,30 @@ pub extern "C" fn iop_main(argc: i32, _argv: *mut u8) -> i32 {
 }
 
 // Dummy export table (`mcserv` v1.1): entries mirror exports.tab
-// (_start, _dummy x3, _start, _dummy x3).
+// (_start, _dummy x3, _start, _dummy x3). The xfromserv flavor
+// only renames the table (`xfromsrv`, upstream exports.tab).
+#[cfg(feature = "xfromserv")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_mcserv\n",
+    "_exp_mcserv:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"xfromsrv\"\n",
+    ".word _start\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _start\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word 0\n",
+);
+#[cfg(not(feature = "xfromserv"))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",

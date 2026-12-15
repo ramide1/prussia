@@ -18,6 +18,11 @@ mcman1300 = []
 # import generation (rsio2man); unified sio2-imports already
 # satisfies it — documented no-op flavor marker.
 mcman2000 = []
+# dongleman flavor (BUILDING_DONGLEMAN): the only upstream delta
+# in the shared mcman sources is mcman_getcnum() returning the
+# impossible card number 0xF (secrman dongle auth), plus the
+# module name. See tasks/mc-extras-audit-v312.md.
+dongleman = []
 
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports", "cdvdman-imports"] }
