@@ -2252,3 +2252,163 @@ core::arch::global_asm!(
     ".word 0x24000004\n",
     ".word 0, 0\n",
 );
+
+#[cfg(feature = "ssbusc-imports")]
+extern "C" {
+    /// `SetDelay` (ssbusc ordinal 4): set a device's delay word.
+    pub fn SetDelay(device: i32, value: u32) -> i32;
+    /// `GetDelay` (5).
+    pub fn GetDelay(device: i32) -> i32;
+    /// `SetBaseAddress` (6).
+    pub fn SetBaseAddress(device: i32, value: u32) -> i32;
+    /// `GetBaseAddress` (7).
+    pub fn GetBaseAddress(device: i32) -> i32;
+    /// `SetRecoveryTime` (8).
+    pub fn SetRecoveryTime(value: u32) -> i32;
+    /// `GetRecoveryTime` (9).
+    pub fn GetRecoveryTime() -> i32;
+    /// `SetHoldTime` (10).
+    pub fn SetHoldTime(value: u32) -> i32;
+    /// `GetHoldTime` (11).
+    pub fn GetHoldTime() -> i32;
+    /// `SetFloatTime` (12).
+    pub fn SetFloatTime(value: u32) -> i32;
+    /// `GetFloatTime` (13).
+    pub fn GetFloatTime() -> i32;
+    /// `SetStrobeTime` (14).
+    pub fn SetStrobeTime(value: u32) -> i32;
+    /// `GetStrobeTime` (15).
+    pub fn GetStrobeTime() -> i32;
+    /// `SetCommonDelay` (16).
+    pub fn SetCommonDelay(value: u32) -> i32;
+    /// `GetCommonDelay` (17).
+    pub fn GetCommonDelay() -> i32;
+}
+
+// ssbusc import table (version 1.1): SetDelay=4, GetDelay=5,
+// SetBaseAddress=6, GetBaseAddress=7, SetRecoveryTime=8,
+// GetRecoveryTime=9, SetHoldTime=10, GetHoldTime=11,
+// SetFloatTime=12, GetFloatTime=13, SetStrobeTime=14,
+// GetStrobeTime=15, SetCommonDelay=16, GetCommonDelay=17.
+#[cfg(feature = "ssbusc-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_ssbusc\n",
+    "_imp_ssbusc:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"ssbusc\\0\\0\"\n",
+    ".globl SetDelay\n",
+    "SetDelay:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl GetDelay\n",
+    "GetDelay:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl SetBaseAddress\n",
+    "SetBaseAddress:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl GetBaseAddress\n",
+    "GetBaseAddress:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl SetRecoveryTime\n",
+    "SetRecoveryTime:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl GetRecoveryTime\n",
+    "GetRecoveryTime:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl SetHoldTime\n",
+    "SetHoldTime:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl GetHoldTime\n",
+    "GetHoldTime:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl SetFloatTime\n",
+    "SetFloatTime:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl GetFloatTime\n",
+    "GetFloatTime:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".globl SetStrobeTime\n",
+    "SetStrobeTime:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl GetStrobeTime\n",
+    "GetStrobeTime:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".globl SetCommonDelay\n",
+    "SetCommonDelay:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".globl GetCommonDelay\n",
+    "GetCommonDelay:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".word 0, 0\n",
+);
+
+#[cfg(feature = "romdrv-imports")]
+extern "C" {
+    /// `romAddDevice` (romdrv ordinal 4): register a ROMFS image
+    /// as unit `unit` at `image`.
+    pub fn romAddDevice(unit: i32, image: *const c_void) -> i32;
+    /// `romDelDevice` (romdrv ordinal 5).
+    pub fn romDelDevice(unit: i32) -> i32;
+    /// `romGetDevice` (romdrvX ordinal 6): image info for a unit.
+    pub fn romGetDevice(unit: i32) -> *const c_void;
+}
+
+// romdrv import table (version 2.1): romAddDevice=4, romDelDevice=5.
+#[cfg(feature = "romdrv-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_romdrv\n",
+    "_imp_romdrv:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0201\n",
+    ".short 0\n",
+    ".ascii \"romdrv\\0\\0\"\n",
+    ".globl romAddDevice\n",
+    "romAddDevice:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl romDelDevice\n",
+    "romDelDevice:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".word 0, 0\n",
+);
+
+// romdrvX import table (version 1.1): romGetDevice=6.
+#[cfg(feature = "romdrv-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_romdrvX\n",
+    "_imp_romdrvX:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"romdrvX\\0\"\n",
+    ".globl romGetDevice\n",
+    "romGetDevice:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".word 0, 0\n",
+);

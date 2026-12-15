@@ -39,6 +39,15 @@ smapmodu-imports = []
 # by default so the usbd provider crate itself can link this
 # runtime without duplicate symbols.
 usbd-imports = []
+# The ssbusc import table (SSBUSC delay/base-address control)
+# for consumers such as adddrv/addrom2. Off by default; only
+# modules that reprogram expansion-ROM windows enable it.
+ssbusc-imports = []
+# The romdrv/romdrvX import tables (romAddDevice/romDelDevice/
+# romGetDevice) for consumers such as adddrv/addrom2. Off by
+# default so the romdrv provider crate itself can link this
+# runtime without duplicate symbols.
+romdrv-imports = []
 
 [dependencies]
 panic-halt = "0.2"
