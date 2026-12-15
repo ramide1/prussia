@@ -23,11 +23,17 @@ Implemented today (see *Features* below for crate-level detail):
   SIF RPC + IOP bootstrap, file I/O, GS/GIF/VU1/font, pad and device clients,
   CDVD/MC/HDD-camera-SECR-SIOR clients, SDR/audsrv/ps2snd/net clients,
   MPEG/IPU, ERL relocatable loader, C-ABI libc subset.
-- **Rust IOP modules (Phases A–D)**: `sio2man`, `padman`, `mcman`, `mcserv`,
-  `ramdrv`, `fileio`, `cdvdman`, `cdvdfsv`, `cdfs`, `romdrv`, `filexio`,
-  `devfs`, `bdm`, `bdmfs_fatfs`, `libsd`, `sdrdrv`, `dev9`, `atad`,
-  `hdpro_atad`, `smap`, `netman`, `ps2ips`, `usbd`, and `usbhdfsd`
-  (the upstream `usbmass_bd` design shipped under the `usbhdfsd` name).
+- **Rust IOP modules (Phases A–D + V3 parity waves)**: `sio2man`, `padman`,
+  `mcman`, `mcserv`, `mtapman`, `rmman`/`rmman2`, `ramdrv`, `fileio`,
+  `cdvdman`, `cdvdfsv`, `cdfs`, `romdrv`, `filexio`, `devfs`, `bdm`,
+  `bdmfs_fatfs`, `apa`, `pfs`, `fakehost`, `subfile`, `eromdrv`,
+  `adddrv`/`addrom2`, `http`, `udptty`, `libsd`, `sdrdrv`, `audsrv`,
+  `ps2snd`, `clearspu`, `ahx`, `poffsim`, `dev9`, `atad`, `hdpro_atad`,
+  `poweroff`, `extflash`, `smap`, `netman`, `ps2ips`, `usbd`, `usbmload`,
+  `usbhdfsd` (the upstream `usbmass_bd` design shipped under the
+  `usbhdfsd` name), `mx4sio_bd`, USB mouse/keyboard/camera,
+  `secrman`/`secrsif`/`sec_checker`, and `sior` — plus cargo-feature
+  flavours (1300/2000/nano/mini/verbose/DNAS/GPT/iomanX, …).
   Rust-built modules are shipped as `hello-rs/assets/*-rs.irx`; see
   `hello-rs/assets/PROVENANCE.txt` for provenance and build recipes.
 - **`biostation`**: a separate work-in-progress free PS2 BIOS replacement
@@ -37,21 +43,27 @@ Important caveats:
 
 - IOP modules are **layered ports with documented deviations** — read the
   crate docs before assuming exact upstream behaviour. Known examples:
-  `bdmfs_fatfs` implements FAT12/16/32 only (exFAT is rejected at mount);
-  `devfs` registers without FSEXT so `DEVFS_IOCTL_GETDESC` is unavailable;
-  `cdvdman` is the default non-DNAS/non-XOSD build without DVD9 dual-layer
-  switching; `ps2ips` is Prussia's own IPv4/TCP/UDP stack (no DNS yet) and
-  replaces lwIP.
+  `bdmfs_fatfs` implements FAT12/16/32 and read-only exFAT (exFAT writes
+  are rejected); `devfs` is migrated to the full FSEXT table
+  (`DEVFS_IOCTL_GETDESC` works); `cdvdman`'s default build is non-DNAS
+  (a `dnas` feature provides the real DNAS exports) with real DVD9
+  detection but no seek-time layer adaptation; `apa`/`pfs` are read-only;
+  `ps2ips` is Prussia's own IPv4/TCP/UDP stack with a stub DNS resolver
+  and replaces lwIP.
 - PCSX2 `-elf` boot loads IOP modules (and registry/library entries resolve),
   but does **not execute entry points of late-loaded IOP modules**. Successful
   PCSX2 load (`modres=0`) therefore proves packaging/loading, not runtime
   device behaviour. Runtime verification of most IOP drivers needs real
   hardware; that campaign is part of the planned V3 parity work below.
-- EE `libc` glue is a deliberate subset (no `pthread_cond_*`, no RTC epoch in
-  `time()`, minimal buffering, reduced printf verbs), and `prussia_gs` is a
-  pragmatic subset of ps2sdk `graph`/`libgs`/`draw`/`packet2`. The EE runtime
-  ELF loader (`ET_EXEC`) and a standalone `math3d` crate do not exist yet;
-  `prussia_erl` loads relocatable `ET_REL` objects.
+- EE `libc` glue covers pthread (incl. condvars and TLS destructors),
+  RTC-anchored `time()`/`gettimeofday()`, buffered stdio and a full
+  printf engine with documented gaps (`%a`/`%A` unsupported, capped
+  float precision, no `libprofglue`). `prussia_gs` maps the ps2sdk
+  `graph`/`libgs`/`draw`/`packet2` operations onto a Rust packet API
+  (no C-ABI port of those libraries), with the full 22-entry video-mode
+  table. `prussia_erl` loads relocatable `ET_REL` objects,
+  `prussia_elfloader` loads `ET_EXEC` ELFs in process, and
+  `prussia_math3d` ports the math3d API.
 - `playstation2-pac-rs` is a generated register-map crate (`make gen_svd`
   from `ps2.xml`); the rest of the SDK does not depend on it.
 
@@ -204,7 +216,12 @@ described under *Prerequisites: PS2* and launch it from the menu.
 ## Samples
 
 `hello-rs` contains the smoke binary (`src/main.rs`, prints loader args then
-exits) plus 52 sample binaries in `src/bin/`:
+exits) plus 91 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
+diagnostics). The ps2sdk samples (graph/cube/teapot/texture/vu1, font,
+MPEG, timers, libc regress/rewinddir/nanosleep/timezone, audsrv players,
+pad, tcpip, …) are ported as Prussia samples and verified against
+upstream-built ELFs on PCSX2 (log/load level; visual/audio runtime on
+hardware):
 
 ```sh
 cargo build --release -p hello-rs --bin gs_sample
@@ -221,9 +238,12 @@ time and load them via `prussia_sif::bootstrap::exec_module_buffer`.
 EE side:
 
 - Startup/runtime with loader `argc`/`argv` (`prussia_rt`), COP0/interrupts.
-- EE kernel: threads, semaphores/`Mutex`, eventflags, timers/alarms,
-  cache/TLB/OSD wrappers, INTC/DMAC handlers with `InInterrupt` token
-  (`prussia_kernel`; `prussia_bios` is a small compatibility shim).
+- EE kernel: threads, semaphores/`Mutex`, eventflags, timers/alarms and
+  software counters, cache/TLB wrappers, OSD configuration
+  (`prussia_kernel::osd_config`: ConfigParam/2, timezone/DST, BCD clock
+  conversions), kernel-table introspection (`GetSyscallHandler` family),
+  INTC/DMAC handlers with `InInterrupt` token (`prussia_kernel`;
+  `prussia_bios` is a small compatibility shim).
 - Global allocator over the EE heap + C ABI `malloc` family
   (`prussia_alloc`, used by `prussia_libc`).
 - DMAC: all main channels with ownership-typed transfers and chain images
@@ -236,16 +256,18 @@ EE side:
   device clients for CDVD (+EE callback thread), memory card (fileio subset
   and full libmc RPC), HDD/APA over fileXio, USB camera, SECR, SIOR server,
   poweroff (`prussia_devices`).
-- GS: display init, VRAM allocator, GIF packed-mode packets, primitives and
-  PSM32 texture upload, vsync, KROM bitmap font with VRAM atlas, VU1/VIF1
-  packet transport (`prussia_gs`).
+- GS: display init (full 22-mode table incl. HDTV/VGA codes, aspect
+  ratio), VRAM allocator, GIF packed-mode packets, primitives and
+  texture upload, vsync, KROM bitmap font with VRAM atlas, VU1/VIF1
+  packet transport (`prussia_gs`); math3d port (`prussia_math3d`).
 - Audio clients: SDR/SPU2 remote + EE callback server (`prussia_sdr`),
   audsrv streaming (`prussia_audsrv`), ps2snd (`prussia_ps2snd`).
-- Network client: BSD sockets over the ps2ips RPC server plus netman
-  MAC/link queries (`prussia_net`).
+- Network client: BSD sockets over the ps2ips RPC server (incl. DNS),
+  netman MAC/link queries, plain netcnf reader (`prussia_net`).
 - MPEG-1/2 IPU decoding (`prussia_mpeg`), relocatable ELF loader
-  (`prussia_erl`), host `ioprpgen` tool (`tools/ioprpgen/`), and the
-  generated PAC crate (`playstation2-pac-rs`, via `make gen_svd`).
+  (`prussia_erl`), runtime ET_EXEC loader (`prussia_elfloader`), host
+  `ioprpgen` tool (`tools/ioprpgen/`), and the generated PAC crate
+  (`playstation2-pac-rs`, via `make gen_svd`).
 
 IOP side (Rust `.irx` modules; see crate docs for deviations):
 
@@ -253,15 +275,19 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
   (`prussia_iop_rt`), kernel wrappers and plain-ioman device framework
   (`prussia_iop_kernel`).
 - Input/memory cards: `sio2man`, `padman` (freepad/xpadman), `mcman`,
-  `mcserv`.
+  `mcserv`, `mtapman`, `rmman`/`rmman2` (+EE clients).
 - Filesystems/CD: `ramdrv`, `fileio` (+iopheap), `cdvdman`, `cdvdfsv`,
   `cdfs`, `romdrv`, `filexio`, `devfs`, `bdm` (MBR/GPT, sector cache),
-  `bdmfs_fatfs` (FAT12/16/32).
-- Audio: `libsd` (freesd SPU2 engine), `sdrdrv` (+EE callback loop).
-- Expansion/network/USB: `dev9`, `atad`, `hdpro_atad`, `smap` (modular),
-  `netman`, `ps2ips` (own IPv4/TCP/UDP stack over modular smap), `usbd`
-  (OHCI host), `usbhdfsd` (USB mass storage → BDM device `usb`, FAT via
-  `bdmfs_fatfs`).
+  `bdmfs_fatfs` (FAT12/16/32 + read-only exFAT), `apa`/`pfs` (read-only),
+  `fakehost`, `subfile`, `eromdrv`, `adddrv`/`addrom2`, `http`, `udptty`.
+- Audio: `libsd` (freesd SPU2 engine), `sdrdrv` (+EE callback loop),
+  `audsrv`, `ps2snd`, `clearspu`, `ahx` (+EE client), `poffsim`.
+- Expansion/network/USB: `dev9`, `atad`, `hdpro_atad`, `poweroff`,
+  `extflash`, `smap` (modular), `netman`, `ps2ips` (own IPv4/TCP/UDP
+  stack + DNS over modular smap), `usbd` (OHCI host), `usbmload`,
+  `usbhdfsd` (USB mass storage → BDM device `usb`, FAT via
+  `bdmfs_fatfs`), `mx4sio_bd` (SD-over-SIO2 BDM), USB mouse/keyboard/
+  camera, `secrman`/`secrsif`/`sec_checker`, `sior`.
 
 ## Roadmap: remaining parity work
 
@@ -277,12 +303,21 @@ What remains is hardware-gated:
 - **Hardware verification campaign (final gate)**: run the sample chains
   on a real PS2 (OPL/USB) so IOP entry points actually execute; PCSX2
   evidence so far is mostly build + load. Known open HW issues: display
-  black-screen on the test slim and SIF2 IOP-to-EE reads after uLaunchELF
-  launch (both have discriminator samples prepared).
-- **HW-dependent modules**: network extras (SMB/udptty/DNS-from-card),
-  USB class drivers (keyboard/mouse/camera), multitap/remote input,
-  IOP `audsrv` family, VMC/Xfrom cards, `secrman`, DEV9 AIF/extflash,
-  secondary filesystems (fakehost/netfs/http/...).
+  black-screen on the test slim (register-readback discriminator
+  `HW_T27` prepared, run pending) and SIF2 IOP-to-EE reads after
+  uLaunchELF launch (confirmed again by `HW_T26` hanging on a
+  `rom0:ROMVER` read; writes/flushes work).
+- **Remaining IOP ports** (all runtime-blocked on today's test setup —
+  slim SCPH-70012, no Ethernet cable, no DEV9 modem, no internal HDD,
+  no AN986 adapter): `netfs` (imports ready via the ps2ip export table;
+  needs cable + PC ps2fs server), `smbman`, `spduart` (needs DEV9 SPD
+  exports + modem), `an986` (needs adapter + netdev provider table),
+  `netcnf`+`netcnfif` (needs an EE consumer; the plain EE reader covers
+  the local case), `fsck`/`fssk`/`hdck`/`hdsk` (need HDD and APA/PFS
+  write paths), `vmcman`/`xfromman` (existing triggers unchanged).
+  Runtime verification of already-ported drivers (USB classes,
+  multitap/remote, audible audio, MX4SIO/USB autoload, AHX playback,
+  APA/PFS on images) is likewise hardware-pending.
 - **Platform extras — excluded (decision, 2026-12-15)**: arcade
   CoinOp modules, PSX `dvrp`, Deckard/TOOL `xparam`, `secrman_arcade`
   and the PS1-mode `intrmanp`/`timrmanp` variants are **excluded**
