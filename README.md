@@ -285,7 +285,8 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
   `audsrv`, `ps2snd`, `clearspu`, `ahx` (+EE client), `poffsim`.
 - Expansion/network/USB: `dev9`, `atad`, `hdpro_atad`, `poweroff`,
   `extflash`, `smap` (modular), `netman`, `ps2ips` (own IPv4/TCP/UDP
-  stack + DNS over modular smap), `usbd` (OHCI host), `usbmload`,
+  stack + DNS over modular smap), `smbman` (SMB1 client filesystem),
+  `usbd` (OHCI host), `usbmload`,
   `usbhdfsd` (USB mass storage → BDM device `usb`, FAT via
   `bdmfs_fatfs`), `mx4sio_bd` (SD-over-SIO2 BDM), USB mouse/keyboard/
   camera, `secrman`/`secrsif`/`sec_checker`, `sior`.
