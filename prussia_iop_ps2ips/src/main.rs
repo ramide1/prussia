@@ -34,14 +34,15 @@ extern crate panic_halt;
 
 use core::ffi::c_void;
 use prussia_iop_kernel::imports::{
-    CreateSema, CreateThread, CpuResumeIntr, CpuSuspendIntr, DelayThread, GetThreadId, SignalSema,
-    StartThread, WaitSema,
+    CreateSema, CreateThread, CpuResumeIntr, CpuSuspendIntr, DelayThread, GetThreadId,
+    RegisterLibraryEntries, SignalSema, StartThread, WaitSema,
 };
 use prussia_iop_kernel::sema::IopSema;
 use prussia_iop_rt::imports::{
     sceSifDmaStat, sceSifGetOtherData, sceSifInitRpc, sceSifRegisterRpc, sceSifRpcLoop,
     sceSifSetDma, sceSifSetRpcQueue, SifDmaTransfer, SifRpcDataQueue, SifRpcFunc, SifRpcReceiveData,
-    SifRpcServerData, SmapModularExportTable, SmapModularHookTable, SmapModularGetExportTable,
+    IrxExportTable, SifRpcServerData, SmapModularExportTable, SmapModularHookTable,
+    SmapModularGetExportTable,
 };
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
@@ -2576,6 +2577,974 @@ extern "C" fn rpc_thread(_arg: *mut c_void) {
     }
 }
 
+// --- ps2ip v2.6 IOP export table (lwip_* socket surface) ---
+//
+// Upstream tcpip/tcpip exports the lwIP socket API for IOP
+// consumers (udptty, http, netfs, smbman). This port exposes
+// the same table over the crate's own stack: socket-family
+// calls map onto the same primitives as the EE RPC server.
+// lwIP-internal slots (pbuf_*, netif_*, etharp_output,
+// tcpip_input, ps2ip_input) are `_retonly` stubs — our SMAP
+// coupling uses the modular hook table instead of lwIP
+// pbufs, and no in-tree consumer outside the excluded
+// tcpip glue needs them; `tcpip_callback` runs the callback
+// synchronously (no tcpip thread in this port). Deviations
+// in `lwip_shutdown`: write-side sends FIN like `close` does
+// for ESTABLISHED; read-side marks `fin_received`.
+
+/// Empty export slot (`_retonly`).
+#[no_mangle]
+pub extern "C" fn _retonly() {}
+
+/// `ps2ip` table slot 2 (`_exit`): module shutdown hook.
+#[no_mangle]
+pub extern "C" fn _exit() -> i32 {
+    0
+}
+
+// `struct sockaddr_in` (16 bytes, IOP user layout).
+#[inline(never)]
+fn sockaddr_in_parse(b: *const u8, ip: *mut [u8; 4], port: *mut u16) {
+    unsafe {
+        *port = be16(b.add(2));
+        core::ptr::copy_nonoverlapping(b.add(4), (*ip).as_mut_ptr(), 4);
+    }
+}
+
+#[inline(never)]
+fn sockaddr_in_write(b: *mut u8, ip: &[u8; 4], port: u16) {
+    unsafe {
+        core::ptr::write_unaligned(b as *mut u16, 2); // AF_INET
+        put16(b.add(2), port);
+        core::ptr::copy_nonoverlapping(ip.as_ptr(), b.add(4), 4);
+        core::ptr::write_bytes(b.add(8), 0, 8);
+    }
+}
+
+#[inline(never)]
+fn recv_blocking(
+    fd: i32,
+    out: *mut u8,
+    len: i32,
+    flags: u32,
+    from_ip: *mut [u8; 4],
+    from_port: *mut u16,
+) -> i32 {
+    let no_wait = flags as i32 & MSG_DONTWAIT != 0;
+    unsafe {
+        let nonblock = {
+            let d = inner();
+            fd >= 0 && (fd as usize) < MAX_SOCKETS && (*d).socks[fd as usize].nonblock
+        };
+        loop {
+            stack_lock();
+            let r = sock_recv(fd, out, len, no_wait, from_ip, from_port);
+            stack_unlock();
+            if r >= 0 || no_wait || nonblock {
+                return r;
+            }
+            let closed = {
+                let d = inner();
+                fd < 0
+                    || (fd as usize) >= MAX_SOCKETS
+                    || !(*d).socks[fd as usize].used
+            };
+            if closed {
+                return -1;
+            }
+            DelayThread(1000);
+        }
+    }
+}
+
+#[inline(never)]
+fn accept_blocking(fd: i32) -> (i32, [u8; 4], u16) {
+    unsafe {
+        let d = inner();
+        loop {
+            stack_lock();
+            let mut newfd = -1i32;
+            let mut peer_ip = [0u8; 4];
+            let mut peer_port: u16 = 0;
+            let mut i = 0;
+            while i < MAX_SOCKETS {
+                let s = (*d).socks.as_mut_ptr().add(i);
+                if (*s).used
+                    && (*s).accept_fd == fd
+                    && ((*s).state == TS_ESTABLISHED || (*s).state == TS_SYN_RECEIVED)
+                {
+                    newfd = i as i32;
+                    peer_ip = (*s).peer_ip;
+                    peer_port = (*s).peer_port;
+                    (*s).accept_fd = -1;
+                    break;
+                }
+                i += 1;
+            }
+            stack_unlock();
+            if newfd >= 0 {
+                return (newfd, peer_ip, peer_port);
+            }
+            let valid = fd >= 0
+                && (fd as usize) < MAX_SOCKETS
+                && (*d).socks[fd as usize].used
+                && (*d).socks[fd as usize].state == TS_LISTEN;
+            if !valid {
+                return (-1, peer_ip, peer_port);
+            }
+            DelayThread(1000);
+        }
+    }
+}
+
+/// `lwip_socket` (ps2ip export 13).
+#[no_mangle]
+pub extern "C" fn lwip_socket(domain: i32, typ: i32, _protocol: i32) -> i32 {
+    if domain != 2 {
+        return -1; // AF_INET only
+    }
+    stack_lock();
+    let fd = alloc_socket(if typ == 2 { PROTO_UDP } else { PROTO_TCP });
+    stack_unlock();
+    fd
+}
+
+/// `lwip_bind` (export 5).
+#[no_mangle]
+pub extern "C" fn lwip_bind(fd: i32, name: *const u8, _namelen: i32) -> i32 {
+    let mut ip = [0u8; 4];
+    let mut port: u16 = 0;
+    sockaddr_in_parse(name, &mut ip, &mut port);
+    stack_lock();
+    let r = sock_bind(fd, ip, port);
+    stack_unlock();
+    r
+}
+
+/// `lwip_close` (export 6).
+#[no_mangle]
+pub extern "C" fn lwip_close(fd: i32) -> i32 {
+    stack_lock();
+    let r = sock_close_fd(fd);
+    stack_unlock();
+    r
+}
+
+/// `lwip_connect` (export 7).
+#[no_mangle]
+pub extern "C" fn lwip_connect(fd: i32, name: *const u8, _namelen: i32) -> i32 {
+    let mut ip = [0u8; 4];
+    let mut port: u16 = 0;
+    sockaddr_in_parse(name, &mut ip, &mut port);
+    stack_lock();
+    let r = sock_connect(fd, ip, port);
+    stack_unlock();
+    r
+}
+
+/// `lwip_listen` (export 8).
+#[no_mangle]
+pub extern "C" fn lwip_listen(fd: i32, _backlog: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        stack_lock();
+        let r = if fd >= 0
+            && (fd as usize) < MAX_SOCKETS
+            && (*d).socks[fd as usize].used
+            && (*d).socks[fd as usize].proto == PROTO_TCP
+        {
+            (*d).socks[fd as usize].state = TS_LISTEN;
+            (*d).socks[fd as usize].accept_fd = -1;
+            0
+        } else {
+            -1
+        };
+        stack_unlock();
+        r
+    }
+}
+
+/// `lwip_accept` (export 4).
+#[no_mangle]
+pub extern "C" fn lwip_accept(fd: i32, addr: *mut u8, addrlen: *mut i32) -> i32 {
+    let (newfd, ip, port) = accept_blocking(fd);
+    if newfd >= 0 {
+        if !addr.is_null() {
+            sockaddr_in_write(addr, &ip, port);
+        }
+        if !addrlen.is_null() {
+            unsafe {
+                *addrlen = 16;
+            }
+        }
+    }
+    newfd
+}
+
+/// `lwip_recv` (export 9).
+#[no_mangle]
+pub extern "C" fn lwip_recv(fd: i32, mem: *mut u8, len: i32, flags: u32) -> i32 {
+    recv_blocking(fd, mem, len, flags, core::ptr::null_mut(), core::ptr::null_mut())
+}
+
+/// `lwip_recvfrom` (export 10).
+#[no_mangle]
+pub extern "C" fn lwip_recvfrom(
+    fd: i32,
+    mem: *mut u8,
+    len: i32,
+    flags: u32,
+    from: *mut u8,
+    fromlen: *mut i32,
+) -> i32 {
+    let mut ip = [0u8; 4];
+    let mut port: u16 = 0;
+    let r = recv_blocking(fd, mem, len, flags, &mut ip, &mut port);
+    if r > 0 && !from.is_null() {
+        sockaddr_in_write(from, &ip, port);
+        if !fromlen.is_null() {
+            unsafe {
+                *fromlen = 16;
+            }
+        }
+    }
+    r
+}
+
+/// `lwip_send` (export 11).
+#[no_mangle]
+pub extern "C" fn lwip_send(fd: i32, dataptr: *const u8, size: i32, _flags: u32) -> i32 {
+    stack_lock();
+    let r = sock_send(fd, dataptr, size, None);
+    stack_unlock();
+    r
+}
+
+/// `lwip_sendto` (export 12).
+#[no_mangle]
+pub extern "C" fn lwip_sendto(
+    fd: i32,
+    dataptr: *const u8,
+    size: i32,
+    _flags: u32,
+    to: *const u8,
+    _tolen: i32,
+) -> i32 {
+    let mut ip = [0u8; 4];
+    let mut port: u16 = 0;
+    sockaddr_in_parse(to, &mut ip, &mut port);
+    stack_lock();
+    let r = sock_send(fd, dataptr, size, Some((ip, port)));
+    stack_unlock();
+    r
+}
+
+/// `lwip_select` (export 14); `struct timeval { i32 sec, i32 usec }`.
+#[no_mangle]
+pub extern "C" fn lwip_select(
+    maxfdp1: i32,
+    readset: *mut u8,
+    writeset: *mut u8,
+    exceptset: *mut u8,
+    timeout: *mut i32,
+) -> i32 {
+    let dummy: u8 = 0;
+    let deadline_ms: i64 = if timeout.is_null() {
+        -1
+    } else {
+        unsafe { (*timeout as i64) * 1000 + (*timeout.add(1) as i64) / 1000 }
+    };
+    let mut waited: i64 = 0;
+    loop {
+        stack_lock();
+        let mut ready = 0i32;
+        if !readset.is_null() {
+            ready += select_check_set(&dummy as *const u8 as *const c_void, readset, false, maxfdp1 - 1);
+        }
+        if !writeset.is_null() {
+            ready += select_check_set(&dummy as *const u8 as *const c_void, writeset, true, maxfdp1 - 1);
+        }
+        if !exceptset.is_null() {
+            ready += select_check_set(&dummy as *const u8 as *const c_void, exceptset, false, maxfdp1 - 1);
+        }
+        stack_unlock();
+        if ready > 0 || deadline_ms == 0 {
+            return ready;
+        }
+        if deadline_ms > 0 && waited >= deadline_ms {
+            if !timeout.is_null() {
+                unsafe {
+                    *timeout = 0;
+                    *timeout.add(1) = 0;
+                }
+            }
+            return 0;
+        }
+        unsafe {
+            DelayThread(1000);
+        }
+        waited += 1;
+    }
+}
+
+/// `lwip_ioctl` (export 15): FIONBIO / FIONREAD subsets.
+#[no_mangle]
+pub extern "C" fn lwip_ioctl(fd: i32, cmd: i32, argp: *mut i32) -> i32 {
+    unsafe {
+        let d = inner();
+        if fd < 0 || (fd as usize) >= MAX_SOCKETS || !(*d).socks[fd as usize].used {
+            return -1;
+        }
+        let s = (*d).socks.as_mut_ptr().add(fd as usize);
+        if cmd == 0x8004_667Eu32.cast_signed() {
+            // FIONBIO
+            (*s).nonblock = !argp.is_null() && *argp != 0;
+            0
+        } else if cmd == 0x4004_667F {
+            // FIONREAD
+            let n = if (*s).proto == PROTO_UDP {
+                let h = (*s).udp_rx_head as usize;
+                (*s).udp_rx_len[h] as i32
+            } else {
+                (*s).rcv_len as i32
+            };
+            if !argp.is_null() {
+                *argp = n;
+            }
+            0
+        } else {
+            0
+        }
+    }
+}
+
+/// `lwip_getpeername` (export 16) / `lwip_getsockname` (17).
+#[no_mangle]
+pub extern "C" fn lwip_getpeername(fd: i32, name: *mut u8, namelen: *mut i32) -> i32 {
+    getsockname_common(fd, true, name, namelen)
+}
+
+/// `lwip_getsockname` (export 17).
+#[no_mangle]
+pub extern "C" fn lwip_getsockname(fd: i32, name: *mut u8, namelen: *mut i32) -> i32 {
+    getsockname_common(fd, false, name, namelen)
+}
+
+#[inline(never)]
+fn getsockname_common(fd: i32, peer: bool, name: *mut u8, namelen: *mut i32) -> i32 {
+    stack_lock();
+    let (r, ip, port) = getsock_endpoint(fd, peer);
+    stack_unlock();
+    if r >= 0 {
+        if !name.is_null() {
+            sockaddr_in_write(name, &ip, port);
+        }
+        if !namelen.is_null() {
+            unsafe {
+                *namelen = 16;
+            }
+        }
+    }
+    r
+}
+
+/// `lwip_getsockopt` (export 18).
+#[no_mangle]
+pub extern "C" fn lwip_getsockopt(
+    fd: i32,
+    _level: i32,
+    optname: i32,
+    optval: *mut u8,
+    optlen: *mut i32,
+) -> i32 {
+    let (r, val) = sock_opt_get(fd, optname);
+    if r >= 0 && !optval.is_null() {
+        unsafe {
+            core::ptr::write_unaligned(optval as *mut i32, val);
+        }
+    }
+    if !optlen.is_null() {
+        unsafe {
+            *optlen = 4;
+        }
+    }
+    r
+}
+
+/// `lwip_setsockopt` (export 19): accepted, not stored
+/// (same stub behaviour as the EE RPC setsockopt).
+#[no_mangle]
+pub extern "C" fn lwip_setsockopt(
+    _fd: i32,
+    _level: i32,
+    _optname: i32,
+    _optval: *const u8,
+    _optlen: i32,
+) -> i32 {
+    0
+}
+
+/// `ps2ip_setconfig` (export 20); `t_ip_info` wire layout
+/// shared with the EE RPC (32 bytes).
+#[no_mangle]
+pub extern "C" fn ps2ip_setconfig(ip_info: *const u8) -> i32 {
+    unsafe {
+        let d = inner();
+        stack_lock();
+        core::ptr::copy_nonoverlapping(ip_info, (*d).iface.as_mut_ptr(), 4);
+        core::ptr::copy_nonoverlapping(ip_info.add(4), (*d).ip.as_mut_ptr(), 4);
+        core::ptr::copy_nonoverlapping(ip_info.add(8), (*d).netmask.as_mut_ptr(), 4);
+        core::ptr::copy_nonoverlapping(ip_info.add(12), (*d).gateway.as_mut_ptr(), 4);
+        (*d).dhcp_enabled = core::ptr::read_unaligned(ip_info.add(16) as *const u32);
+        (*d).dhcp_status = core::ptr::read_unaligned(ip_info.add(20) as *const u32);
+        stack_unlock();
+    }
+    0
+}
+
+/// `ps2ip_getconfig` (export 21).
+#[no_mangle]
+pub extern "C" fn ps2ip_getconfig(netif_name: *mut u8, ip_info: *mut u8) -> i32 {
+    unsafe {
+        let d = inner();
+        stack_lock();
+        if !netif_name.is_null() {
+            // iface holds the 4-byte tag; the name is a
+            // NUL-terminated string in this wire format.
+            core::ptr::copy_nonoverlapping((*d).iface.as_ptr(), netif_name, 4);
+            *netif_name.add(4) = 0;
+        }
+        core::ptr::copy_nonoverlapping((*d).iface.as_ptr(), ip_info, 4);
+        core::ptr::copy_nonoverlapping((*d).ip.as_ptr(), ip_info.add(4), 4);
+        core::ptr::copy_nonoverlapping((*d).netmask.as_ptr(), ip_info.add(8), 4);
+        core::ptr::copy_nonoverlapping((*d).gateway.as_ptr(), ip_info.add(12), 4);
+        core::ptr::write_unaligned(ip_info.add(16) as *mut u32, (*d).dhcp_enabled);
+        core::ptr::write_unaligned(ip_info.add(20) as *mut u32, (*d).dhcp_status);
+        core::ptr::copy_nonoverlapping((*d).hw_addr.as_ptr(), ip_info.add(24), 8);
+        stack_unlock();
+    }
+    0
+}
+
+/// `ipaddr_addr` (export 24): dotted-quad string to the
+/// network-order u32 used in `sin_addr.s_addr` memory.
+#[no_mangle]
+pub extern "C" fn ipaddr_addr(cp: *const u8) -> u32 {
+    let mut ip = [0u8; 4];
+    if ip4addr_aton(cp, ip.as_mut_ptr()) == 0 {
+        return 0xFFFF_FFFF;
+    }
+    (ip[0] as u32) | ((ip[1] as u32) << 8) | ((ip[2] as u32) << 16) | ((ip[3] as u32) << 24)
+}
+
+/// `ip4addr_aton` (export 43): dotted-quad to 4 raw bytes.
+#[no_mangle]
+pub extern "C" fn ip4addr_aton(cp: *const u8, addr: *mut u8) -> i32 {
+    unsafe {
+        let mut p = cp;
+        let mut part = 0u32;
+        let mut np = 0usize;
+        loop {
+            let c = *p;
+            if c >= b'0' && c <= b'9' {
+                part = part * 10 + (c - b'0') as u32;
+                if part > 255 {
+                    return 0;
+                }
+                p = p.add(1);
+            } else if c == b'.' {
+                if np >= 3 {
+                    return 0;
+                }
+                *addr.add(np) = part as u8;
+                np += 1;
+                part = 0;
+                p = p.add(1);
+            } else if c == 0 {
+                if np != 3 {
+                    return 0;
+                }
+                *addr.add(3) = part as u8;
+                return 1;
+            } else {
+                return 0;
+            }
+        }
+    }
+}
+
+static mut NTOA_BUF: [u8; 16] = [0; 16];
+
+#[inline(never)]
+fn ntoa_ptr() -> *mut u8 {
+    core::hint::black_box(core::ptr::addr_of_mut!(NTOA_BUF) as *mut u8)
+}
+
+/// `ip4addr_ntoa_r` (export 45).
+#[no_mangle]
+pub extern "C" fn ip4addr_ntoa_r(addr: *const u8, buf: *mut u8, buflen: i32) -> *mut u8 {
+    if buf.is_null() || buflen <= 0 {
+        return core::ptr::null_mut();
+    }
+    unsafe {
+        let mut w = buf;
+        let mut left = buflen as usize;
+        let mut i = 0;
+        while i < 4 {
+            let mut v = *addr.add(i) as u32;
+            let mut digits = [0u8; 3];
+            let mut dn = 0usize;
+            if v == 0 {
+                digits[0] = b'0';
+                dn = 1;
+            } else {
+                let mut rev = [0u8; 3];
+                let mut rn = 0usize;
+                while v > 0 {
+                    rev[rn] = b'0' + (v % 10) as u8;
+                    rn += 1;
+                    v /= 10;
+                }
+                while rn > 0 {
+                    rn -= 1;
+                    digits[dn] = rev[rn];
+                    dn += 1;
+                }
+            }
+            let mut k = 0;
+            while k < dn {
+                if left <= 1 {
+                    break;
+                }
+                *w = digits[k];
+                w = w.add(1);
+                left -= 1;
+                k += 1;
+            }
+            if i < 3 && left > 1 {
+                *w = b'.';
+                w = w.add(1);
+                left -= 1;
+            }
+            i += 1;
+        }
+        *w = 0;
+    }
+    buf
+}
+
+/// `ip4addr_ntoa` (export 44): static buffer, not reentrant.
+#[no_mangle]
+pub extern "C" fn ip4addr_ntoa(addr: *const u8) -> *mut u8 {
+    ip4addr_ntoa_r(addr, ntoa_ptr(), 16)
+}
+
+/// `lwip_shutdown` (export 46).
+#[no_mangle]
+pub extern "C" fn lwip_shutdown(fd: i32, how: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        stack_lock();
+        if fd < 0 || (fd as usize) >= MAX_SOCKETS || !(*d).socks[fd as usize].used {
+            stack_unlock();
+            return -1;
+        }
+        let s = (*d).socks.as_mut_ptr().add(fd as usize);
+        if (*s).proto == PROTO_TCP && (how == 1 || how == 3) {
+            if (*s).state == TS_ESTABLISHED && !(*s).fin_sent {
+                let seq = (*s).snd_nxt;
+                (*s).fin_sent = true;
+                tcp_send_segment(s, TCP_FIN | TCP_ACK, seq, core::ptr::null(), 0);
+                (*s).snd_nxt = (*s).snd_nxt.wrapping_add(1);
+                (*s).state = TS_FIN_WAIT1;
+            }
+        }
+        if how == 2 || how == 3 {
+            (*s).fin_received = true;
+        }
+        stack_unlock();
+    }
+    0
+}
+
+/// `lwip_fcntl` (export 47): F_GETFL/F_SETFL nonblock subset.
+#[no_mangle]
+pub extern "C" fn lwip_fcntl(fd: i32, cmd: i32, val: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        if fd < 0 || (fd as usize) >= MAX_SOCKETS || !(*d).socks[fd as usize].used {
+            return -1;
+        }
+        let s = (*d).socks.as_mut_ptr().add(fd as usize);
+        if cmd == 3 {
+            // F_GETFL
+            if (*s).nonblock { 0x800 } else { 0 }
+        } else if cmd == 4 {
+            // F_SETFL
+            (*s).nonblock = val & 0x800 != 0;
+            0
+        } else {
+            -1
+        }
+    }
+}
+
+// `struct hostent` (lwIP netdb layout) + static storage.
+#[repr(C)]
+struct Hostent {
+    h_name: *mut u8,
+    h_aliases: *mut *mut u8,
+    h_addrtype: i32,
+    h_length: i32,
+    h_addr_list: *mut *mut u8,
+}
+
+// One combined static + single accessor: several statics
+// accessed in one function CSEs one lui across LO16s.
+struct HostentState {
+    name: [u8; 64],
+    addr: [u8; 4],
+    aliases: [*mut u8; 1],
+    list: [*mut u8; 2],
+    he: Hostent,
+}
+
+static mut HOSTENT_STATE: HostentState = HostentState {
+    name: [0; 64],
+    addr: [0; 4],
+    aliases: [core::ptr::null_mut()],
+    list: [core::ptr::null_mut(), core::ptr::null_mut()],
+    he: Hostent {
+        h_name: core::ptr::null_mut(),
+        h_aliases: core::ptr::null_mut(),
+        h_addrtype: 0,
+        h_length: 0,
+        h_addr_list: core::ptr::null_mut(),
+    },
+};
+
+#[inline(never)]
+fn hostent_state() -> *mut HostentState {
+    core::hint::black_box(core::ptr::addr_of_mut!(HOSTENT_STATE))
+}
+
+#[inline(never)]
+fn hostent_fill(name: *const u8, nlen: usize, ip: [u8; 4]) -> *mut Hostent {
+    unsafe {
+        let st = hostent_state();
+        let nm = (*st).name.as_mut_ptr();
+        let cn = core::cmp::min(nlen, 63);
+        core::ptr::copy_nonoverlapping(name, nm, cn);
+        *nm.add(cn) = 0;
+        let ha = (*st).addr.as_mut_ptr();
+        core::ptr::copy_nonoverlapping(ip.as_ptr(), ha, 4);
+        (*st).aliases[0] = core::ptr::null_mut();
+        (*st).list[0] = ha;
+        (*st).list[1] = core::ptr::null_mut();
+        let he = core::ptr::addr_of_mut!((*st).he);
+        (*he).h_name = nm;
+        (*he).h_aliases = (*st).aliases.as_mut_ptr();
+        (*he).h_addrtype = 2; // AF_INET
+        (*he).h_length = 4;
+        (*he).h_addr_list = (*st).list.as_mut_ptr();
+        he
+    }
+}
+
+/// `lwip_gethostbyname` (export 48).
+#[no_mangle]
+pub extern "C" fn lwip_gethostbyname(name: *const u8) -> *mut Hostent {
+    if name.is_null() {
+        return core::ptr::null_mut();
+    }
+    let mut nlen = 0usize;
+    while nlen < 256 && unsafe { *name.add(nlen) } != 0 {
+        nlen += 1;
+    }
+    match dns_resolve(name, nlen) {
+        Ok(ip) => hostent_fill(name, nlen, ip),
+        Err(_) => core::ptr::null_mut(),
+    }
+}
+
+/// `lwip_gethostbyname_r` (export 49).
+#[no_mangle]
+pub extern "C" fn lwip_gethostbyname_r(
+    name: *const u8,
+    ret: *mut Hostent,
+    buf: *mut u8,
+    buflen: usize,
+    result: *mut *mut Hostent,
+    h_errnop: *mut i32,
+) -> i32 {
+    if name.is_null() || ret.is_null() || buf.is_null() {
+        return -1;
+    }
+    let mut nlen = 0usize;
+    while nlen < 256 && unsafe { *name.add(nlen) } != 0 {
+        nlen += 1;
+    }
+    match dns_resolve(name, nlen) {
+        Ok(ip) => {
+            unsafe {
+                // Layout in caller buf: name bytes, then the
+                // 4 address bytes, then pointer slots.
+                let cn = core::cmp::min(nlen, buflen.saturating_sub(16));
+                core::ptr::copy_nonoverlapping(name, buf, cn);
+                *buf.add(cn) = 0;
+                let addr_at = buf.add(cn + 1);
+                core::ptr::copy_nonoverlapping(ip.as_ptr(), addr_at, 4);
+                let mut list_at = buf.add(cn + 1 + 4);
+                // align the pointer slots to 4
+                let mis = (list_at as usize) % 4;
+                if mis != 0 {
+                    list_at = list_at.add(4 - mis);
+                }
+                let list = list_at as *mut *mut u8;
+                *list = addr_at;
+                *list.add(1) = core::ptr::null_mut();
+                let aliases = list.add(2);
+                *aliases = core::ptr::null_mut();
+                (*ret).h_name = buf;
+                (*ret).h_aliases = aliases;
+                (*ret).h_addrtype = 2;
+                (*ret).h_length = 4;
+                (*ret).h_addr_list = list;
+            }
+            if !result.is_null() {
+                unsafe {
+                    *result = ret;
+                }
+            }
+            0
+        }
+        Err(_) => {
+            if !h_errnop.is_null() {
+                unsafe {
+                    *h_errnop = 1; // HOST_NOT_FOUND
+                }
+            }
+            if !result.is_null() {
+                unsafe {
+                    *result = core::ptr::null_mut();
+                }
+            }
+            -1
+        }
+    }
+}
+
+// `struct addrinfo` subset (lwIP layout) + static storage.
+#[repr(C)]
+struct Addrinfo {
+    ai_flags: i32,
+    ai_family: i32,
+    ai_socktype: i32,
+    ai_protocol: i32,
+    ai_addrlen: u32,
+    ai_canonname: *mut u8,
+    ai_addr: *mut u8,
+    ai_next: *mut Addrinfo,
+}
+
+struct AddrinfoState {
+    sa: [u8; 16],
+    ai: Addrinfo,
+}
+
+static mut ADDRINFO_STATE: AddrinfoState = AddrinfoState {
+    sa: [0; 16],
+    ai: Addrinfo {
+        ai_flags: 0,
+        ai_family: 0,
+        ai_socktype: 0,
+        ai_protocol: 0,
+        ai_addrlen: 0,
+        ai_canonname: core::ptr::null_mut(),
+        ai_addr: core::ptr::null_mut(),
+        ai_next: core::ptr::null_mut(),
+    },
+};
+
+#[inline(never)]
+fn addrinfo_state() -> *mut AddrinfoState {
+    core::hint::black_box(core::ptr::addr_of_mut!(ADDRINFO_STATE))
+}
+
+/// `lwip_getaddrinfo` (export 51).
+#[no_mangle]
+pub extern "C" fn lwip_getaddrinfo(
+    nodename: *const u8,
+    servname: *const u8,
+    _hints: *const u8,
+    res: *mut *mut Addrinfo,
+) -> i32 {
+    if res.is_null() {
+        return -1;
+    }
+    let mut port: u16 = 0;
+    if !servname.is_null() {
+        let mut p = servname;
+        let mut v: u32 = 0;
+        let mut any = false;
+        unsafe {
+            while *p >= b'0' && *p <= b'9' {
+                v = v * 10 + (*p - b'0') as u32;
+                any = true;
+                p = p.add(1);
+            }
+            if *p != 0 || !any || v > 65535 {
+                return -1;
+            }
+        }
+        port = v as u16;
+    }
+    let ip: [u8; 4] = if nodename.is_null() {
+        [0; 4]
+    } else {
+        let mut nlen = 0usize;
+        while nlen < 256 && unsafe { *nodename.add(nlen) } != 0 {
+            nlen += 1;
+        }
+        match dns_resolve(nodename, nlen) {
+            Ok(ip) => ip,
+            Err(_) => return -1,
+        }
+    };
+    unsafe {
+        let st = addrinfo_state();
+        let sa = (*st).sa.as_mut_ptr();
+        sockaddr_in_write(sa, &ip, port);
+        let ai = core::ptr::addr_of_mut!((*st).ai);
+        (*ai).ai_flags = 0;
+        (*ai).ai_family = 2;
+        (*ai).ai_socktype = 0;
+        (*ai).ai_protocol = 0;
+        (*ai).ai_addrlen = 16;
+        (*ai).ai_canonname = core::ptr::null_mut();
+        (*ai).ai_addr = sa;
+        (*ai).ai_next = core::ptr::null_mut();
+        *res = ai;
+    }
+    0
+}
+
+/// `lwip_freeaddrinfo` (export 50): static storage, no-op.
+#[no_mangle]
+pub extern "C" fn lwip_freeaddrinfo(_ai: *mut Addrinfo) {}
+
+/// `dns_setserver` (export 52).
+#[no_mangle]
+pub extern "C" fn dns_setserver(numdns: u8, dnsserver: *const u8) {
+    unsafe {
+        let d = inner();
+        if (numdns as usize) < 2 {
+            core::ptr::copy_nonoverlapping(dnsserver, (*d).dns[numdns as usize].as_mut_ptr(), 4);
+        }
+    }
+}
+
+/// `dns_getserver` (export 53).
+#[no_mangle]
+pub extern "C" fn dns_getserver(numdns: u8) -> *const u8 {
+    unsafe {
+        let d = inner();
+        if (numdns as usize) < 2 {
+            (*d).dns.as_ptr().add(numdns as usize) as *const u8
+        } else {
+            (*d).dns.as_ptr() as *const u8
+        }
+    }
+}
+
+/// `tcpip_callback` (export 56): runs the callback
+/// synchronously (no tcpip thread in this port).
+#[no_mangle]
+pub extern "C" fn tcpip_callback(function: extern "C" fn(*mut c_void), ctx: *mut c_void) -> i32 {
+    function(ctx);
+    0
+}
+
+extern "C" {
+    /// `ps2ip` v2.6 export table (defined in asm below).
+    static _exp_ps2ip: IrxExportTable;
+}
+
+#[inline(never)]
+fn ps2ip_exp_ptr() -> *const IrxExportTable {
+    core::hint::black_box(core::ptr::addr_of!(_exp_ps2ip))
+}
+
+// ps2ip v2.6 export table (upstream exports.tab; lwIP-internal
+// slots point at _retonly — see the section comment above).
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_ps2ip\n",
+    "_exp_ps2ip:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0206\n",
+    ".short 0\n",
+    ".ascii \"ps2ip\\0\\0\\0\"\n",
+    ".word _start\n",
+    ".word _retonly\n",
+    ".word _exit\n",
+    ".word _retonly\n",
+    ".word lwip_accept\n",
+    ".word lwip_bind\n",
+    ".word lwip_close\n",
+    ".word lwip_connect\n",
+    ".word lwip_listen\n",
+    ".word lwip_recv\n",
+    ".word lwip_recvfrom\n",
+    ".word lwip_send\n",
+    ".word lwip_sendto\n",
+    ".word lwip_socket\n",
+    ".word lwip_select\n",
+    ".word lwip_ioctl\n",
+    ".word lwip_getpeername\n",
+    ".word lwip_getsockname\n",
+    ".word lwip_getsockopt\n",
+    ".word lwip_setsockopt\n",
+    ".word ps2ip_setconfig\n",
+    ".word ps2ip_getconfig\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word ipaddr_addr\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word ip4addr_aton\n",
+    ".word ip4addr_ntoa\n",
+    ".word ip4addr_ntoa_r\n",
+    ".word lwip_shutdown\n",
+    ".word lwip_fcntl\n",
+    ".word lwip_gethostbyname\n",
+    ".word lwip_gethostbyname_r\n",
+    ".word lwip_freeaddrinfo\n",
+    ".word lwip_getaddrinfo\n",
+    ".word dns_setserver\n",
+    ".word dns_getserver\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word tcpip_callback\n",
+    ".word _retonly\n",
+    ".word 0\n",
+);
+
 /// Module entry (upstream `_start` of tcpips + stack init).
 #[no_mangle]
 pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
@@ -2589,6 +3558,11 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
             max: 1,
         };
         (*d).lock_sema = CreateSema(core::ptr::addr_of!(sp) as *const c_void);
+        // Register the ps2ip v2.6 export table for IOP
+        // consumers (udptty/http/netfs/smbman); failure
+        // (already registered) is nonfatal — the EE RPC
+        // server below is independent of it.
+        let _ = RegisterLibraryEntries(ps2ip_exp_ptr());
         // fetch MAC via modular smap (if loaded)
         let exp = SmapModularGetExportTable();
         if !exp.is_null() && (*exp).version == 1 {
