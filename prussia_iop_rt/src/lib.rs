@@ -48,3 +48,6 @@ macro_rules! irx_id {
 pub const MODULE_RESIDENT_END: i32 = 0;
 /// Module entry return value: do not stay resident (`MODULE_NO_RESIDENT_END`).
 pub const MODULE_NO_RESIDENT_END: i32 = 1;
+/// Module entry return value: unload refused, stay resident
+/// (`MODULE_REMOVABLE_END`).
+pub const MODULE_REMOVABLE_END: i32 = 2;

@@ -11,6 +11,10 @@ license = "MIT OR Apache-2.0"
 # sio2man provider crate itself (which defines those symbols as
 # exports) can link this runtime without duplicate symbols.
 sio2-imports = []
+# The mcman v2.3 import table (Mc* library functions) for
+# consumers such as mcserv. Off by default so the mcman
+# provider crate itself can link without duplicate symbols.
+mcman-imports = []
 
 [dependencies]
 panic-halt = "0.2"

@@ -567,3 +567,155 @@ core::arch::global_asm!(
     ".word 0x24000033\n",
     ".word 0, 0\n",
 );
+
+/// Kelf-path check callback (`CheckKelfPath_callback_t` in
+/// `modload.h`): decide whether `filename` is handled, and if
+/// so report its card port/slot.
+pub type CheckKelfPathCallback = extern "C" fn(*const u8, *mut i32, *mut i32) -> i32;
+
+extern "C" {
+    /// Register the kelf path callback (`SetCheckKelfPathCallback`,
+    /// modload ordinal 13).
+    pub fn SetCheckKelfPathCallback(callback: Option<CheckKelfPathCallback>) -> ();
+}
+
+// modload import table (version 1.1): SetCheckKelfPathCallback=13.
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_modload\n",
+    "_imp_modload:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"modload\\0\"\n",
+    ".globl SetCheckKelfPathCallback\n",
+    "SetCheckKelfPathCallback:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".word 0, 0\n",
+);
+
+#[cfg(feature = "mcman-imports")]
+extern "C" {
+    /// `McDetectCard` (mcman ordinal 5).
+    pub fn McDetectCard(port: i32, slot: i32) -> i32;
+    /// `McOpen` (6).
+    pub fn McOpen(port: i32, slot: i32, name: *const u8, flags: i32) -> i32;
+    /// `McClose` (7).
+    pub fn McClose(fd: i32) -> i32;
+    /// `McRead` (8).
+    pub fn McRead(fd: i32, buf: *mut u8, length: i32) -> i32;
+    /// `McWrite` (9).
+    pub fn McWrite(fd: i32, buf: *const u8, length: i32) -> i32;
+    /// `McSeek` (10).
+    pub fn McSeek(fd: i32, offset: i32, origin: i32) -> i32;
+    /// `McFormat` (11).
+    pub fn McFormat(port: i32, slot: i32) -> i32;
+    /// `McGetDir` (12).
+    pub fn McGetDir(
+        port: i32,
+        slot: i32,
+        dirname: *const u8,
+        flags: i32,
+        maxent: i32,
+        info: *mut c_void,
+    ) -> i32;
+    /// `McDelete` (13).
+    pub fn McDelete(port: i32, slot: i32, name: *const u8, flags: i32) -> i32;
+    /// `McFlush` (14).
+    pub fn McFlush(fd: i32) -> i32;
+    /// `McChDir` (15).
+    pub fn McChDir(port: i32, slot: i32, newdir: *const u8, currentdir: *mut u8) -> i32;
+    /// `McSetFileInfo` (16).
+    pub fn McSetFileInfo(
+        port: i32,
+        slot: i32,
+        name: *const u8,
+        info: *mut c_void,
+        flags: i32,
+    ) -> i32;
+    /// `McEraseBlock2` (17).
+    pub fn McEraseBlock2(
+        port: i32,
+        slot: i32,
+        block: i32,
+        pagebuf: *mut *mut c_void,
+        eccbuf: *mut c_void,
+    ) -> i32;
+    /// `McReadPage` (18).
+    pub fn McReadPage(port: i32, slot: i32, page: i32, buf: *mut u8) -> i32;
+    /// `McWritePage` (19).
+    pub fn McWritePage(port: i32, slot: i32, page: i32, pagebuf: *const u8, eccbuf: *const u8) -> i32;
+    /// `McDataChecksum` (20).
+    pub fn McDataChecksum(buf: *const u8, ecc: *mut u8) -> ();
+    /// `McDetectCard2` (21).
+    pub fn McDetectCard2(port: i32, slot: i32) -> i32;
+    /// `McGetFormat` (22).
+    pub fn McGetFormat(port: i32, slot: i32) -> i32;
+    /// `McGetEntSpace` (23).
+    pub fn McGetEntSpace(port: i32, slot: i32, dirname: *const u8) -> i32;
+    /// `McReplaceBadBlock` (24).
+    pub fn McReplaceBadBlock() -> i32;
+    /// `McReadPS1PDACard` (29).
+    pub fn McReadPS1PDACard(port: i32, slot: i32, page: i32, buf: *mut u8) -> i32;
+    /// `McWritePS1PDACard` (30).
+    pub fn McWritePS1PDACard(port: i32, slot: i32, page: i32, buf: *const u8) -> i32;
+    /// `McUnformat` (36).
+    pub fn McUnformat(port: i32, slot: i32) -> i32;
+    /// `McRetOnly` (37).
+    pub fn McRetOnly(fd: i32) -> i32;
+    /// `McGetFreeClusters` (38).
+    pub fn McGetFreeClusters(port: i32, slot: i32) -> i32;
+    /// `McGetMcType` (39).
+    pub fn McGetMcType(port: i32, slot: i32) -> i32;
+    /// `McGetModuleInfo` (42).
+    pub fn McGetModuleInfo() -> *const crate::IrxId;
+    /// `McCheckBlock` (45).
+    pub fn McCheckBlock(port: i32, slot: i32, block: i32) -> i32;
+}
+
+// mcman import table (version 2.3, XMCMAN): ordinals per
+// ps2sdk mcman.h (see the extern block above).
+#[cfg(feature = "mcman-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_mcman\n",
+    "_imp_mcman:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0203\n",
+    ".short 0\n",
+    ".ascii \"mcman\\0\\0\\0\"\n",
+    ".globl McDetectCard\nMcDetectCard:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl McOpen\nMcOpen:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl McClose\nMcClose:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl McRead\nMcRead:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl McWrite\nMcWrite:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl McSeek\nMcSeek:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl McFormat\nMcFormat:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl McGetDir\nMcGetDir:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl McDelete\nMcDelete:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl McFlush\nMcFlush:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl McChDir\nMcChDir:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl McSetFileInfo\nMcSetFileInfo:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl McEraseBlock2\nMcEraseBlock2:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl McReadPage\nMcReadPage:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl McWritePage\nMcWritePage:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".globl McDataChecksum\nMcDataChecksum:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl McDetectCard2\nMcDetectCard2:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".globl McGetFormat\nMcGetFormat:\n.word 0x03e00008\n.word 0x24000016\n",
+    ".globl McGetEntSpace\nMcGetEntSpace:\n.word 0x03e00008\n.word 0x24000017\n",
+    ".globl McReplaceBadBlock\nMcReplaceBadBlock:\n.word 0x03e00008\n.word 0x24000018\n",
+    ".globl McReadPS1PDACard\nMcReadPS1PDACard:\n.word 0x03e00008\n.word 0x2400001d\n",
+    ".globl McWritePS1PDACard\nMcWritePS1PDACard:\n.word 0x03e00008\n.word 0x2400001e\n",
+    ".globl McUnformat\nMcUnformat:\n.word 0x03e00008\n.word 0x24000024\n",
+    ".globl McRetOnly\nMcRetOnly:\n.word 0x03e00008\n.word 0x24000025\n",
+    ".globl McGetFreeClusters\nMcGetFreeClusters:\n.word 0x03e00008\n.word 0x24000026\n",
+    ".globl McGetMcType\nMcGetMcType:\n.word 0x03e00008\n.word 0x24000027\n",
+    ".globl McGetModuleInfo\nMcGetModuleInfo:\n.word 0x03e00008\n.word 0x2400002a\n",
+    ".globl McCheckBlock\nMcCheckBlock:\n.word 0x03e00008\n.word 0x2400002d\n",
+    ".word 0, 0\n",
+);

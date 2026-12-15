@@ -24,8 +24,8 @@
 //! hard-timer measurement is replaced by a fixed `DelayThread`
 //! of the configured thickness (see `ps1_throttle`).
 //!
-//! Not yet ported: the `mc0:`/`mc1:` IOMAN devices (`mcdev.c`,
-//! next step) and the modload path callback they register.
+//! The `mc0:`/`mc1:` devices are registered as the `mc` IOMAN
+//! driver (`mcdev.c` port), with the modload kelf-path callback.
 //!
 //! //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o mcman.irx
@@ -38,12 +38,14 @@
 extern crate panic_halt;
 
 use core::ffi::c_void;
-use prussia_iop_kernel::imports::RegisterLibraryEntries;
+use prussia_iop_kernel::imports::{
+    CpuResumeIntr, CpuSuspendIntr, RegisterLibraryEntries, ReleaseLibraryEntries,
+};
 use prussia_iop_rt::imports::{
     sio2_mc_transfer_init, sio2_mtap_change_slot, sio2_transfer, sio2_transfer_reset,
     SecrAuthCard, SecrSetMcCommandHandler, SecrSetMcDevIdHandler, IrxExportTable,
 };
-use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
+use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_REMOVABLE_END, MODULE_RESIDENT_END};
 
 irx_id!("mcman", 2, 11);
 
@@ -407,17 +409,39 @@ extern "C" {
     static _exp_mcman: IrxExportTable;
 }
 
+#[inline(never)]
+fn exp_mcman_ptr() -> *const IrxExportTable {
+    core::hint::black_box(core::ptr::addr_of!(_exp_mcman))
+}
+
 #[no_mangle]
-pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
-    if unsafe { RegisterLibraryEntries(core::ptr::addr_of!(_exp_mcman)) } != 0 {
+pub extern "C" fn iop_main(argc: i32, _argv: *mut u8) -> i32 {
+    if argc < 0 {
+        // Unload request (ps2sdk convention).
+        let mut state = 0i32;
+        unsafe { CpuSuspendIntr(&mut state) };
+        let release_res =
+            unsafe { ReleaseLibraryEntries(exp_mcman_ptr()) };
+        unsafe { CpuResumeIntr(state) };
+        if release_res == 0 || release_res == -213 {
+            deinit_dev();
+            let _ = McCloseAll();
+            deinit_ps2_com();
+            deinit_ps1_pda_com();
+            return MODULE_NO_RESIDENT_END;
+        }
+        return MODULE_REMOVABLE_END;
+    }
+    if unsafe { RegisterLibraryEntries(exp_mcman_ptr()) } != 0 {
         return MODULE_NO_RESIDENT_END;
     }
     init_ps2_com();
     init_ps1_pda_com();
     init_cache();
-    // Upstream also registers the mc0:/mc1: devices here
-    // (mcdev.c, next step) and the hard timer for PS1
-    // throttling (replaced by fixed DelayThread waits).
+    // Registers the "mc" device (mc0:/mc1:) + modload callback.
+    // (Upstream also allocates the PS1-throttling hard timer;
+    // replaced by fixed DelayThread waits in ps1_throttle.)
+    let _ = init_dev();
     MODULE_RESIDENT_END
 }
 
@@ -7968,6 +7992,7 @@ pub extern "C" fn McReplaceBadBlock() -> i32 {
 
 /// `McCloseAll` (export 25): close every open handle.
 #[no_mangle]
+#[inline(never)]
 pub extern "C" fn McCloseAll() -> i32 {
     let mut rv = 0i32;
     for fd in 0..MAX_FD_HANDLES as i32 {
@@ -8146,6 +8171,497 @@ pub extern "C" fn McSetDirEntryState(
         return RES_FAIL_DETECT;
     }
     set_dir_entry_state(port, slot, cluster, fsindex, flags)
+}
+
+
+/// `mcman_dread` (main.c): fd-dispatched directory read.
+fn mcman_dread_op(fd: i32, dirent: *mut IoDirent) -> i32 {
+    if !(0..MAX_FD_HANDLES as i32).contains(&fd) {
+        return RES_DENIED_PERMIT;
+    }
+    let fh = fhandle(fd as usize);
+    if unsafe { (*fh).status } == 0 || unsafe { (*fh).drdflag } == 0 {
+        return RES_DENIED_PERMIT;
+    }
+    let (port, slot) = unsafe { ((*fh).port as i32, (*fh).slot as i32) };
+    let r = detectcard(port, slot);
+    if r != RES_SUCCEED {
+        return r;
+    }
+    let r = if devinfo(port, slot).cardtype == TYPE_PS2 {
+        dread2(fd, dirent)
+    } else {
+        dread1(fd, dirent)
+    };
+    if r < 0 {
+        unsafe { (*fh).status = 0 };
+    }
+    if r < -9 {
+        inv_handles(port, slot);
+        let _ = clear_cache(port, slot);
+    }
+    r
+}
+
+/// `mcman_getstat` (main.c): cardtype-dispatched stat.
+fn mcman_getstat_op(
+    port: i32,
+    slot: i32,
+    filename: *const u8,
+    stat: *mut IoStat,
+) -> i32 {
+    let r = detectcard(port, slot);
+    if r != RES_SUCCEED {
+        return r;
+    }
+    let r = if devinfo(port, slot).cardtype == TYPE_PS2 {
+        getstat2(port, slot, filename, stat)
+    } else {
+        getstat1(port, slot, filename, stat)
+    };
+    if r < -9 {
+        inv_handles(port, slot);
+        let _ = clear_cache(port, slot);
+    }
+    r
+}
+
+// ============================================================
+// mcdev.c: the "mc" IOMAN device (mc0:/mc1: via ioman's unit
+// numbering) + the modload kelf-path callback.
+// ============================================================
+
+static mut MC_PORT_NUM: i32 = 0;
+static mut MC_SLOT_NUM: i32 = 0;
+static mut IO_SEMA_ID: i32 = 0;
+
+#[inline(never)]
+fn mc_port_ptr() -> *mut i32 {
+    core::hint::black_box(core::ptr::addr_of_mut!(MC_PORT_NUM))
+}
+
+#[inline(never)]
+fn mc_slot_ptr() -> *mut i32 {
+    core::hint::black_box(core::ptr::addr_of_mut!(MC_SLOT_NUM))
+}
+
+#[inline(never)]
+fn io_sema_ptr() -> *mut i32 {
+    core::hint::black_box(core::ptr::addr_of_mut!(IO_SEMA_ID))
+}
+
+fn io_wait() {
+    let id = unsafe { *io_sema_ptr() };
+    if id > 0 {
+        let _ = unsafe { prussia_iop_kernel::imports::WaitSema(id) };
+    }
+}
+
+fn io_signal() {
+    let id = unsafe { *io_sema_ptr() };
+    if id > 0 {
+        let _ = unsafe { prussia_iop_kernel::imports::SignalSema(id) };
+    }
+}
+
+/// `mcman_ioerrcode`: map Mc* results to negated errnos.
+fn io_errcode(errcode: i32) -> i32 {
+    let mut r = errcode;
+    if r < 0 {
+        r = match r + 8 {
+            0 => -5,   // EIO
+            1 => -24,  // EMFILE
+            2 => -17,  // EEXIST
+            3 => -13,  // EACCES
+            4 => -2,   // ENOENT
+            5 => -28,  // ENOSPC
+            6 => -47,  // EFORMAT
+            _ => -6,   // ENXIO
+        };
+    }
+    r
+}
+
+/// `mcman_modloadcb`: parse "mc<port>:..." kelf paths.
+extern "C" fn modload_cb(filename: *const u8, port: *mut i32, slot: *mut i32) -> i32 {
+    unsafe {
+        let mut path = filename;
+        if *path == 0x20 {
+            path = path.add(1);
+            while *path == 0x20 {
+                path = path.add(1);
+            }
+        }
+        if (*path | 0x20) != b'm' {
+            return 0;
+        }
+        if (*path.add(1) | 0x20) != b'c' {
+            return 0;
+        }
+        if cstr_len(path) < 2 {
+            return 2;
+        }
+        let mut upos = chrpos(path, b':');
+        if upos < 0 {
+            upos = cstr_len(path);
+        }
+        if !port.is_null() {
+            upos -= 1;
+            if upos < 0 {
+                return 0;
+            }
+            let d = (*path.add(upos as usize)).wrapping_sub(0x30);
+            *port = if d < 10 { d as i32 } else { 0 };
+        }
+        upos -= 1;
+        if !port.is_null() {
+            *port += 2;
+        }
+        if !slot.is_null() {
+            *slot = 0;
+            let mut m = 1i32;
+            loop {
+                if upos < 0 {
+                    break;
+                }
+                let c = *path.add(upos as usize);
+                upos -= 1;
+                if c.wrapping_sub(0x30) >= 10 {
+                    break;
+                }
+                let v = (m << 2) + m;
+                if upos < 0 {
+                    break;
+                }
+                *slot += m * ((*path.add(upos as usize) as i32) - 0x30);
+                m = v << 1;
+            }
+        }
+        1
+    }
+}
+
+/// `mcman_unit2card`.
+fn unit2card(unit: u32) {
+    unsafe {
+        *mc_port_ptr() = (unit & 1) as i32;
+        *mc_slot_ptr() = ((unit >> 1) & 3) as i32;
+    }
+}
+
+fn mc_cur_port() -> i32 {
+    unsafe { *mc_port_ptr() }
+}
+
+fn mc_cur_slot() -> i32 {
+    unsafe { *mc_slot_ptr() }
+}
+
+use prussia_iop_kernel::ioman::{IopDevice, IopDeviceOps, IopFile, IoDirent as KIopDirent, IoStat as KIopStat, IOP_DT_FS};
+
+const _: () = assert!(core::mem::size_of::<IoDirent>() == core::mem::size_of::<KIopDirent>());
+const _: () = assert!(core::mem::size_of::<IoStat>() == core::mem::size_of::<KIopStat>());
+
+extern "C" fn mc_init(_dev: *mut IopDevice) -> i32 {
+    0
+}
+
+extern "C" fn mc_deinit(_dev: *mut IopDevice) -> i32 {
+    let _ = McCloseAll();
+    let id = unsafe { *io_sema_ptr() };
+    if id > 0 {
+        let _ = unsafe { prussia_iop_kernel::imports::DeleteSema(id) };
+    }
+    0
+}
+
+extern "C" fn mc_open(f: *mut IopFile, filename: *const u8, flags: i32) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -1 {
+        r = McOpen(port, slot, filename, flags);
+        if r >= 0 {
+            unsafe { (*f).privdata = r as *mut c_void };
+        }
+    }
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_close(f: *mut IopFile) -> i32 {
+    io_wait();
+    let r = McClose(unsafe { (*f).privdata as i32 });
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_lseek(f: *mut IopFile, pos: i32, where_: i32) -> i32 {
+    io_wait();
+    let r = McSeek(unsafe { (*f).privdata as i32 }, pos, where_);
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_read(f: *mut IopFile, buf: *mut u8, size: i32) -> i32 {
+    io_wait();
+    let r = McRead(unsafe { (*f).privdata as i32 }, buf as *mut c_void, size);
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_write(f: *mut IopFile, buf: *const u8, size: i32) -> i32 {
+    io_wait();
+    let r = McWrite(unsafe { (*f).privdata as i32 }, buf as *mut c_void, size);
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_format(f: *mut IopFile) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -2 {
+        r = McFormat(port, slot);
+    }
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_remove(f: *mut IopFile, filename: *const u8) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -1 {
+        r = McDelete(port, slot, filename, 0);
+    }
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_mkdir(f: *mut IopFile, dirname: *const u8) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -1 {
+        r = McOpen(port, slot, dirname, FILE_CREATE_DIR);
+    }
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_rmdir(f: *mut IopFile, dirname: *const u8) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -1 {
+        r = McDelete(port, slot, dirname, 0);
+    }
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_dopen(f: *mut IopFile, dirname: *const u8) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -1 {
+        r = McOpen(port, slot, dirname, 0);
+        if r >= 0 {
+            unsafe { (*f).privdata = r as *mut c_void };
+        }
+    }
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_dclose(f: *mut IopFile) -> i32 {
+    io_wait();
+    let r = McClose(unsafe { (*f).privdata as i32 });
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_dread(f: *mut IopFile, dirent: *mut KIopDirent) -> i32 {
+    io_wait();
+    let r = mcman_dread_op(
+        unsafe { (*f).privdata as i32 },
+        dirent as *mut IoDirent,
+    );
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_getstat(f: *mut IopFile, filename: *const u8, stat: *mut KIopStat) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -1 {
+        r = mcman_getstat_op(port, slot, filename, stat as *mut IoStat);
+    }
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_chstat(
+    f: *mut IopFile,
+    filename: *const u8,
+    stat: *mut KIopStat,
+    statmask: u32,
+) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -1 {
+        let mut flags = 0i32;
+        let mut mctbl = TblGetDir::zeroed();
+        unsafe {
+            if statmask & 0x02 != 0 {
+                // SCE_CST_ATTR
+                flags |= ATTR_DUP_PROHIBIT as i32;
+                mctbl.reserve2 = (*stat).attr;
+            }
+            if statmask & 0x01 != 0 {
+                // SCE_CST_MODE
+                flags |= FILE_CREATE_FILE;
+                let mut af = 0u16;
+                let mode = (*stat).mode;
+                if mode & 0x01 != 0 {
+                    af |= ATTR_READABLE;
+                }
+                if mode & 0x02 != 0 {
+                    af |= ATTR_WRITEABLE;
+                }
+                if mode & 0x04 != 0 {
+                    af |= ATTR_EXECUTABLE;
+                }
+                if mode & 0x08 != 0 {
+                    af |= ATTR_DUP_PROHIBIT;
+                }
+                if mode & ATTR_PS1 as u32 != 0 {
+                    af |= ATTR_PS1;
+                }
+                if mode & ATTR_PDA_EXEC as u32 != 0 {
+                    af |= ATTR_PDA_EXEC;
+                }
+                mctbl.attr_file = af;
+            }
+            if statmask & 0x08 != 0 {
+                // SCE_CST_CT
+                flags |= ATTR_READABLE as i32;
+                core::ptr::copy_nonoverlapping(
+                    (*stat).ctime.as_ptr(),
+                    &mut mctbl.create as *mut McDateTime as *mut u8,
+                    8,
+                );
+            }
+            if statmask & 0x20 != 0 {
+                // SCE_CST_MT
+                flags |= ATTR_WRITEABLE as i32;
+                core::ptr::copy_nonoverlapping(
+                    (*stat).mtime.as_ptr(),
+                    &mut mctbl.modify as *mut McDateTime as *mut u8,
+                    8,
+                );
+            }
+        }
+        r = McSetFileInfo(
+            port,
+            slot,
+            filename,
+            &mut mctbl as *mut TblGetDir as *mut c_void,
+            flags,
+        );
+    }
+    io_signal();
+    io_errcode(r)
+}
+
+extern "C" fn mc_ioctl(_f: *mut IopFile, _cmd: i32, _param: *mut c_void) -> i32 {
+    io_wait();
+    io_signal();
+    0
+}
+
+static MC_OPS: IopDeviceOps = IopDeviceOps {
+    init: mc_init,
+    deinit: mc_deinit,
+    format: mc_format,
+    open: mc_open,
+    close: mc_close,
+    read: mc_read,
+    write: mc_write,
+    lseek: mc_lseek,
+    ioctl: mc_ioctl,
+    remove: mc_remove,
+    mkdir: mc_mkdir,
+    rmdir: mc_rmdir,
+    dopen: mc_dopen,
+    dclose: mc_dclose,
+    dread: mc_dread,
+    getstat: mc_getstat,
+    chstat: mc_chstat,
+};
+
+static mut MCDEV: IopDevice = IopDevice {
+    name: b"mc\0".as_ptr(),
+    device_type: IOP_DT_FS,
+    version: 1,
+    desc: b"Memory Card\0".as_ptr(),
+    ops: &MC_OPS,
+};
+
+/// `mcman_initdev`.
+#[inline(never)]
+fn init_dev() -> i32 {
+    unsafe {
+        prussia_iop_rt::imports::SetCheckKelfPathCallback(Some(modload_cb));
+    }
+    let _ = prussia_iop_kernel::ioman::remove_driver(b"mc");
+    if unsafe { prussia_iop_kernel::ioman::add_driver(&MCDEV) }.is_err() {
+        let _ = McCloseAll();
+        return 1;
+    }
+    let param = prussia_iop_kernel::sema::IopSema {
+        attr: 1,
+        option: 0,
+        initial: 1,
+        max: 1,
+    };
+    let id = unsafe {
+        prussia_iop_kernel::imports::CreateSema(
+            &param as *const prussia_iop_kernel::sema::IopSema as *const c_void,
+        )
+    };
+    unsafe { *io_sema_ptr() = id };
+    0
+}
+
+/// `mcman_deinitdev`.
+#[inline(never)]
+fn deinit_dev() {
+    io_wait();
+    let _ = prussia_iop_kernel::ioman::remove_driver(b"mc");
+}
+
+/// `mcman_deinitPS1PDAcom` (upstream is a stub).
+fn deinit_ps1_pda_com() {}
+
+/// `mcman_deinitPS2com`: deregister the secrman handlers.
+#[inline(never)]
+fn deinit_ps2_com() {
+    unsafe {
+        SecrSetMcCommandHandler(None);
+        SecrSetMcDevIdHandler(None);
+    }
 }
 
 // Export table (`mcman` v2.3, XMCMAN build), generated from

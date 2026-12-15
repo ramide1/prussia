@@ -24,6 +24,8 @@ extern "C" {
     pub fn DeleteThread(thread_id: c_int) -> c_int;
     /// `StartThread` (6).
     pub fn StartThread(thread_id: c_int, param: *mut c_void) -> c_int;
+    /// `TerminateThread` (7).
+    pub fn TerminateThread(thread_id: c_int) -> c_int;
     /// `ExitThread` (8): never returns.
     pub fn ExitThread() -> !;
     /// `ExitDeleteThread` (9): never returns.
@@ -170,6 +172,7 @@ core::arch::global_asm!(
     ".globl CreateThread\nCreateThread:\n.word 0x03e00008\n.word 0x24000004\n",
     ".globl DeleteThread\nDeleteThread:\n.word 0x03e00008\n.word 0x24000005\n",
     ".globl StartThread\nStartThread:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl TerminateThread\nTerminateThread:\n.word 0x03e00008\n.word 0x24000007\n",
     ".globl ExitThread\nExitThread:\n.word 0x03e00008\n.word 0x24000008\n",
     ".globl ExitDeleteThread\nExitDeleteThread:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl ChangeThreadPriority\nChangeThreadPriority:\n.word 0x03e00008\n.word 0x2400000e\n",
