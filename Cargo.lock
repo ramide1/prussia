@@ -130,6 +130,7 @@ dependencies = [
 name = "prussia-net"
 version = "0.1.0"
 dependencies = [
+ "prussia_fileio",
  "prussia_kernel",
  "prussia_rt",
  "prussia_sif",

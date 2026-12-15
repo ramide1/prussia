@@ -28,6 +28,8 @@ use prussia_sif::SifError;
 
 /// NETMAN IOP client (MAC address, link status, ioctls).
 pub mod netman;
+/// PS2 `netcnf` config-file reader (plain format) + stack apply.
+pub mod netcnf;
 
 /// Network error: the IOP's negative errno-style result, or a
 /// transport failure (-1) when the RPC itself failed.
