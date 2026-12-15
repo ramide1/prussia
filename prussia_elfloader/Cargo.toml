@@ -1,0 +1,12 @@
+[package]
+name = "prussia_elfloader"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Runtime ET_EXEC ELF loader for the EE (in-process, controlled return; ps2sdk elf-loader equivalent)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_kernel = { path = "../prussia_kernel" }
+prussia_fileio = { path = "../prussia_fileio" }
+prussia_debug = { path = "../prussia_debug" }

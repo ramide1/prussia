@@ -1,4 +1,12 @@
 //! Routines for BIOS debug output.
+//!
+//! V3.18 decisions: ps2sdk `ee/debug`'s `scr_*` screen console is
+//! not shimmed here (on-screen text lives in `prussia_gs::font`;
+//! `SCREEN_DEBUG` sample variants translate to `EEOut`/font
+//! output), and `eedebug` (exception-vector/breakpoint control via
+//! `ee_dbg_*`) is excluded — no in-tree consumer, and it would
+//! fight `prussia_kernel`'s handler ownership. Both reopen only
+//! with a concrete consumer.
 #![no_std]
 #![deny(missing_docs)]
 #![feature(asm_experimental_arch)]

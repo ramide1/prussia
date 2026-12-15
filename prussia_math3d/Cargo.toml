@@ -1,0 +1,8 @@
+[package]
+name = "prussia_math3d"
+version = "0.1.0"
+edition = "2018"
+description = "3D vector/matrix math with ps2sdk math3d conventions (row-major MATRIX, row-vector apply)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]

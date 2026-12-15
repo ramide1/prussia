@@ -83,10 +83,12 @@ dependencies = [
  "prussia_debug",
  "prussia_devices",
  "prussia_dma",
+ "prussia_elfloader",
  "prussia_fileio",
  "prussia_gs",
  "prussia_kernel",
  "prussia_libc",
+ "prussia_math3d",
  "prussia_pad",
  "prussia_ps2snd",
  "prussia_rt",
@@ -181,6 +183,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prussia_elfloader"
+version = "0.1.0"
+dependencies = [
+ "prussia_debug",
+ "prussia_fileio",
+ "prussia_kernel",
+]
+
+[[package]]
 name = "prussia_fileio"
 version = "0.1.0"
 dependencies = [
@@ -240,6 +251,10 @@ dependencies = [
  "prussia_rt",
  "prussia_sif",
 ]
+
+[[package]]
+name = "prussia_math3d"
+version = "0.1.0"
 
 [[package]]
 name = "prussia_pad"

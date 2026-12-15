@@ -1,5 +1,11 @@
 //! DualShock pad client over SIF RPC (ps2sdk `libpad` equivalent).
 //!
+//! Legacy `input`/`inputx` (ps2sdk `ee/input`, a pre-libpad API
+//! surface) are deliberately not shimmed (V3.18 audit): no in-tree
+//! sample consumes `input.h`, and `inputx` is the same code built
+//! with `-D_XINPUT` for multitap. This crate's modern API covers
+//! the same hardware; a shim reopens only with a real consumer.
+//!
 //! Supports both padman protocol generations: OLD (rom0 padman,
 //! sids 0x8000010f/0x8000011f) and NEW (padman.irx, sids
 //! 0x80000100/0x80000101), auto-detected at init exactly like libpad.

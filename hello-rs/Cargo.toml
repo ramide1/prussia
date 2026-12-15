@@ -16,6 +16,8 @@ prussia-erl = { path = "../prussia_erl" }
 prussia_fileio = { path = "../prussia_fileio" }
 prussia_devices = { path = "../prussia_devices" }
 prussia_gs = { path = "../prussia_gs" }
+prussia_math3d = { path = "../prussia_math3d" }
+prussia_elfloader = { path = "../prussia_elfloader" }
 prussia_pad = { path = "../prussia_pad" }
 prussia_sdr = { path = "../prussia_sdr" }
 prussia_kernel = { path = "../prussia_kernel" }

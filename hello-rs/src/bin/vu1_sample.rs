@@ -22,6 +22,9 @@ use prussia_gs::display::{vram_allocate, Framebuffer, VideoMode, Psm, ALIGN_PAGE
 use prussia_gs::packet::gs_set_tex0;
 use prussia_gs::vu::VuPacket;
 use prussia_gs::{Display, GifSender, Packet};
+use prussia_math3d::{
+    create_local_screen, create_local_world, create_view_screen, create_world_view, Matrix, Vector,
+};
 
 include!("../vu1_mesh_data.rs");
 
@@ -43,117 +46,10 @@ static mut VERTS_QW: [u64; FACES_COUNT * 2] = [0; FACES_COUNT * 2];
 static mut STS_QW: [u64; FACES_COUNT * 2] = [0; FACES_COUNT * 2];
 static mut TEX32: [u32; 128 * 128] = [0; 128 * 128];
 
-type Matrix = [f32; 16];
-
-fn mat_unit() -> Matrix {
-    let mut m = [0.0f32; 16];
-    m[0] = 1.0;
-    m[5] = 1.0;
-    m[10] = 1.0;
-    m[15] = 1.0;
-    m
-}
-
-/// Row-major storage (math3d `MATRIX`): element (row, col) at
-/// `m[row * 4 + col]`; the VU draws with row vectors
-/// (`out = v * M`, rows are the packed qwords). Product
-/// `a * b` applies `a` first (row-vector convention); the
-/// rotation/translation builders below use math3d's indices.
-fn mat_multiply(a: &Matrix, b: &Matrix) -> Matrix {
-    let mut out = [0.0f32; 16];
-    for r in 0..4 {
-        for c in 0..4 {
-            let mut acc = 0.0f32;
-            for k in 0..4 {
-                acc += a[r * 4 + k] * b[k * 4 + c];
-            }
-            out[r * 4 + c] = acc;
-        }
-    }
-    out
-}
-
-fn sin_cos(x: f32) -> (f32, f32) {
-    // Range-reduced Taylor approximations (angles here are
-    // wrapped to [-pi, pi] by the caller loop, |x| < 2.2).
-    let x2 = x * x;
-    let s = x * (1.0 + x2 * (-1.0 / 6.0 + x2 * (1.0 / 120.0 + x2 * (-1.0 / 5040.0 + x2 * (1.0 / 362880.0)))));
-    let c = 1.0 + x2 * (-0.5 + x2 * (1.0 / 24.0 + x2 * (-1.0 / 720.0 + x2 * (1.0 / 40320.0 + x2 * (-1.0 / 3628800.0)))));
-    (s, c)
-}
-
-fn mat_rotate(input: &Matrix, rot: &[f32; 4]) -> Matrix {
-    let mut work = mat_unit();
-    let (s, c) = sin_cos(rot[2]);
-    work[0] = c;
-    work[1] = s;
-    work[4] = -s;
-    work[5] = c;
-    let mut out = mat_multiply(input, &work);
-    let mut work = mat_unit();
-    let (s, c) = sin_cos(rot[1]);
-    work[0] = c;
-    work[2] = -s;
-    work[8] = s;
-    work[10] = c;
-    out = mat_multiply(&out, &work);
-    let mut work = mat_unit();
-    let (s, c) = sin_cos(rot[0]);
-    work[5] = c;
-    work[6] = s;
-    work[9] = -s;
-    work[10] = c;
-    mat_multiply(&out, &work)
-}
-
-fn mat_translate(input: &Matrix, t: &[f32; 4]) -> Matrix {
-    let mut work = mat_unit();
-    work[12] = t[0];
-    work[13] = t[1];
-    work[14] = t[2];
-    mat_multiply(input, &work)
-}
-
-fn create_local_world(translation: &[f32; 4], rotation: &[f32; 4]) -> Matrix {
-    let m = mat_unit();
-    let m = mat_rotate(&m, rotation);
-    mat_translate(&m, translation)
-}
-
-fn create_world_view(translation: &[f32; 4], rotation: &[f32; 4]) -> Matrix {
-    let neg_t = [-translation[0], -translation[1], -translation[2], translation[3]];
-    let neg_r = [-rotation[0], -rotation[1], -rotation[2], rotation[3]];
-    let m = mat_unit();
-    let m = mat_translate(&m, &neg_t);
-    mat_rotate(&m, &neg_r)
-}
-
-fn create_view_screen(aspect: f32, left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Matrix {
-    let left = left * aspect;
-    let right = right * aspect;
-    let mut m = mat_unit();
-    m[0] = (2.0 * near) / (right - left);
-    m[5] = (2.0 * near) / (top - bottom);
-    m[8] = (right + left) / (right - left);
-    m[9] = (top + bottom) / (top - bottom);
-    m[10] = (far + near) / (far - near);
-    m[11] = -1.0;
-    m[14] = (2.0 * far * near) / (far - near);
-    m[15] = 0.0;
-    m
-}
-
-fn create_local_screen(local_world: &Matrix, world_view: &Matrix, view_screen: &Matrix) -> Matrix {
-    let m = mat_unit();
-    let m = mat_multiply(&m, local_world);
-    let m = mat_multiply(&m, world_view);
-    mat_multiply(&m, view_screen)
-}
-
-fn f32_bits_qwords(v: &[f32; 16]) -> [u64; 8] {
+fn f32_bits_qwords(v: &Matrix) -> [u64; 8] {
     let mut out = [0u64; 8];
     for i in 0..8 {
-        out[i] = v[i * 2].to_bits() as u64 | ((v[i * 2 + 1].to_bits() as u64) << 32);
+        out[i] = v.0[i * 2].to_bits() as u64 | ((v.0[i * 2 + 1].to_bits() as u64) << 32);
     }
     out
 }
@@ -328,8 +224,8 @@ fn main() -> ! {
             camera_rotation[2] = 0.0;
         }
 
-        let local_world = create_local_world(&object_position, &object_rotation);
-        let world_view = create_world_view(&camera_position, &camera_rotation);
+        let local_world = create_local_world(&Vector(object_position), &Vector(object_rotation));
+        let world_view = create_world_view(&Vector(camera_position), &Vector(camera_rotation));
         let local_screen = create_local_screen(&local_world, &world_view, &view_screen);
         let mut matrix_qw = [0u64; 16];
         matrix_qw[..8].copy_from_slice(&f32_bits_qwords(&local_screen));

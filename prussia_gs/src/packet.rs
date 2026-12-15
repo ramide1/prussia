@@ -51,6 +51,8 @@ pub mod primtype {
 pub mod gsreg {
     /// TEX0_1
     pub const TEX0: u64 = 0x06;
+    /// TEX1_1 (sampling/LOD)
+    pub const TEX1: u64 = 0x14;
     /// CLAMP_1
     pub const CLAMP: u64 = 0x08;
     /// XYOFFSET_1
@@ -235,6 +237,50 @@ pub const fn gs_set_trxreg(w: u64, h: u64) -> u64 {
     (w & 0xfff) | ((h & 0xfff) << 32)
 }
 
+/// `GS_SET_TEX1(LCM, MXL, MMAG, MMIN, MTBA, L, K)`; `k` is the
+/// already-scaled K value (`(int)(lod.k * 16)` upstream).
+pub const fn gs_set_tex1(lcm: u64, mxl: u64, mmag: u64, mmin: u64, mtba: u64, l: u64, k: u64) -> u64 {
+    (lcm & 1)
+        | ((mxl & 7) << 2)
+        | ((mmag & 1) << 5)
+        | ((mmin & 7) << 6)
+        | ((mtba & 1) << 9)
+        | ((l & 3) << 19)
+        | ((k & 0xfff) << 32)
+}
+
+/// `draw_convert_rgbq` for one vertex: colour floats scaled by
+/// 128 into RGBA bytes, `q` passed through (upstream computes
+/// `q = 1/w` per vertex before calling conventions).
+pub fn convert_rgbq(r: f32, g: f32, b: f32, alpha: u8, q: f32) -> u64 {
+    gif_set_rgbaq(
+        (r * 128.0) as i32 as u64,
+        (g * 128.0) as i32 as u64,
+        (b * 128.0) as i32 as u64,
+        alpha as u64,
+        q.to_bits() as u64,
+    )
+}
+
+/// `draw_convert_st` for one vertex: texture coords scaled by
+/// `q` (upstream passes `q = 1/w`).
+pub fn convert_st(s: f32, t: f32, q: f32) -> u64 {
+    ((s * q).to_bits() as u64) | (((t * q).to_bits() as u64) << 32)
+}
+
+/// `draw_convert_xyz` for one vertex: NDC-ish floats mapped with
+/// `center_x`/`center_y` in pixels (upstream `ftoi4` = px*16) and
+/// `z_bits` depth bits (`max_z = 1 << (z_bits - 1)`).
+pub fn convert_xyz(x: f32, y: f32, z: f32, center_x: f32, center_y: f32, z_bits: u32) -> u64 {
+    let cx = (center_x * 16.0) as i32;
+    let cy = (center_y * 16.0) as i32;
+    let max_z = 1u32 << (z_bits - 1);
+    let xf = (((x + 1.0) * cx as f32) as i32) as u16 as u64;
+    let yf = (((y + 1.0) * (-cy) as f32) as i32) as u16 as u64;
+    let zf = (((z + 1.0) * max_z as f32) as i32) as u32 as u64;
+    gif_set_xyz(xf, yf, zf)
+}
+
 /// `GS_SET_TEXCLUT(CBW, CU, CV)`.
 pub const fn gs_set_texclut(cbw: u64, cu: u64, cv: u64) -> u64 {
     (cbw & 0x3f) | ((cu & 0x3f) << 6) | ((cv & 0xfff) << 12)
@@ -404,6 +450,48 @@ impl Packet {
         self.push(fba, gsreg::FBA);
         self.push(gs_set_clamp(1, 1, 0, 0, 0, 0), gsreg::CLAMP);
         self.push(gs_set_texa(0x80, 0, 0x80), gsreg::TEXA);
+    }
+
+    /// `draw_framebuffer`: write FRAME_1 for `fb` (context 1 only).
+    pub fn set_framebuffer(&mut self, fb: &Framebuffer) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_frame((fb.address >> 11) as u64, (fb.width >> 6) as u64, fb.psm as u64, 0),
+            gsreg::FRAME,
+        );
+    }
+
+    /// `draw_enable_tests`: alpha test NOTEQUAL/keep-FB plus
+    /// z-test with `zmethod` (context 1 only).
+    pub fn enable_tests(&mut self, zmethod: u64) {
+        self.tag_packed(1);
+        self.push(gs_set_test(1, 7, 0, 2, 0, 0, 1, zmethod), gsreg::TEST);
+    }
+
+    /// `draw_disable_tests`: same alpha test, z-test ALLPASS
+    /// (context 1 only; mirrors upstream exactly).
+    pub fn disable_tests(&mut self) {
+        self.tag_packed(1);
+        self.push(gs_set_test(1, 7, 0, 2, 0, 0, 1, 1), gsreg::TEST);
+    }
+
+    /// `draw_texture_sampling`: write TEX1_1 (context 1 only).
+    /// `k` is pre-scaled (`(lod.k * 16) as i64` upstream).
+    pub fn set_texture_sampling(
+        &mut self,
+        lcm: u64,
+        mxl: u64,
+        mmag: u64,
+        mmin: u64,
+        mtba: u64,
+        l: u64,
+        k: i64,
+    ) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_tex1(lcm, mxl, mmag, mmin, mtba, l, k as u64),
+            gsreg::TEX1,
+        );
     }
 
     /// Set XYOFFSET_1 (drawing context 1) in pixels
