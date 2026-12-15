@@ -344,3 +344,81 @@ core::arch::global_asm!(
     ".word 0x24000019\n",
     ".word 0, 0\n",
 );
+
+/// DMA direction: device -> memory (`DMAC_TO_MEM`).
+pub const DMAC_TO_MEM: i32 = 0;
+/// DMA direction: memory -> device (`DMAC_FROM_MEM`).
+pub const DMAC_FROM_MEM: i32 = 1;
+
+extern "C" {
+    /// Program a sliced DMA transfer (`sceSetSliceDMA`, dmacman
+    /// ordinal 28).
+    pub fn sceSetSliceDMA(channel: u32, addr: *mut c_void, size: u32, count: u32, dir: i32) -> i32;
+    /// Start a DMA channel (`sceStartDMA`, dmacman ordinal 32).
+    pub fn sceStartDMA(channel: u32) -> ();
+    /// Set a channel's DMA priority (`sceSetDMAPriority`, dmacman
+    /// ordinal 33).
+    pub fn sceSetDMAPriority(channel: u32, val: u32) -> ();
+    /// Enable a DMA channel (`sceEnableDMAChannel`, dmacman
+    /// ordinal 34).
+    pub fn sceEnableDMAChannel(channel: u32) -> ();
+    /// Disable a DMA channel (`sceDisableDMAChannel`, dmacman
+    /// ordinal 35).
+    pub fn sceDisableDMAChannel(channel: u32) -> ();
+}
+
+// dmacman import table (version 1.1): sceSetSliceDMA=28, sceStartDMA=32,
+// sceSetDMAPriority=33, sceEnableDMAChannel=34, sceDisableDMAChannel=35.
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_dmacman\n",
+    "_imp_dmacman:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"dmacman\\0\"\n",
+    ".globl sceSetSliceDMA\n",
+    "sceSetSliceDMA:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001c\n",
+    ".globl sceStartDMA\n",
+    "sceStartDMA:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000020\n",
+    ".globl sceSetDMAPriority\n",
+    "sceSetDMAPriority:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000021\n",
+    ".globl sceEnableDMAChannel\n",
+    "sceEnableDMAChannel:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000022\n",
+    ".globl sceDisableDMAChannel\n",
+    "sceDisableDMAChannel:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000023\n",
+    ".word 0, 0\n",
+);
+
+/// Export-table header (`struct irx_export_table` in irx.h); the
+/// function-pointer entries follow it in memory.
+#[repr(C)]
+pub struct IrxExportTable {
+    /// `EXPORT_MAGIC` (0x41c00000).
+    pub magic: u32,
+    /// Next table in the library list.
+    pub next: *mut IrxExportTable,
+    /// Version packed as `(major & 0xff) << 8 | (minor & 0xff)`.
+    pub version: u16,
+    /// Mode (0).
+    pub mode: u16,
+    /// Library name (8 bytes, NUL-padded).
+    pub name: [u8; 8],
+}
+
+// NOTE: the loadcore import table itself lives in
+// prussia_iop_kernel::imports (it already carries FlushIcache/
+// FlushDcache); RegisterLibraryEntries/ReleaseLibraryEntries are
+// declared there to avoid a duplicate `_imp_loadcore` table.

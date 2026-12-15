@@ -130,6 +130,15 @@ extern "C" {
     pub fn FlushIcache() -> c_int;
     /// `FlushDcache` (5).
     pub fn FlushDcache() -> c_int;
+    /// `RegisterLibraryEntries` (6): register an export table;
+    /// nonzero on failure.
+    pub fn RegisterLibraryEntries(
+        exports: *const prussia_iop_rt::imports::IrxExportTable,
+    ) -> c_int;
+    /// `ReleaseLibraryEntries` (7): unregister an export table.
+    pub fn ReleaseLibraryEntries(
+        exports: *const prussia_iop_rt::imports::IrxExportTable,
+    ) -> c_int;
 
     // ---- sysmem ----
     /// `AllocSysMemory` (sysmem ordinal 4).
@@ -235,6 +244,8 @@ core::arch::global_asm!(
     ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"loadcore\"\n",
     ".globl FlushIcache\nFlushIcache:\n.word 0x03e00008\n.word 0x24000004\n",
     ".globl FlushDcache\nFlushDcache:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl RegisterLibraryEntries\nRegisterLibraryEntries:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl ReleaseLibraryEntries\nReleaseLibraryEntries:\n.word 0x03e00008\n.word 0x24000007\n",
     ".word 0, 0\n",
 );
 
