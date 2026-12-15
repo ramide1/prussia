@@ -143,6 +143,7 @@ impl Channels {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum TransferDirection {
     ToMem,
     FromMem,
@@ -156,6 +157,7 @@ enum TransferDirection {
 pub struct Transfer<DEVICE: devices::Address, T: 'static> {
     data: &'static mut Aligned<A16, [T]>,
     dev: DEVICE,
+    dir: TransferDirection,
 }
 
 impl<DEVICE: devices::ReadChannel + devices::Address, T> Transfer<DEVICE, T> {
@@ -214,19 +216,37 @@ impl<DEVICE: devices::Address, T: 'static> Transfer<DEVICE, T> {
         let address = data.as_ptr() as usize;
         // This assumes that data is on a 16-byte boundary.
         let qword_count: usize = (data.len() * mem::size_of::<T>()) / 16;
-        // The 1st bit of CHANNEL_CONTROL changes direction (we want to transfer from memory).
-        // The 9th bit of CHANNEL_CONTROL starts a transfer.
-        let control = unsafe { ptr::read_volatile(DEVICE::CONTROL) } | (1 << 8);
-        let control = match dir {
-            TransferDirection::ToMem => control & !1,
-            TransferDirection::FromMem => control | 1,
-        };
 
         // The EE User's Manual (5.10 Restrictions) states not to initiate a DMA transfer with a
         // qword count of zero (possibly because it transfers zero qwords?). Either way, avoid this
         // situation, and because we don't set the STR bit, drop() will see a finished transaction
         // immediately.
         if qword_count != 0 {
+            // Mirror ps2sdk `dma_channel_send_normal` exactly:
+            //  1. clear the channel status (DMAC STAT at 0x1000e010),
+            //  2. SyncDCache the source buffer (without this, real
+            //     hardware DMAC reads stale main memory while the CPU
+            //     sees fresh data in D-cache — PCSX2's coherent model
+            //     hid this; on HW GIF packets arrived as zeroes),
+            //  3. program MADR/QWC,
+            //  4. write a full CHCR (DIR | MODE=0 | TIE | STR) instead
+            //     of read-modify-write, so channel state left behind
+            //     by a previous user (e.g. a launcher's chain-mode
+            //     GIF channel) cannot leak into this transfer.
+            unsafe {
+                ptr::write_volatile(0x1000_e010 as *mut usize, 1usize << DEVICE::CHANNEL);
+            }
+            if dir == TransferDirection::FromMem {
+                prussia_kernel::sync_dcache(
+                    data.as_ptr() as *const u8,
+                    unsafe { (data.as_ptr() as *const u8).add(data.len() * mem::size_of::<T>()) },
+                );
+            }
+            let control = (match dir {
+                TransferDirection::ToMem => 0,
+                TransferDirection::FromMem => 1,
+            }) | (1 << 7) // TIE
+                | (1 << 8); // STR
             unsafe {
                 // Memory address to read data from.
                 ptr::write_volatile(DEVICE::ADDRESS, address);
@@ -239,7 +259,7 @@ impl<DEVICE: devices::Address, T: 'static> Transfer<DEVICE, T> {
             }
         }
 
-        Transfer { data, dev }
+        Transfer { data, dev, dir }
     }
 
     /// Returns true if the DMA transfer has completed.
@@ -258,6 +278,16 @@ impl<DEVICE: devices::Address, T: 'static> Transfer<DEVICE, T> {
     /// background, but the channel will remain locked.
     pub fn wait(self) -> (DEVICE, &'static mut Aligned<A16, [T]>) {
         while !self.is_done() {}
+
+        // Device-to-memory data landed in main memory; invalidate the
+        // D-cache lines so the CPU does not read stale cached copies
+        // (ps2sdk receive path does the InvalidDCache equivalent).
+        if self.dir == TransferDirection::ToMem {
+            prussia_kernel::invalid_dcache(
+                self.data.as_ptr() as *const u8,
+                unsafe { (self.data.as_ptr() as *const u8).add(self.data.len() * mem::size_of::<T>()) },
+            );
+        }
 
         atomic::compiler_fence(atomic::Ordering::SeqCst);
 
@@ -496,7 +526,11 @@ impl<DEVICE: devices::WriteChannel + devices::Address> Transfer<DEVICE, u64> {
         unsafe {
             ptr::write_volatile(DEVICE::CONTROL, control);
         }
-        Transfer { data: buf, dev }
+        Transfer {
+            data: buf,
+            dev,
+            dir: TransferDirection::FromMem,
+        }
     }
 }
 
