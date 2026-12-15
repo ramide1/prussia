@@ -37,6 +37,8 @@ pub mod sema;
 pub mod timer;
 /// Interrupt handling (`intrman`).
 pub mod intr;
+/// Vertical-blank callbacks (`vblank`).
+pub mod vblank;
 
 /// Raw import declarations (prefer the safe wrappers in siblings).
 pub mod imports;

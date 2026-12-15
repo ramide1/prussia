@@ -38,10 +38,14 @@ extern crate panic_halt;
 use core::ffi::c_void;
 use prussia_iop_kernel::imports as imp;
 use prussia_iop_kernel::thread::{IopThread, IopThreadInfo, TH_C};
+use prussia_iop_kernel::vblank::{
+    register_handler as vblank_register, release_handler as vblank_release,
+    VBLANK_END as VB_PHASE_END, VBLANK_START as VB_PHASE_START,
+};
 use prussia_iop_rt::imports::{
     sceSifCheckInit, sceSifDmaStat, sceSifInit, sceSifInitRpc, sceSifRegisterRpc,
-    sceSifRpcLoop, sceSifSetDma, sceSifSetRpcQueue, IrxExportTable, RegisterVblankHandler,
-    ReleaseVblankHandler, SifDmaTransfer, SifRpcDataQueue, SifRpcFunc, SifRpcServerData,
+    sceSifRpcLoop, sceSifSetDma, sceSifSetRpcQueue, IrxExportTable, SifDmaTransfer,
+    SifRpcDataQueue, SifRpcFunc, SifRpcServerData,
     sio2_mtap_change_slot, sio2_mtap_get_slot_max, sio2_mtap_update_slots, sio2_pad_transfer_init2,
     sio2_stat70_get2, sio2_transfer2, sio2_transfer_reset2,
 };
@@ -2403,10 +2407,8 @@ pub extern "C" fn padInit(ee_addr: *mut c_void) -> i32 {
     start_thread(tid1);
     let mut intr_state = 0i32;
     unsafe { imp::CpuSuspendIntr(&mut intr_state) };
-    unsafe {
-        RegisterVblankHandler(0, 16, vblank_start, vd as *mut c_void);
-        RegisterVblankHandler(1, 16, vblank_end_handler, vd as *mut c_void);
-    }
+    let _ = vblank_register(VB_PHASE_START, 16, vblank_start, vd as *mut c_void);
+    let _ = vblank_register(VB_PHASE_END, 16, vblank_end_handler, vd as *mut c_void);
     unsafe { imp::CpuResumeIntr(intr_state) };
     unsafe { (*vd).init = 1 };
     padman_init_set(true);
@@ -2884,8 +2886,8 @@ pub extern "C" fn padEnd() -> i32 {
         unsafe { (*vd).pad_end = 1 };
         wait_event(unsafe { (*vd).eventflag }, EF_VB_WAIT_THREAD_EXIT, 0x11);
         delete_threads_event_flag(vd);
-        while unsafe { ReleaseVblankHandler(0, vblank_start) } != 0 {}
-        while unsafe { ReleaseVblankHandler(1, vblank_end_handler) } != 0 {}
+        while vblank_release(VB_PHASE_START, vblank_start).is_err() {}
+        while vblank_release(VB_PHASE_END, vblank_end_handler).is_err() {}
         unsafe { *pad_ee_addr_ptr() = 0 };
         padman_init_set(false);
     }

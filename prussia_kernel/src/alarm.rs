@@ -2,13 +2,20 @@
 //!
 //! ps2sdk's patched `SetAlarm` (0xfc) sits on top of a BIOS dispatcher
 //! patch (the `eenull` blob); the raw `_SetAlarm` (0x18) used here is
-//! the BIOS-native form. NOTE: on PCSX2's HLE kernel the raw form
-//! accepts registrations but never dispatches callbacks (verified:
-//! `kernel_v2_sample` arms alarms that never fire), so applications
-//! needing TIM3 alarms on PCSX2 should use the timer-window alarms
-//! (`timers::set_timer_alarm`) until an eenull-style dispatcher lands.
+//! the BIOS-native form. PCSX2 HLE behavior (verified 2026-12-15):
+//! a raw alarm armed once *does* dispatch (`timer3_alarm_sample`
+//! fired a 8192-tick alarm after ~260 ms of system time, i.e. the
+//! tick there is ~32.8 kHz, roughly double the nominal below), but
+//! after a `_ReleaseAlarm` a subsequently armed raw alarm did not
+//! dispatch within 5 s (`kernel_v2_sample` fired2=0, reproduced) —
+//! ps2sdk documents release quirks on some BIOS kernels, so treat
+//! release as potentially poisoning later raw alarms on this HLE
+//! until HW says otherwise. Applications needing reliable alarms
+//! on PCSX2 should prefer the timer-window alarms
+//! (`timers::set_timer_alarm`).
 //! Time unit is the kernel alarm tick (nominally 1/16384 s = ~61 µs;
-//! treat [`ms_to_ticks`] as nominal).
+//! treat [`ms_to_ticks`] as nominal — see the PCSX2 observation
+//! above).
 
 use crate::syscall::*;
 use crate::{check, InInterrupt, Result};

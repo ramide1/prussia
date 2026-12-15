@@ -336,9 +336,15 @@ pub fn load_exec_ps2(path: &str, args: &[*const u8]) -> ! {
     loop {}
 }
 
-/// Execute the OSD (browser), never returning (`_ExecOSD`).
-pub fn exec_osd(args: &[*const u8], num_args: i32) -> ! {
-    let _ = args;
-    unsafe { syscall1(NR_EXEC_OSD, num_args) };
+/// Execute the OSD (browser), never returning (`_ExecOSD(int
+/// num_args, char *args[])`): both arguments reach the kernel
+/// (`$4` = count, `$5` = argv pointer, null when empty).
+pub fn exec_osd(args: &[*const u8]) -> ! {
+    let argv = if args.is_empty() {
+        0
+    } else {
+        args.as_ptr() as i32
+    };
+    unsafe { syscall2(NR_EXEC_OSD, args.len() as i32, argv) };
     loop {}
 }

@@ -73,9 +73,12 @@ fn main() -> ! {
     let f2 = FIRED2.load(Ordering::SeqCst);
     let _ = writeln!(out, "[kernel_v2] fired cancelled={} fired={}", f1, f2);
 
-    // NOTE: raw _SetAlarm does not dispatch on the PCSX2 HLE kernel
-    // (needs the eenull-style TIM3 dispatcher); alarm firing is
-    // reported but not gated on. rom_name is the hard criterion here.
+    // NOTE (verified 2026-12-15): a once-armed raw _SetAlarm DOES
+    // dispatch on PCSX2 (`timer3_alarm_sample`), but after the
+    // _ReleaseAlarm above, alarm #2 did not fire within 5 s here
+    // (fired2=0) — a PCSX2-HLE release quirk (syscall numbers
+    // verified 0x18/0x19). Firing is reported, not gated on;
+    // rom_name is the hard criterion here.
     if rom_ok {
         let _ = writeln!(out, "[kernel_v2] OK (alarm fired2={})", f2);
         prussia_kernel::exit(0);
