@@ -282,6 +282,15 @@ extern "C" {
     ) -> *mut SifRpcServerData;
     /// Unregister a queue (`sceSifRemoveRpcQueue`, sifcmd ordinal 25).
     pub fn sceSifRemoveRpcQueue(qd: *mut SifRpcDataQueue) -> ();
+    /// Register a SIF command handler (`sceSifAddCmdHandler`,
+    /// sifcmd ordinal 10).
+    pub fn sceSifAddCmdHandler(
+        cmd: i32,
+        handler: SifCmdHandler,
+        common: *mut c_void,
+    ) -> ();
+    /// Unregister a SIF command handler (`sceSifRemoveCmdHandler`, 11).
+    pub fn sceSifRemoveCmdHandler(cmd: i32) -> ();
     /// Send a command packet to the EE (`sceSifSendCmd`, sifcmd
     /// ordinal 12); returns a nonzero transfer id.
     pub fn sceSifSendCmd(
@@ -352,6 +361,14 @@ core::arch::global_asm!(
     "sceSifRemoveRpcQueue:\n",
     ".word 0x03e00008\n",
     ".word 0x24000019\n",
+    ".globl sceSifAddCmdHandler\n",
+    "sceSifAddCmdHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl sceSifRemoveCmdHandler\n",
+    "sceSifRemoveCmdHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
     ".globl sceSifSendCmd\n",
     "sceSifSendCmd:\n",
     ".word 0x03e00008\n",
@@ -1849,5 +1866,85 @@ core::arch::global_asm!(
     "dev9LED2Ctl:\n",
     ".word 0x03e00008\n",
     ".word 0x2400000f\n",
+    ".word 0, 0\n",
+);
+
+/// SIF command header (`SifCmdHeader_t`, sifcmd-common.h).
+#[repr(C)]
+pub struct SifCmdHeader {
+    /// Packed sizes word (psize:8, dsize:24).
+    pub sizes: u32,
+    /// Payload destination.
+    pub dest: *mut c_void,
+    /// Command id.
+    pub cid: i32,
+    /// Free-use word.
+    pub opt: u32,
+}
+
+/// SIF command handler signature.
+pub type SifCmdHandler = extern "C" fn(*mut SifCmdHeader, *mut c_void);
+
+/// Modular SMAP hook table (`SmapModularHookTable_t`, smap_modular.h).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SmapModularHookTable {
+    /// Version (1).
+    pub version: i32,
+    /// Next TX packet.
+    pub tx_packet_next: Option<extern "C" fn(*mut *mut c_void) -> i32>,
+    /// Dequeue TX packet.
+    pub tx_packet_deq: Option<extern "C" fn(*mut *mut c_void) -> i32>,
+    /// Link down.
+    pub link_state_down: Option<extern "C" fn() -> i32>,
+    /// Link up.
+    pub link_state_up: Option<extern "C" fn() -> i32>,
+    /// RX packet allocation.
+    pub stack_alloc_rx_packet: Option<extern "C" fn(u16, *mut *mut c_void) -> *mut c_void>,
+    /// Enqueue RX packet.
+    pub enq_rx_packet: Option<extern "C" fn(*mut c_void) -> i32>,
+}
+
+/// Modular SMAP export table (`SmapModularExportTable_t`).
+#[repr(C)]
+pub struct SmapModularExportTable {
+    /// Version (1).
+    pub version: i32,
+    /// MAC address getter.
+    pub get_mac_address: extern "C" fn(*mut u8) -> i32,
+    /// Transmit trigger.
+    pub xmit: extern "C" fn(),
+    /// Debug dump.
+    pub output_debug_information: extern "C" fn(),
+    /// Hook registration.
+    pub register_hook: extern "C" fn(*const SmapModularHookTable, i32) -> i32,
+    /// Pointer to the driver's RxBDIndex byte.
+    pub rx_bd_index_ptr: *mut u8,
+    /// Pointer to runtime stats (layout shared with netman).
+    pub runtime_stats_ptr: *mut c_void,
+}
+
+#[cfg(feature = "smapmodu-imports")]
+extern "C" {
+    /// `SmapModularGetExportTable` (smapmodu ordinal 4).
+    pub fn SmapModularGetExportTable() -> *const SmapModularExportTable;
+}
+
+// smapmodu import table (version 1.1): GetExportTable=4.
+#[cfg(feature = "smapmodu-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_smapmodu\n",
+    "_imp_smapmodu:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"smapmodu\"\n",
+    ".globl SmapModularGetExportTable\n",
+    "SmapModularGetExportTable:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
     ".word 0, 0\n",
 );

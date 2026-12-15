@@ -31,6 +31,10 @@ libsd-imports = []
 # default so the dev9 provider crate itself can link this
 # runtime without duplicate symbols.
 dev9-imports = []
+# The smapmodu import table for consumers such as netman. Off
+# by default so the smap provider crate itself can link this
+# runtime without duplicate symbols.
+smapmodu-imports = []
 
 [dependencies]
 panic-halt = "0.2"
