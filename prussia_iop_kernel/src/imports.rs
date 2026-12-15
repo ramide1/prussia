@@ -132,6 +132,8 @@ extern "C" {
     pub fn EnableIntr(irq: c_int) -> c_int;
     /// `DisableIntr` (7).
     pub fn DisableIntr(irq: c_int) -> c_int;
+    /// `CpuDisableIntr` (8).
+    pub fn CpuDisableIntr() -> c_int;
     /// `CpuEnableIntr` (9).
     pub fn CpuEnableIntr() -> c_int;
     /// `CpuSuspendIntr` (17).
@@ -294,6 +296,7 @@ core::arch::global_asm!(
     ".globl ReleaseIntrHandler\nReleaseIntrHandler:\n.word 0x03e00008\n.word 0x24000005\n",
     ".globl EnableIntr\nEnableIntr:\n.word 0x03e00008\n.word 0x24000006\n",
     ".globl DisableIntr\nDisableIntr:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl CpuDisableIntr\nCpuDisableIntr:\n.word 0x03e00008\n.word 0x24000008\n",
     ".globl CpuEnableIntr\nCpuEnableIntr:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl CpuSuspendIntr\nCpuSuspendIntr:\n.word 0x03e00008\n.word 0x24000011\n",
     ".globl CpuResumeIntr\nCpuResumeIntr:\n.word 0x03e00008\n.word 0x24000012\n",
