@@ -1392,3 +1392,106 @@ core::arch::global_asm!(
     ".word 0x24000022\n",
     ".word 0, 0\n",
 );
+
+/// Block device (`struct block_device` in bdm.h).
+#[repr(C)]
+pub struct BlockDevice {
+    /// Driver-private data.
+    pub priv_: *mut c_void,
+    /// Device name.
+    pub name: *const u8,
+    /// Device number.
+    pub dev_nr: u32,
+    /// Partition number (0 = whole device).
+    pub par_nr: u32,
+    /// Partition id/type byte.
+    pub par_id: u8,
+    /// Sector size in bytes.
+    pub sector_size: u32,
+    /// Starting sector.
+    pub sector_offset: u64,
+    /// Usable sector count.
+    pub sector_count: u64,
+    /// Sector read callback.
+    pub read: Option<extern "C" fn(*mut BlockDevice, u64, *mut c_void, u16) -> i32>,
+    /// Sector write callback.
+    pub write: Option<extern "C" fn(*mut BlockDevice, u64, *const c_void, u16) -> i32>,
+    /// Flush callback.
+    pub flush: Option<extern "C" fn(*mut BlockDevice)>,
+    /// Stop callback.
+    pub stop: Option<extern "C" fn(*mut BlockDevice) -> i32>,
+    /// Desired path prefix (e.g. "usb", "ata"); null = legacy only.
+    pub path: *const u8,
+}
+
+/// Filesystem driver (`struct file_system` in bdm.h).
+#[repr(C)]
+pub struct FileSystem {
+    /// Driver-private data.
+    pub priv_: *mut c_void,
+    /// Filesystem name.
+    pub name: *const u8,
+    /// Mount hook: 0 on success.
+    pub connect_bd: extern "C" fn(*mut BlockDevice) -> i32,
+    /// Unmount hook.
+    pub disconnect_bd: extern "C" fn(*mut BlockDevice),
+}
+
+/// Block-device event callback (`bdm_cb`): 1 = mount, 0 = unmount.
+pub type BdmCb = extern "C" fn(i32);
+
+#[cfg(feature = "bdm-imports")]
+extern "C" {
+    /// `bdm_connect_bd` (bdm ordinal 4).
+    pub fn bdm_connect_bd(bd: *mut BlockDevice) -> ();
+    /// `bdm_disconnect_bd` (5).
+    pub fn bdm_disconnect_bd(bd: *mut BlockDevice) -> ();
+    /// `bdm_connect_fs` (6).
+    pub fn bdm_connect_fs(fs: *mut FileSystem) -> ();
+    /// `bdm_disconnect_fs` (7).
+    pub fn bdm_disconnect_fs(fs: *mut FileSystem) -> ();
+    /// `bdm_get_bd` (8): fill `pbd` array with connected devices.
+    pub fn bdm_get_bd(pbd: *mut *mut BlockDevice, count: u32) -> ();
+    /// `bdm_RegisterCallback` (9).
+    pub fn bdm_RegisterCallback(cb: Option<BdmCb>) -> ();
+}
+
+// bdm import table (version 1.1): connect_bd=4, disconnect_bd=5,
+// connect_fs=6, disconnect_fs=7, get_bd=8, RegisterCallback=9.
+#[cfg(feature = "bdm-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_bdm\n",
+    "_imp_bdm:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"bdm\\0\\0\\0\\0\\0\"\n",
+    ".globl bdm_connect_bd\n",
+    "bdm_connect_bd:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl bdm_disconnect_bd\n",
+    "bdm_disconnect_bd:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl bdm_connect_fs\n",
+    "bdm_connect_fs:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl bdm_disconnect_fs\n",
+    "bdm_disconnect_fs:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl bdm_get_bd\n",
+    "bdm_get_bd:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl bdm_RegisterCallback\n",
+    "bdm_RegisterCallback:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".word 0, 0\n",
+);

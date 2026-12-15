@@ -19,6 +19,10 @@ mcman-imports = []
 # Off by default so the cdvdman provider crate itself can link
 # this runtime without duplicate symbols.
 cdvdman-imports = []
+# The bdm import table for consumers such as bdmfs_fatfs/usbhdfsd.
+# Off by default so the bdm provider crate itself can link this
+# runtime without duplicate symbols.
+bdm-imports = []
 
 [dependencies]
 panic-halt = "0.2"

@@ -33,6 +33,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - romdrv-rs.irx     : Rust-built IOP romdrv (prussia_iop_romdrv, ROM_file_driver rom: device + romdrv/romdrvX library)
 - filexio-rs.irx    : Rust-built IOP filexio (prussia_iop_filexio, IOX/File_Manager_Rpc server over iomanX)
 - devfs-rs.irx      : Rust-built IOP devfs (prussia_iop_devfs, devfs: device filesystem; static pool deviation, see crate docs)
+- bdm-rs.irx        : Rust-built IOP bdm (prussia_iop_bdm, Block Device Manager + MBR/GPT + bd_cache/bd_defrag)
 - sio2man-rs.irx     : Rust-built IOP sio2man (prussia_iop_sio2man, SIO2 HW driver + library exports)
 - mcserv-rs.irx      : Rust-built IOP mcserv (prussia_iop_mcserv, XMCSERV RPC layer over the mcman library imports)
 - mcman-rs.irx       : Rust-built IOP mcman (prussia_iop_mcman, XMCMAN exports + mcsio2 layer + PS1/PS2 filesystem layers + cluster cache + mc0:/mc1: ioman devices)
