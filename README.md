@@ -1,132 +1,298 @@
-# Prussia - a Rust PS2 SDK.
+# Prussia — a Rust SDK for the PlayStation 2
 
-I can be found in the Freenode IRC channel #psugnd, or in the EmuDev discord (https://discord.gg/dkmJAes).
+Prussia is a `#![no_std]` Rust SDK for PS2 homebrew covering both processors:
+the Emotion Engine (EE, MIPS R5900) and the IOP (MIPS R3000). It uses ps2sdk
+(C) as the behavioural/ABI reference, but exposes Rust-idiomatic, ownership-typed
+APIs instead of symbol-for-symbol C parity. It is not published on crates.io;
+use path dependencies from a local checkout.
 
-## Lift Pitch - Why use Rust on the PS2?
+## Why Rust on the PS2?
 
-- The PlayStation 2 is fairly cheap (~£40) at current prices, making it easy to obtain. It has many features: a capable GPU, embedded SIMD units, sound, controller, network and memory card support.
-- Rust is a modern language with a large ecosystem, and its emphasis on safety avoids a whole class of bugs. It is also fast, being competitive with C and C++.
-- Rust can be used to express side-effects of the PS2's hardware and avoid things like DMA reading unallocated memory.
+- Rust's ownership model makes DMA lifetimes, interrupt tokens and transfer
+  ownership expressible in the type system (e.g. a DMA channel token is moved
+  into a `Transfer` and only handed back by `wait()`).
+- No_std `core`/`alloc` with a small runtime keeps binaries completely
+  self-contained; there is no host libc or OS layer underneath.
+- The same Cargo workflow builds EE executables and IOP `.irx` modules.
 
-## Okay, how do I get started?
+## Project status
 
-### Prerequisites: PS2
+Implemented today (see *Features* below for crate-level detail):
 
-You will need a memory card that has Free MCBoot to load unsigned code (memory cards with Free MCBoot installed can be found cheaply on eBay), and a *high-loading* (`LOADHIGH = 1` in the Makefile) version of [PS2Link](https://github.com/ps2dev/ps2link) on the PS2 memory card.
+- **EE SDK core and services**: startup/args, kernel syscalls, allocator,
+  SIF RPC + IOP bootstrap, file I/O, GS/GIF/VU1/font, pad and device clients,
+  CDVD/MC/HDD-camera-SECR-SIOR clients, SDR/audsrv/ps2snd/net clients,
+  MPEG/IPU, ERL relocatable loader, C-ABI libc subset.
+- **Rust IOP modules (Phases A–D)**: `sio2man`, `padman`, `mcman`, `mcserv`,
+  `ramdrv`, `fileio`, `cdvdman`, `cdvdfsv`, `cdfs`, `romdrv`, `filexio`,
+  `devfs`, `bdm`, `bdmfs_fatfs`, `libsd`, `sdrdrv`, `dev9`, `atad`,
+  `hdpro_atad`, `smap`, `netman`, `ps2ips`, `usbd`, and `usbhdfsd`
+  (the upstream `usbmass_bd` design shipped under the `usbhdfsd` name).
+  Rust-built modules are shipped as `hello-rs/assets/*-rs.irx`; see
+  `hello-rs/assets/PROVENANCE.txt` for provenance and build recipes.
+- **`biostation`**: a separate work-in-progress free PS2 BIOS replacement
+  (GPL-3.0, unlike the MIT/Apache-2.0 rest of the project).
 
-On your computer, you will need Linux (On Windows, a Linux VM may work, but WSL currently does not; macOS is untested), [PS2Client](https://github.com/ps2dev/ps2client), [binutils for MIPS](https://ftp.gnu.org/gnu/binutils/) and [nightly Rust](https://doc.rust-lang.org/book/appendix-07-nightly-rust.html#rustup-and-the-role-of-rust-nightly).
+Important caveats:
+
+- IOP modules are **layered ports with documented deviations** — read the
+  crate docs before assuming exact upstream behaviour. Known examples:
+  `bdmfs_fatfs` implements FAT12/16/32 only (exFAT is rejected at mount);
+  `devfs` registers without FSEXT so `DEVFS_IOCTL_GETDESC` is unavailable;
+  `cdvdman` is the default non-DNAS/non-XOSD build without DVD9 dual-layer
+  switching; `ps2ips` is Prussia's own IPv4/TCP/UDP stack (no DNS yet) and
+  replaces lwIP.
+- PCSX2 `-elf` boot loads IOP modules (and registry/library entries resolve),
+  but does **not execute entry points of late-loaded IOP modules**. Successful
+  PCSX2 load (`modres=0`) therefore proves packaging/loading, not runtime
+  device behaviour. Runtime verification of most IOP drivers needs real
+  hardware; that campaign is part of the planned V3 parity work below.
+- EE `libc` glue is a deliberate subset (no `pthread_cond_*`, no RTC epoch in
+  `time()`, minimal buffering, reduced printf verbs), and `prussia_gs` is a
+  pragmatic subset of ps2sdk `graph`/`libgs`/`draw`/`packet2`. The EE runtime
+  ELF loader (`ET_EXEC`) and a standalone `math3d` crate do not exist yet;
+  `prussia_erl` loads relocatable `ET_REL` objects.
+- `playstation2-pac-rs` is a generated register-map crate (`make gen_svd`
+  from `ps2.xml`); the rest of the SDK does not depend on it.
+
+## Getting started
 
 ### Prerequisites: PC
 
-You will need a *legal* PS2 BIOS dump, plus [PCSX2](https://pcsx2.net), [binutils for MIPS](https://ftp.gnu.org/gnu/binutils/) and [nightly Rust](https://doc.rust-lang.org/book/appendix-07-nightly-rust.html#rustup-and-the-role-of-rust-nightly).
+- Linux host (the documented setup; other hosts are untested).
+- **Nightly Rust** (`rust-toolchain.toml` pins `nightly` + `rust-std` +
+  `rust-src`). Stable will not build these crates.
+- **GNU binutils built for `mips64el-none-elf` on `PATH`**
+  (`mips64el-none-elf-as`, `-ld`, `-ar`). CI builds binutils 2.44 —
+  see `.github/actions/setup-build-env/action.yaml` for the exact recipe.
+- For running: either PCSX2 with a **legal BIOS dump you own**, or real
+  hardware with an unsigned-code loader (below).
+- For building IOP modules additionally: ps2sdk's `srxfixup` tool (not
+  vendored; build it from a ps2sdk clone with any host C compiler:
+  `gcc -O2 -o srxfixup tools/srxfixup/src/*.c`).
 
-The PCSX2 first-time wizard will let you select your BIOS.
+### Prerequisites: PS2 (real hardware)
+
+Any one of:
+
+- A memory card with **FreeMcBoot** plus a high-loading (`LOADHIGH = 1`)
+  **PS2Link** build, for network deployment with `ps2client`.
+- **uLaunchELF**, launching ELFs directly from a FAT32 USB stick.
+- **Open PS2 Loader (OPL)** “APPS”: put the ELF on USB as
+  `APPS/<folder>/<NAME>.ELF` with a sibling `title.cfg` containing
+  `title=<display name>` and `boot=<NAME>.ELF` (names are case-sensitive),
+  or a legacy `conf_apps.cfg` line such as `My App=mass:APPS/MYAPP.ELF`.
+  OPL itself is started from FreeMcBoot or another ELF launcher.
 
 ### Creating a project
 
-As Prussia is not currently on crates.io, create a new project with `cargo new --bin project_name` in the Prussia root directory. Then copy `ps2.json` (which can be found in the `hello-rs` project) into your new project's root directory.
+Prussia is not on crates.io. The easiest starting point is to copy the
+`hello-rs` package (it already wires the target, linker script and samples),
+or create a sibling crate next to your Prussia checkout:
 
-### An example project
-
-Prussia does not (yet) support the Rust Standard Library, so you will be working in `#![no_std]` land.
-
-Here is a bare-bones example `src/main.rs`:
-```rust
-#![no_std]
-#![no_main]
-
-extern crate panic_halt;
-extern crate prussia_rt;
-
-#[no_mangle]
-fn main() -> ! {
-    loop {}
-}
-```
-Plus an example `Cargo.toml` to go with it:
 ```toml
+# Cargo.toml
 [package]
-name = "project_name"
+name = "myproject"
 version = "0.1.0"
-authors = ["John Smith <john.smith@example.com>", "Jane Bloggs <jane.bloggs@example.com>"]
 edition = "2018"
 
 [dependencies]
 panic-halt = "0.2.0"
-prussia_rt = { path = "../prussia_rt" }
+prussia_rt = { path = "../prussia/prussia_rt" }
+prussia_debug = { path = "../prussia/prussia_debug" }
+prussia_kernel = { path = "../prussia/prussia_kernel" }
 
 [profile.dev]
 panic = "abort"
 
 [profile.release]
 panic = "abort"
+lto = true
 ```
-And `.cargo/config.toml`:
+
 ```toml
+# .cargo/config.toml
 [build]
-target = "./ps2.json"
+target = "./ps2.json"   # symlink or copy of prussia/ps2.json
 
 [unstable]
-build-std = ["core", "compiler_builtins"]
+json-target-spec = true
+build-std = ["core", "alloc", "compiler_builtins"]
 build-std-features = ["compiler-builtins-mem"]
 ```
 
-### Building your project
+```rust
+// src/main.rs
+#![no_std]
+#![no_main]
 
-To build your project, run `cargo build` from the root directory of your crate.
+extern crate panic_halt;
+extern crate prussia_rt; // pulls in _start and the user linker script
 
-### Running your project: PS2: PS2Link
+use core::fmt::Write;
 
-You will need to launch PS2Link through either a Free MCBoot entry/hotkey (both of which can be set through the Free McBoot Configurator), or through uLaunchELF. It will block until it can configure the network, so if it does not show "Ready" after about 10 seconds, make sure your Ethernet cable is plugged in (if you have an SCPH-3xxxx console which does not come with an Ethernet port, you can get an Ethernet adapter which plugs into the back).
+#[no_mangle]
+fn main() -> ! {
+    let mut out = prussia_debug::EEOut;
+    let _ = writeln!(out, "hello from the EE");
+    loop {}
+}
+```
 
-You will also need to find the name of your executable, which should be in `target/ps2/debug/`.
+Binaries must be `#![no_std] #![no_main]` with `panic = "abort"` profiles and
+a `#[no_mangle] fn main() -> !` entry. Do **not** remove the `prussia_rt`
+dependency: its `build.rs` supplies `linkfile.ld` (loaded at `0x0010_0000`)
+and the assembled startup routine.
 
-When PS2Link shows "Ready" on the screen, `ps2client execee host:path/to/executable`, and PS2Link will download and run your executable.
+### Building
 
-At the moment you will need to reset your console to run a new program, but when yielding support is implemented in PruSSia, then you could use `ps2client reset` to return to PS2Link.
-
-### Running your project: PS2: uLaunchELF
-
-You can also put your executable on a FAT32-formatted USB stick, and run it through the menus of uLaunchELF, although there is no possibility of remotely resetting your program after you have finished; you will need to use the power button to reset the console.
-
-### Running your project: PCSX2
-
-PCSX2 offers a "Run ELF" option under the System menu, that will let you select your executable to run. 
-
-## Features
-
-Prussia now covers the EE-side surface of [ps2sdk](https://github.com/ps2dev/ps2sdk)
-(C reference implementation) in Rust:
-
-- Startup/bootstrapping, COP0, interrupts (`prussia_rt`, incl. loader `argc`/`argv`)
-- EE kernel syscalls: threads, semaphores, event flags, timers/alarms,
-  cache/TLB/OSD wrappers, INTC/DMAC handlers (`prussia_kernel`)
-- Global allocator over the EE heap (+ C ABI `malloc` family) (`prussia_alloc`)
-- DMAC: GIF/VIF/SIF/IPU/SPRAM channels with ownership-typed transfers (`prussia_dma`)
-- INTC MMIO (`prussia_intc`), EE debug port + SIO serial + shared panic handler (`prussia_debug`)
-- SIFCMD transport + RPC client, IOP bootstrap (loadfile/iopheap/reset) (`prussia_sif`)
-- File I/O client over the IOP fileio server (`prussia_fileio`)
-- GS display init, VRAM allocator, GIF packed-mode packets, vsync (`prussia_gs`)
-- Peripheral clients: pad (OLD+NEW padman protocols), CDVD, memory card via fileio,
-  poweroff, SDR/SPU2 remote (`prussia_pad`, `prussia_devices`, `prussia_sdr`)
-- Generated peripheral access crate from `ps2.xml` (`playstation2-pac-rs`, via `make gen_svd`)
-- `biostation`: work-in-progress free BIOS replacement (separate effort)
-- `hello-rs`: example/smoke binaries per subsystem (`src/bin/*_sample.rs`)
-
-Build (nightly Rust + MIPS GNU binutils on PATH, see `.github/actions/setup-build-env`):
+From the repository root (the verified CI path):
 
 ```sh
 cargo build --release -p hello-rs
 cargo build --release -p biostation
 ```
 
-Specifications and the capability audit against ps2sdk live in `spec/`
-(start with `spec/capability-map.md`); implementation plan in `tasks/`.
+For your own crate, build from its directory: `cargo build --release`.
+The EE executable lands in `target/ps2/release/<binary>`. There is no
+`cargo run` on the host — ELFs run only on PCSX2 or real hardware.
 
-## Still TODO (V2)
+IOP modules are standalone crates built from their own directory, then
+converted with `srxfixup` (see `prussia_iop_rt/README.md` for the full
+pipeline):
 
-- IOP modules written in Rust (IOP currently reuses ROM/ps2sdk `.irx` modules)
-- VU0/VU1 microcode + `libvux`, `font`, `mpeg`/IPU, `erl` relocatable ELF loader
-- Networking (`tcpip`/`netman`), HDD/DEV9, audsrv streaming
-- EE-side RPC servers (callbacks), `lab`/`erl-loader` equivalents
-- Completing `biostation` into a bootable BIOS
+```sh
+cd prussia_iop_usbd
+cargo build --release
+srxfixup --irx1 --rb --allow-zero-text -e _start \
+  -o usbd-rs.irx target/iop/release/<binary>
+```
+
+EE crates have no test suite: the release builds above are the gate, plus
+running the relevant sample. (The host tool in `tools/ioprpgen/` is the
+exception and does have host tests.)
+
+### Running your project
+
+**PCSX2:** use *System → Run ELF*, or from the CLI:
+
+```sh
+pcsx2 -elf /absolute/path/to/executable
+```
+
+`EEOut` debug-port output appears in `logs/emulog.txt` only when
+`[Logging] EnableEEConsole = true` is set in `PCSX2.ini`. Programs that call
+`exit()` return to the PS2 browser/OSD screen, so the emulator stays open
+until you close it.
+
+**PS2Link (real hardware):** launch PS2Link from FreeMcBoot/uLaunchELF, wait
+for `Ready` on screen, then deploy with:
+
+```sh
+ps2client execee host:path/to/executable
+```
+
+Note that `bios::exit()` goes to the PS2 browser, not back to PS2Link, and a
+power-button reset is needed between runs. `EEOut` is not visible on
+standalone hardware — hardware samples should draw results on screen
+(e.g. with `prussia_gs` and its KROM font) or log to `mass:`.
+
+**USB/uLaunchELF or OPL APPS:** copy the ELF to a FAT32/exFAT stick as
+described under *Prerequisites: PS2* and launch it from the menu.
+
+## Samples
+
+`hello-rs` contains the smoke binary (`src/main.rs`, prints loader args then
+exits) plus 52 sample binaries in `src/bin/`:
+
+```sh
+cargo build --release -p hello-rs --bin gs_sample
+cargo build --release -p hello-rs --bin iop_usbd_sample
+```
+
+Samples exercise each subsystem (kernel, GS/VU1, fileio, pad, audio, net,
+MPEG, ERL, libc, SBV, and one `iop_*_sample` load chain per Rust IOP module).
+IOP samples embed the `*-rs.irx` assets from `hello-rs/assets/` at compile
+time and load them via `prussia_sif::bootstrap::exec_module_buffer`.
+
+## Features
+
+EE side:
+
+- Startup/runtime with loader `argc`/`argv` (`prussia_rt`), COP0/interrupts.
+- EE kernel: threads, semaphores/`Mutex`, eventflags, timers/alarms,
+  cache/TLB/OSD wrappers, INTC/DMAC handlers with `InInterrupt` token
+  (`prussia_kernel`; `prussia_bios` is a small compatibility shim).
+- Global allocator over the EE heap + C ABI `malloc` family
+  (`prussia_alloc`, used by `prussia_libc`).
+- DMAC: all main channels with ownership-typed transfers and chain images
+  (`prussia_dma`). INTC MMIO (`prussia_intc`). Debug port + SIO + shared
+  panic handler (`prussia_debug`).
+- SIFCMD transport, synchronous/async RPC client, EE RPC server helpers,
+  IOP bootstrap (loadfile/iopheap/reset, `exec_module_buffer`), SBV patches
+  and `iop_reboot` (`prussia_sif`).
+- File I/O client (`prussia_fileio`); pad OLD+NEW protocols (`prussia_pad`);
+  device clients for CDVD (+EE callback thread), memory card (fileio subset
+  and full libmc RPC), HDD/APA over fileXio, USB camera, SECR, SIOR server,
+  poweroff (`prussia_devices`).
+- GS: display init, VRAM allocator, GIF packed-mode packets, primitives and
+  PSM32 texture upload, vsync, KROM bitmap font with VRAM atlas, VU1/VIF1
+  packet transport (`prussia_gs`).
+- Audio clients: SDR/SPU2 remote + EE callback server (`prussia_sdr`),
+  audsrv streaming (`prussia_audsrv`), ps2snd (`prussia_ps2snd`).
+- Network client: BSD sockets over the ps2ips RPC server plus netman
+  MAC/link queries (`prussia_net`).
+- MPEG-1/2 IPU decoding (`prussia_mpeg`), relocatable ELF loader
+  (`prussia_erl`), host `ioprpgen` tool (`tools/ioprpgen/`), and the
+  generated PAC crate (`playstation2-pac-rs`, via `make gen_svd`).
+
+IOP side (Rust `.irx` modules; see crate docs for deviations):
+
+- Runtime/kernel support: `_start`/`iop_main`, IRX import/export tables
+  (`prussia_iop_rt`), kernel wrappers and plain-ioman device framework
+  (`prussia_iop_kernel`).
+- Input/memory cards: `sio2man`, `padman` (freepad/xpadman), `mcman`,
+  `mcserv`.
+- Filesystems/CD: `ramdrv`, `fileio` (+iopheap), `cdvdman`, `cdvdfsv`,
+  `cdfs`, `romdrv`, `filexio`, `devfs`, `bdm` (MBR/GPT, sector cache),
+  `bdmfs_fatfs` (FAT12/16/32).
+- Audio: `libsd` (freesd SPU2 engine), `sdrdrv` (+EE callback loop).
+- Expansion/network/USB: `dev9`, `atad`, `hdpro_atad`, `smap` (modular),
+  `netman`, `ps2ips` (own IPv4/TCP/UDP stack over modular smap), `usbd`
+  (OHCI host), `usbhdfsd` (USB mass storage → BDM device `usb`, FAT via
+  `bdmfs_fatfs`).
+
+## Roadmap: remaining parity work (V3)
+
+The next milestone is full ps2sdk parity, including the long-tail items that
+are specced but not yet implemented or not yet hardware-verified:
+
+- **Hardware verification campaign**: run the sample chains on a real PS2
+  (OPL/USB) so IOP entry points actually execute; PCSX2 evidence so far is
+  mostly build + load.
+- **Foundations**: canonical iomanX/FSEXT framework in `prussia_iop_kernel`;
+  remaining IOP kernel import tables pulled in by consumers.
+- **Filesystems**: exFAT, rename/devctl/lseek64 completion, then APA/PFS
+  (PS2 HDD filesystem) with `__common`/`+OPL` interop.
+- **CDVD/network completion**: cdvdman DNAS/DVD9/XOSD variants and satellite
+  modules; DNS in `ps2ips`, netman `netdev` flavour, lwIP parity decision.
+- **Still-missing IOP modules**: USB keyboard/mouse/camera class drivers,
+  remote/multitap, IOP `audsrv` (+libsnd/libspu2 family), VMC/Xfrom memory
+  cards, `secrman`, DEV9 AIF/extflash, secondary filesystems
+  (fakehost/netfs/http/...), IEEE1394/iLink.
+- **EE/libc completion**: `pthread_cond`, RTC epoch, fuller stdio/printf;
+  runtime `ET_EXEC` elf-loader, `math3d` crate, remaining `libvux` /
+  `draw`/`libgs` surface.
+- **Build variants**: IOP profile variants (1300/2000/nano/mini/…). Arcade
+  CoinOp and PSX (`dvrp`) modules are excluded by default because that
+  hardware is not a home PS2; they would only enter with an explicit
+  separate decision.
+
+## License
+
+Most of Prussia is MIT OR Apache-2.0 (see `COPYRIGHT`). `biostation` is
+GPL-3.0. Code transliterated from ps2sdk keeps its Academic Free License 2.0
+attribution. PS2, PlayStation and Emotion Engine are trademarks of Sony
+Interactive Entertainment; this is an independent homebrew project and is
+not affiliated with Sony.
