@@ -2980,3 +2980,90 @@ core::arch::global_asm!(
     ".word 0x24000030\n",
     ".word 0, 0\n",
 );
+
+#[cfg(feature = "stdio-imports")]
+extern "C" {
+    /// `printf` (stdio ordinal 4; variadic).
+    pub fn printf(fmt: *const u8, ...) -> i32;
+    /// `getchar` (5).
+    pub fn getchar() -> i32;
+    /// `putchar` (6).
+    pub fn putchar(c: i32) -> i32;
+    /// `puts` (7).
+    pub fn puts(s: *const u8) -> i32;
+    /// `gets` (8): reads a line into `s`, returns `s` or null at EOF.
+    pub fn gets(s: *mut u8) -> *mut u8;
+    /// `fdprintf` (9; variadic).
+    pub fn fdprintf(fd: i32, fmt: *const u8, ...) -> i32;
+    /// `fdgetc` (10).
+    pub fn fdgetc(fd: i32) -> i32;
+    /// `fdputc` (11).
+    pub fn fdputc(fd: i32, c: i32) -> i32;
+    /// `fdputs` (12).
+    pub fn fdputs(fd: i32, s: *const u8) -> i32;
+    /// `fdgets` (13).
+    pub fn fdgets(fd: i32, s: *mut u8, n: i32) -> *mut u8;
+    /// `vfdprintf` (14).
+    pub fn vfdprintf(fd: i32, fmt: *const u8, ap: *mut c_void) -> i32;
+}
+
+// stdio import table (version 1.2): printf=4, getchar=5,
+// putchar=6, puts=7, gets=8, fdprintf=9, fdgetc=10,
+// fdputc=11, fdputs=12, fdgets=13, vfdprintf=14.
+#[cfg(feature = "stdio-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_stdio\n",
+    "_imp_stdio:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0102\n",
+    ".short 0\n",
+    ".ascii \"stdio\\0\\0\\0\"\n",
+    ".globl printf\n",
+    "printf:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl getchar\n",
+    "getchar:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl putchar\n",
+    "putchar:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl puts\n",
+    "puts:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl gets\n",
+    "gets:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl fdprintf\n",
+    "fdprintf:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl fdgetc\n",
+    "fdgetc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl fdputc\n",
+    "fdputc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl fdputs\n",
+    "fdputs:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl fdgets\n",
+    "fdgets:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".globl vfdprintf\n",
+    "vfdprintf:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".word 0, 0\n",
+);

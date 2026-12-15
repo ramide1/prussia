@@ -55,6 +55,12 @@ modem-imports = []
 # such as libapa/hdck/hdsk. Off by default so the atad provider
 # crate itself can link this runtime without duplicate symbols.
 atad-imports = []
+# The stdio import table (IOP stdio module: printf/getchar/
+# putchar/puts/gets/fdprintf/fdgetc/fdputc/fdputs/fdgets/
+# vfdprintf) for consumers such as fsck/fssk that prompt on
+# the console. Off by default; the Prussia stdio provider is
+# not shipped as a writable module yet (BIOS stdio serves).
+stdio-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

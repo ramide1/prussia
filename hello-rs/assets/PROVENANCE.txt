@@ -51,6 +51,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - pfs-rs.irx        : Rust-built IOP pfs (prussia_iop_pfs, PFS filesystem over the apa `hdd:` device; read-only mount/list/read since V3.4 - see crate docs)
 - hdck-rs.irx       : Rust-built IOP hdck (prussia_iop_hdck over the prussia_iop_libapa rlib: APA partition-table checker/repair iomanX device `hdck` v1.4 with HDCK_CHECK_CROSSLINK, devctl-only repair scan over raw sceAta transfers; upstream quirks preserved - see crate docs)
 - hdsk-rs.irx       : Rust-built IOP hdsk (prussia_iop_hdsk over prussia_iop_libapa: APA defragmenter iomanX device `hdsk` v1.4, devctl GET_FREE/GET_HDD_STAT simulation/START defrag thread/POLL/WAIT/STOP, HDSK_SUPPORT_HDLFS slice fixups; upstream quirks preserved - see crate docs)
+- fsck-rs.irx       : Rust-built IOP fsck (prussia_iop_fsck over the prussia_iop_libpfs rlib: PFS checker iomanX device `fsck` v1.4, open validates superblock/bitmaps, ioctl2 GET_ESTIMATE/START check thread/WAIT/POLL/GET_STATUS/STOP with stdio prompts; upstream quirks preserved - see crate docs)
 - libsd-rs.irx      : Rust-built IOP libsd (prussia_iop_libsd, freesd SPU2 engine + v1.5 extra entries)
 - sdrdrv-rs.irx     : Rust-built IOP sdrdrv (prussia_iop_sdrdrv, EE sound RPC server + EE callback loop)
 - dev9-rs.irx       : Rust-built IOP dev9 (prussia_iop_dev9, DEV9 base driver v1.9; AIF variant off as upstream default; also registers the modem v1.1 library table (sceModemRegister/UnregisterDevice registry) that BIOS dev9 provides, for spduart/PPP consumers)
