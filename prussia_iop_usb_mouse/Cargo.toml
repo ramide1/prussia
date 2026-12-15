@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "prussia_iop_usb_mouse"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP USB mouse LDD (PS2 USB mouse driver: HID boot mouse over usbd + RPC 0x500C001, ps2sdk iop/usb/mouse port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["usbd-imports"] }
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false
