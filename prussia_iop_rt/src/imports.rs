@@ -438,6 +438,19 @@ extern "C" {
     /// Select the multitap slot for a transfer
     /// (`sio2_mtap_change_slot`, sio2man ordinal 57).
     pub fn sio2_mtap_change_slot(arg: *mut i32) -> i32;
+    /// `sio2_stat70_get2` (sio2man ordinal 34).
+    pub fn sio2_stat70_get2() -> u32;
+    /// `sio2_pad_transfer_init2` (sio2man ordinal 46).
+    pub fn sio2_pad_transfer_init2() -> ();
+    /// `sio2_transfer2` (sio2man ordinal 51); argument is an
+    /// opaque `sio2_transfer_data_t`.
+    pub fn sio2_transfer2(td: *mut c_void) -> i32;
+    /// `sio2_transfer_reset2` (sio2man ordinal 52).
+    pub fn sio2_transfer_reset2() -> ();
+    /// `sio2_mtap_get_slot_max` (sio2man ordinal 58).
+    pub fn sio2_mtap_get_slot_max(port: i32) -> i32;
+    /// `sio2_mtap_update_slots` (sio2man ordinal 60).
+    pub fn sio2_mtap_update_slots() -> ();
 }
 
 #[cfg(feature = "sio2-imports")]
@@ -471,6 +484,30 @@ core::arch::global_asm!(
     "sio2_mtap_change_slot:\n",
     ".word 0x03e00008\n",
     ".word 0x24000039\n",
+    ".globl sio2_stat70_get2\n",
+    "sio2_stat70_get2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000022\n",
+    ".globl sio2_pad_transfer_init2\n",
+    "sio2_pad_transfer_init2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400002e\n",
+    ".globl sio2_transfer2\n",
+    "sio2_transfer2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000033\n",
+    ".globl sio2_transfer_reset2\n",
+    "sio2_transfer_reset2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000034\n",
+    ".globl sio2_mtap_get_slot_max\n",
+    "sio2_mtap_get_slot_max:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400003a\n",
+    ".globl sio2_mtap_update_slots\n",
+    "sio2_mtap_update_slots:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400003c\n",
     ".word 0, 0\n",
 );
 
@@ -717,5 +754,47 @@ core::arch::global_asm!(
     ".globl McGetMcType\nMcGetMcType:\n.word 0x03e00008\n.word 0x24000027\n",
     ".globl McGetModuleInfo\nMcGetModuleInfo:\n.word 0x03e00008\n.word 0x2400002a\n",
     ".globl McCheckBlock\nMcCheckBlock:\n.word 0x03e00008\n.word 0x2400002d\n",
+    ".word 0, 0\n",
+);
+
+/// Vblank handler (`vblank.h`): called (start=0) at vblank start
+/// and (start=1) at vblank end with the registered userdata;
+/// returns a nonzero/letter value propagated by the vblank lib.
+pub type VblankHandler = extern "C" fn(*mut c_void) -> i32;
+
+extern "C" {
+    /// Register a vblank handler (`RegisterVblankHandler`,
+    /// vblank ordinal 8).
+    pub fn RegisterVblankHandler(
+        startend: i32,
+        priority: i32,
+        handler: VblankHandler,
+        userdata: *mut c_void,
+    ) -> i32;
+    /// Release a registered handler (`ReleaseVblankHandler`,
+    /// vblank ordinal 9).
+    pub fn ReleaseVblankHandler(startend: i32, handler: VblankHandler) -> i32;
+}
+
+// vblank import table (version 1.1): RegisterVblankHandler=8,
+// ReleaseVblankHandler=9.
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_vblank\n",
+    "_imp_vblank:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"vblank\\0\\0\"\n",
+    ".globl RegisterVblankHandler\n",
+    "RegisterVblankHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl ReleaseVblankHandler\n",
+    "ReleaseVblankHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
     ".word 0, 0\n",
 );

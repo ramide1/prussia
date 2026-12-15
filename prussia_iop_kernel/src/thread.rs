@@ -117,6 +117,55 @@ impl Drop for Thread {
     }
 }
 
+/// Thread status flag (`THS_DORMANT` in thbase.h): thread not running.
+pub const THS_DORMANT: i32 = 0x10;
+
+/// `iop_thread_info_t` — `ReferThreadStatus` result (thbase.h), 68 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct IopThreadInfo {
+    /// Thread attributes.
+    pub attr: u32,
+    /// Creation option word.
+    pub option: u32,
+    /// Current status (`THS_*` bits).
+    pub status: i32,
+    /// Entry function.
+    pub entry: *const c_void,
+    /// Kernel stack base.
+    pub stack: *const c_void,
+    /// Stack size.
+    pub stack_size: i32,
+    /// GP register value.
+    pub gp_reg: *const c_void,
+    /// Initial priority.
+    pub init_priority: i32,
+    /// Current priority.
+    pub current_priority: i32,
+    /// Waiting type (0 when running).
+    pub wait_type: i32,
+    /// Waiting object id.
+    pub wait_id: i32,
+    /// Wakeup count.
+    pub wakeup_count: i32,
+    /// Register context (iReferThreadStatus only).
+    pub reg_context: *const c_void,
+    /// Reserved.
+    pub reserved: [u32; 4],
+}
+
+const _: () = assert!(core::mem::size_of::<IopThreadInfo>() == 68);
+
+/// `ReferThreadStatus` (thbase ordinal 22).
+pub fn refer_status(thread_id: i32, info: *mut IopThreadInfo) -> Result<()> {
+    check(unsafe { imp::ReferThreadStatus(thread_id, info as *mut c_void) }).map(|_| ())
+}
+
+/// `iReferThreadStatus` (thbase ordinal 23, interrupt context).
+pub fn i_refer_status(thread_id: i32, info: *mut IopThreadInfo) -> Result<()> {
+    check(unsafe { imp::iReferThreadStatus(thread_id, info as *mut c_void) }).map(|_| ())
+}
+
 /// Id of the calling thread (`GetThreadId`, thbase ordinal 20).
 pub fn current_id() -> i32 {
     unsafe { imp::GetThreadId() }

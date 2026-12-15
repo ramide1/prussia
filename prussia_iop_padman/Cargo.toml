@@ -5,11 +5,11 @@ name = "prussia_iop_padman"
 version = "0.1.0"
 authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
 edition = "2018"
-description = "Rust IOP padman (freepad RPC servers, no-hardware backend)"
+description = "Rust IOP padman (freepad/xpadman port: RPC servers + sio2 transfer engine)"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-prussia_iop_rt = { path = "../prussia_iop_rt" }
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
 panic-halt = "0.2"
 
