@@ -387,7 +387,15 @@ pub fn send_cmd(
     let mut count = 0;
     if let Some((src, dest, size)) = extra {
         if size > 0 {
-            prussia_kernel::sync_dcache(src, unsafe { src.add(size) });
+            // Interrupt-context sends (RPC_RDATA replies) must use
+            // the `i` cache syscall variant: the plain FlushCache
+            // syscall is not interrupt-safe on the real EE kernel
+            // (the RDATA payload path is only exercised by IOP
+            // servers that pull EE->IOP data, e.g. fileio write).
+            match token {
+                Some(t) => prussia_kernel::i_sync_dcache(t, src, unsafe { src.add(size) }),
+                None => prussia_kernel::sync_dcache(src, unsafe { src.add(size) }),
+            }
             dmat[count] = sifdma::SifDmaTransfer {
                 src: src as usize,
                 dest,
@@ -404,7 +412,10 @@ pub fn send_cmd(
         attr: 0x40 | 0x04, // SIF_DMA_ERT | SIF_DMA_INT_O
     };
     count += 1;
-    prussia_kernel::sync_dcache(packet, unsafe { packet.add(pktsize) });
+    match token {
+        Some(t) => prussia_kernel::i_sync_dcache(t, packet, unsafe { packet.add(pktsize) }),
+        None => prussia_kernel::sync_dcache(packet, unsafe { packet.add(pktsize) }),
+    }
     let ret = match token {
         Some(t) => sifdma::i_set_dma(t, &dmat[..count]),
         None => sifdma::set_dma(&dmat[..count]),
