@@ -27,6 +27,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - audsrv.irx        : ps2sdk iop/sound/audsrv (prebuilt in ps2dev Docker image, copied from /usr/local/ps2dev/ps2sdk/iop/irx)
 - padman-rs.irx     : Rust-built IOP padman (prussia_iop_padman, freepad/xpadman port: RPC servers + sio2 transfer engine over sio2man)
 - fileio-rs.irx     : Rust-built IOP fileio (prussia_iop_fileio, FILEIO_service+iopheap RPC over ioman io_*)
+- cdvdman-rs.irx    : Rust-built IOP cdvdman (prussia_iop_cdvdman, CDVD HW driver + sceCd* exports + cdrom: device; layered port, see crate docs)
 - sio2man-rs.irx     : Rust-built IOP sio2man (prussia_iop_sio2man, SIO2 HW driver + library exports)
 - mcserv-rs.irx      : Rust-built IOP mcserv (prussia_iop_mcserv, XMCSERV RPC layer over the mcman library imports)
 - mcman-rs.irx       : Rust-built IOP mcman (prussia_iop_mcman, XMCMAN exports + mcsio2 layer + PS1/PS2 filesystem layers + cluster cache + mc0:/mc1: ioman devices)

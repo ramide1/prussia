@@ -15,6 +15,10 @@ sio2-imports = []
 # consumers such as mcserv. Off by default so the mcman
 # provider crate itself can link without duplicate symbols.
 mcman-imports = []
+# The cdvdman import table (sceCdRC) for consumers such as mcman.
+# Off by default so the cdvdman provider crate itself can link
+# this runtime without duplicate symbols.
+cdvdman-imports = []
 
 [dependencies]
 panic-halt = "0.2"

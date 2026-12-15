@@ -102,6 +102,10 @@ extern "C" {
     pub fn WaitEventFlag(ef_id: c_int, bits: c_uint, wait_type: c_int, resbits: *mut c_uint) -> c_int;
     /// `PollEventFlag` (11).
     pub fn PollEventFlag(ef_id: c_int, bits: c_uint, wait_type: c_int, resbits: *mut c_uint) -> c_int;
+    /// `ReferEventFlagStatus` (13). Info is an `iop_event_info_t`.
+    pub fn ReferEventFlagStatus(ef_id: c_int, info: *mut c_void) -> c_int;
+    /// `iReferEventFlagStatus` (14).
+    pub fn iReferEventFlagStatus(ef_id: c_int, info: *mut c_void) -> c_int;
 
     // ---- thmsgbx ----
     /// `CreateMbx` (thmsgbx ordinal 4). Param is `iop_mbx_t*`.
@@ -132,6 +136,8 @@ extern "C" {
     pub fn CpuSuspendIntr(state: *mut c_int) -> c_int;
     /// `CpuResumeIntr` (18).
     pub fn CpuResumeIntr(state: c_int) -> c_int;
+    /// `QueryIntrContext` (23): nonzero inside an interrupt handler.
+    pub fn QueryIntrContext() -> c_int;
 
     // ---- loadcore ----
     /// `FlushIcache` (loadcore ordinal 4).
@@ -261,6 +267,8 @@ core::arch::global_asm!(
     ".globl iClearEventFlag\niClearEventFlag:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl WaitEventFlag\nWaitEventFlag:\n.word 0x03e00008\n.word 0x2400000a\n",
     ".globl PollEventFlag\nPollEventFlag:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl ReferEventFlagStatus\nReferEventFlagStatus:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl iReferEventFlagStatus\niReferEventFlagStatus:\n.word 0x03e00008\n.word 0x2400000e\n",
     ".word 0, 0\n",
 );
 
@@ -286,6 +294,7 @@ core::arch::global_asm!(
     ".globl CpuEnableIntr\nCpuEnableIntr:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl CpuSuspendIntr\nCpuSuspendIntr:\n.word 0x03e00008\n.word 0x24000011\n",
     ".globl CpuResumeIntr\nCpuResumeIntr:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl QueryIntrContext\nQueryIntrContext:\n.word 0x03e00008\n.word 0x24000017\n",
     ".word 0, 0\n",
 );
 

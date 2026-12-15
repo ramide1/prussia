@@ -365,10 +365,26 @@ extern "C" {
     /// Disable a DMA channel (`sceDisableDMAChannel`, dmacman
     /// ordinal 35).
     pub fn sceDisableDMAChannel(channel: u32) -> ();
+    /// Set a channel's main address register (`dmac_ch_set_madr`,
+    /// dmacman ordinal 4).
+    pub fn dmac_ch_set_madr(channel: u32, val: u32) -> ();
+    /// Get a channel's main address register (`dmac_ch_get_madr`, 5).
+    pub fn dmac_ch_get_madr(channel: u32) -> u32;
+    /// Set a channel's block-count register (`dmac_ch_set_bcr`, 6).
+    pub fn dmac_ch_set_bcr(channel: u32, val: u32) -> ();
+    /// Set a channel's control register (`dmac_ch_set_chcr`, 8).
+    pub fn dmac_ch_set_chcr(channel: u32, val: u32) -> ();
+    /// Get a channel's control register (`dmac_ch_get_chcr`, 9).
+    pub fn dmac_ch_get_chcr(channel: u32) -> u32;
+    /// Set the DMA priority control register (`dmac_set_dpcr`, 14).
+    pub fn dmac_set_dpcr(val: u32) -> ();
+    /// Get the DMA priority control register (`dmac_get_dpcr`, 15).
+    pub fn dmac_get_dpcr() -> u32;
 }
 
-// dmacman import table (version 1.1): sceSetSliceDMA=28, sceStartDMA=32,
-// sceSetDMAPriority=33, sceEnableDMAChannel=34, sceDisableDMAChannel=35.
+// dmacman import table (version 1.1): register accessors 4/5/6/8/9/14/15,
+// sceSetSliceDMA=28, sceStartDMA=32, sceSetDMAPriority=33,
+// sceEnableDMAChannel=34, sceDisableDMAChannel=35.
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
@@ -399,6 +415,34 @@ core::arch::global_asm!(
     "sceDisableDMAChannel:\n",
     ".word 0x03e00008\n",
     ".word 0x24000023\n",
+    ".globl dmac_ch_set_madr\n",
+    "dmac_ch_set_madr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl dmac_ch_get_madr\n",
+    "dmac_ch_get_madr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl dmac_ch_set_bcr\n",
+    "dmac_ch_set_bcr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl dmac_ch_set_chcr\n",
+    "dmac_ch_set_chcr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl dmac_ch_get_chcr\n",
+    "dmac_ch_get_chcr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl dmac_set_dpcr\n",
+    "dmac_set_dpcr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl dmac_get_dpcr\n",
+    "dmac_get_dpcr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
     ".word 0, 0\n",
 );
 
@@ -581,6 +625,7 @@ pub struct CdClock {
     pub year: u8,
 }
 
+#[cfg(feature = "cdvdman-imports")]
 extern "C" {
     /// Read the CDVD clock without updating the cached copy
     /// (`sceCdRC`, cdvdman ordinal 51).
@@ -588,6 +633,7 @@ extern "C" {
 }
 
 // cdvdman import table (version 1.1): sceCdRC=51.
+#[cfg(feature = "cdvdman-imports")]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
