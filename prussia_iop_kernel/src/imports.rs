@@ -126,6 +126,8 @@ extern "C" {
     pub fn EnableIntr(irq: c_int) -> c_int;
     /// `DisableIntr` (7).
     pub fn DisableIntr(irq: c_int) -> c_int;
+    /// `CpuEnableIntr` (9).
+    pub fn CpuEnableIntr() -> c_int;
     /// `CpuSuspendIntr` (17).
     pub fn CpuSuspendIntr(state: *mut c_int) -> c_int;
     /// `CpuResumeIntr` (18).
@@ -145,6 +147,8 @@ extern "C" {
     pub fn ReleaseLibraryEntries(
         exports: *const prussia_iop_rt::imports::IrxExportTable,
     ) -> c_int;
+    /// `QueryBootMode` (12): boot-mode words, or null.
+    pub fn QueryBootMode(mode: c_int) -> *mut c_int;
 
     // ---- sysmem ----
     /// `AllocSysMemory` (sysmem ordinal 4).
@@ -165,6 +169,42 @@ extern "C" {
     pub fn AddDrv(device: *const c_void) -> c_int;
     /// `DelDrv` (21).
     pub fn DelDrv(name: *const u8) -> c_int;
+
+    // ---- ioman_mod (user-side file operations, ioman.h) ----
+    /// `io_open` (ioman ordinal 4).
+    pub fn io_open(name: *const u8, mode: c_int) -> c_int;
+    /// `io_close` (5).
+    pub fn io_close(fd: c_int) -> c_int;
+    /// `io_read` (6).
+    pub fn io_read(fd: c_int, ptr: *mut c_void, size: c_uint) -> c_int;
+    /// `io_write` (7).
+    pub fn io_write(fd: c_int, ptr: *const c_void, size: c_uint) -> c_int;
+    /// `io_lseek` (8).
+    pub fn io_lseek(fd: c_int, pos: c_int, mode: c_int) -> c_int;
+    /// `io_ioctl` (9).
+    pub fn io_ioctl(fd: c_int, arg: c_uint, param: *mut c_void) -> c_int;
+    /// `io_remove` (10).
+    pub fn io_remove(name: *const u8) -> c_int;
+    /// `io_mkdir` (11).
+    pub fn io_mkdir(path: *const u8) -> c_int;
+    /// `io_rmdir` (12).
+    pub fn io_rmdir(path: *const u8) -> c_int;
+    /// `io_dopen` (13).
+    pub fn io_dopen(path: *const u8, mode: c_int) -> c_int;
+    /// `io_dclose` (14).
+    pub fn io_dclose(fd: c_int) -> c_int;
+    /// `io_dread` (15); buffer is an `IoDirent`.
+    pub fn io_dread(fd: c_int, buf: *mut c_void) -> c_int;
+    /// `io_getstat` (16); buffer is an `IoStat`.
+    pub fn io_getstat(name: *const u8, stat: *mut c_void) -> c_int;
+    /// `io_chstat` (17).
+    pub fn io_chstat(name: *const u8, stat: *const c_void, statmask: c_uint) -> c_int;
+    /// `io_format` (18).
+    pub fn io_format(dev: *const u8) -> c_int;
+    /// `io_AddDrv` (20): same entry as `AddDrv` under the `ioman_mod` name.
+    pub fn io_AddDrv(device: *const c_void) -> c_int;
+    /// `io_DelDrv` (21): same entry as `DelDrv`.
+    pub fn io_DelDrv(name: *const u8) -> c_int;
 }
 
 // IRX import tables. Each stub word pair encodes (jr $ra, ordinal);
@@ -243,6 +283,7 @@ core::arch::global_asm!(
     ".globl ReleaseIntrHandler\nReleaseIntrHandler:\n.word 0x03e00008\n.word 0x24000005\n",
     ".globl EnableIntr\nEnableIntr:\n.word 0x03e00008\n.word 0x24000006\n",
     ".globl DisableIntr\nDisableIntr:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl CpuEnableIntr\nCpuEnableIntr:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl CpuSuspendIntr\nCpuSuspendIntr:\n.word 0x03e00008\n.word 0x24000011\n",
     ".globl CpuResumeIntr\nCpuResumeIntr:\n.word 0x03e00008\n.word 0x24000012\n",
     ".word 0, 0\n",
@@ -255,6 +296,7 @@ core::arch::global_asm!(
     ".globl FlushDcache\nFlushDcache:\n.word 0x03e00008\n.word 0x24000005\n",
     ".globl RegisterLibraryEntries\nRegisterLibraryEntries:\n.word 0x03e00008\n.word 0x24000006\n",
     ".globl ReleaseLibraryEntries\nReleaseLibraryEntries:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl QueryBootMode\nQueryBootMode:\n.word 0x03e00008\n.word 0x2400000c\n",
     ".word 0, 0\n",
 );
 
@@ -275,5 +317,22 @@ core::arch::global_asm!(
     ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"ioman\\0\\0\\0\"\n",
     ".globl AddDrv\nAddDrv:\n.word 0x03e00008\n.word 0x24000014\n",
     ".globl DelDrv\nDelDrv:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".globl io_open\nio_open:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl io_close\nio_close:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl io_read\nio_read:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl io_write\nio_write:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl io_lseek\nio_lseek:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl io_ioctl\nio_ioctl:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl io_remove\nio_remove:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl io_mkdir\nio_mkdir:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl io_rmdir\nio_rmdir:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl io_dopen\nio_dopen:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl io_dclose\nio_dclose:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl io_dread\nio_dread:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl io_getstat\nio_getstat:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl io_chstat\nio_chstat:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl io_format\nio_format:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl io_AddDrv\nio_AddDrv:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl io_DelDrv\nio_DelDrv:\n.word 0x03e00008\n.word 0x24000015\n",
     ".word 0, 0\n",
 );
