@@ -23,6 +23,10 @@ cdvdman-imports = []
 # Off by default so the bdm provider crate itself can link this
 # runtime without duplicate symbols.
 bdm-imports = []
+# The libsd import table for consumers such as sdrdrv. Off by
+# default so the libsd provider crate itself can link this
+# runtime without duplicate symbols.
+libsd-imports = []
 
 [dependencies]
 panic-halt = "0.2"

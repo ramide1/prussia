@@ -1495,3 +1495,245 @@ core::arch::global_asm!(
     ".word 0x24000009\n",
     ".word 0, 0\n",
 );
+
+/// `sceSdEffectAttr` (libsd-common.h), 24 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SdEffectAttr {
+    /// Core.
+    pub core: i32,
+    /// Effect mode.
+    pub mode: i32,
+    /// Left depth.
+    pub depth_l: i16,
+    /// Right depth.
+    pub depth_r: i16,
+    /// Delay.
+    pub delay: i32,
+    /// Feedback.
+    pub feedback: i32,
+}
+
+/// `sceSdBatch` (libsd-common.h), 8 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SdBatch {
+    /// Batch function code (`SD_BATCH_*`).
+    pub func: u16,
+    /// Entry/reg.
+    pub entry: u16,
+    /// Value.
+    pub value: u32,
+}
+
+/// SPU2 interrupt handler (`sceSdSpu2IntrHandler`).
+pub type SdSpu2IntrHandler = extern "C" fn(i32, *mut c_void) -> i32;
+/// Transfer interrupt handler (`sceSdTransIntrHandler`).
+pub type SdTransIntrHandler = extern "C" fn(i32, *mut c_void) -> i32;
+/// Interrupt callback (`SdIntrCallback`).
+pub type SdIntrCallback = extern "C" fn(*mut c_void) -> i32;
+
+#[cfg(feature = "libsd-imports")]
+extern "C" {
+    /// `sceSdQuit` (libsd ordinal 2).
+    pub fn sceSdQuit() -> i32;
+    /// `sceSdInit` (4).
+    pub fn sceSdInit(flag: i32) -> i32;
+    /// `sceSdSetParam` (5).
+    pub fn sceSdSetParam(reg: u16, val: u16) -> ();
+    /// `sceSdGetParam` (6).
+    pub fn sceSdGetParam(reg: u16) -> u16;
+    /// `sceSdSetSwitch` (7).
+    pub fn sceSdSetSwitch(reg: u16, val: u32) -> ();
+    /// `sceSdGetSwitch` (8).
+    pub fn sceSdGetSwitch(reg: u16) -> u32;
+    /// `sceSdSetAddr` (9).
+    pub fn sceSdSetAddr(reg: u16, val: u32) -> ();
+    /// `sceSdGetAddr` (10).
+    pub fn sceSdGetAddr(reg: u16) -> u32;
+    /// `sceSdSetCoreAttr` (11).
+    pub fn sceSdSetCoreAttr(entry: u16, val: u16) -> ();
+    /// `sceSdGetCoreAttr` (12).
+    pub fn sceSdGetCoreAttr(entry: u16) -> u16;
+    /// `sceSdNote2Pitch` (13).
+    pub fn sceSdNote2Pitch(center_note: u16, center_fine: u16, note: u16, fine: i16) -> u16;
+    /// `sceSdPitch2Note` (14).
+    pub fn sceSdPitch2Note(center_note: u16, center_fine: u16, pitch: u16) -> u16;
+    /// `sceSdProcBatch` (15).
+    pub fn sceSdProcBatch(batch: *const SdBatch, rets: *mut u32, num: u32) -> i32;
+    /// `sceSdProcBatchEx` (16).
+    pub fn sceSdProcBatchEx(batch: *const SdBatch, rets: *mut u32, num: u32, voice: u32) -> i32;
+    /// `sceSdVoiceTrans` (17).
+    pub fn sceSdVoiceTrans(chan: i16, mode: u16, iopaddr: *mut u8, spuaddr: *mut u32, size: u32) -> i32;
+    /// `sceSdBlockTrans` (18). Variadic upstream (WRITE_FROM tail).
+    pub fn sceSdBlockTrans(chan: i16, mode: u16, iopaddr: *mut u8, size: u32, startaddr: *mut u8) -> i32;
+    /// `sceSdVoiceTransStatus` (19).
+    pub fn sceSdVoiceTransStatus(chan: i16, flag: i16) -> u32;
+    /// `sceSdBlockTransStatus` (20).
+    pub fn sceSdBlockTransStatus(chan: i16, flag: i16) -> u32;
+    /// `sceSdSetTransCallback` (21).
+    pub fn sceSdSetTransCallback(core: i32, cb: Option<SdIntrCallback>) -> Option<SdIntrCallback>;
+    /// `sceSdSetIRQCallback` (22).
+    pub fn sceSdSetIRQCallback(cb: Option<SdIntrCallback>) -> Option<SdIntrCallback>;
+    /// `sceSdSetEffectAttr` (23).
+    pub fn sceSdSetEffectAttr(core: i32, attr: *const SdEffectAttr) -> i32;
+    /// `sceSdGetEffectAttr` (24).
+    pub fn sceSdGetEffectAttr(core: i32, attr: *mut SdEffectAttr) -> ();
+    /// `sceSdClearEffectWorkArea` (25).
+    pub fn sceSdClearEffectWorkArea(core: i32, chan: i32, effect_type: i32) -> i32;
+    /// `sceSdSetTransIntrHandler` (26).
+    pub fn sceSdSetTransIntrHandler(chan: i32, func: Option<SdTransIntrHandler>, data: *mut c_void) -> Option<SdTransIntrHandler>;
+    /// `sceSdSetSpu2IntrHandler` (27).
+    pub fn sceSdSetSpu2IntrHandler(handler: Option<SdSpu2IntrHandler>, data: *mut c_void) -> Option<SdSpu2IntrHandler>;
+    /// `sceSdGetTransIntrHandlerArgument` (28).
+    pub fn sceSdGetTransIntrHandlerArgument(chan: i32) -> *mut c_void;
+    /// `sceSdGetSpu2IntrHandlerArgument` (29).
+    pub fn sceSdGetSpu2IntrHandlerArgument() -> *mut c_void;
+    /// `sceSdStopTrans` (30).
+    pub fn sceSdStopTrans(chan: i32) -> u32;
+    /// `sceSdCleanEffectWorkArea` (31).
+    pub fn sceSdCleanEffectWorkArea(core: i32, chan: i32, effect_type: i32) -> i32;
+    /// `sceSdSetEffectMode` (32).
+    pub fn sceSdSetEffectMode(core: i32, attr: *const SdEffectAttr) -> i32;
+    /// `sceSdSetEffectModeParams` (33).
+    pub fn sceSdSetEffectModeParams(core: i32, attr: *const SdEffectAttr) -> i32;
+}
+
+// libsd import table (version 1.5): ordinals per libsd.h.
+#[cfg(feature = "libsd-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_libsd\n",
+    "_imp_libsd:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0105\n",
+    ".short 0\n",
+    ".ascii \"libsd\\0\\0\\0\"\n",
+    ".globl sceSdQuit\n",
+    "sceSdQuit:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000002\n",
+    ".globl sceSdInit\n",
+    "sceSdInit:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl sceSdSetParam\n",
+    "sceSdSetParam:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl sceSdGetParam\n",
+    "sceSdGetParam:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl sceSdSetSwitch\n",
+    "sceSdSetSwitch:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl sceSdGetSwitch\n",
+    "sceSdGetSwitch:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl sceSdSetAddr\n",
+    "sceSdSetAddr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl sceSdGetAddr\n",
+    "sceSdGetAddr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl sceSdSetCoreAttr\n",
+    "sceSdSetCoreAttr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl sceSdGetCoreAttr\n",
+    "sceSdGetCoreAttr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl sceSdNote2Pitch\n",
+    "sceSdNote2Pitch:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".globl sceSdPitch2Note\n",
+    "sceSdPitch2Note:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl sceSdProcBatch\n",
+    "sceSdProcBatch:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".globl sceSdProcBatchEx\n",
+    "sceSdProcBatchEx:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".globl sceSdVoiceTrans\n",
+    "sceSdVoiceTrans:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".globl sceSdBlockTrans\n",
+    "sceSdBlockTrans:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000012\n",
+    ".globl sceSdVoiceTransStatus\n",
+    "sceSdVoiceTransStatus:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000013\n",
+    ".globl sceSdBlockTransStatus\n",
+    "sceSdBlockTransStatus:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000014\n",
+    ".globl sceSdSetTransCallback\n",
+    "sceSdSetTransCallback:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000015\n",
+    ".globl sceSdSetIRQCallback\n",
+    "sceSdSetIRQCallback:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000016\n",
+    ".globl sceSdSetEffectAttr\n",
+    "sceSdSetEffectAttr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000017\n",
+    ".globl sceSdGetEffectAttr\n",
+    "sceSdGetEffectAttr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000018\n",
+    ".globl sceSdClearEffectWorkArea\n",
+    "sceSdClearEffectWorkArea:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000019\n",
+    ".globl sceSdSetTransIntrHandler\n",
+    "sceSdSetTransIntrHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001a\n",
+    ".globl sceSdSetSpu2IntrHandler\n",
+    "sceSdSetSpu2IntrHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001b\n",
+    ".globl sceSdGetTransIntrHandlerArgument\n",
+    "sceSdGetTransIntrHandlerArgument:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001c\n",
+    ".globl sceSdGetSpu2IntrHandlerArgument\n",
+    "sceSdGetSpu2IntrHandlerArgument:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001d\n",
+    ".globl sceSdStopTrans\n",
+    "sceSdStopTrans:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001e\n",
+    ".globl sceSdCleanEffectWorkArea\n",
+    "sceSdCleanEffectWorkArea:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001f\n",
+    ".globl sceSdSetEffectMode\n",
+    "sceSdSetEffectMode:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000020\n",
+    ".globl sceSdSetEffectModeParams\n",
+    "sceSdSetEffectModeParams:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000021\n",
+    ".word 0, 0\n",
+);

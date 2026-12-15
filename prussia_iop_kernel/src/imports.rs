@@ -44,6 +44,8 @@ extern "C" {
     pub fn WakeupThread(thread_id: c_int) -> c_int;
     /// `iWakeupThread` (26).
     pub fn iWakeupThread(thread_id: c_int) -> c_int;
+    /// `iCancelWakeupThread` (28).
+    pub fn iCancelWakeupThread(thread_id: c_int) -> c_int;
     /// `DelayThread` (33): suspend the calling thread for `usec`.
     pub fn DelayThread(usec: c_uint) -> c_int;
     /// `GetSystemTime` (34).
@@ -232,6 +234,7 @@ core::arch::global_asm!(
     ".globl SleepThread\nSleepThread:\n.word 0x03e00008\n.word 0x24000018\n",
     ".globl WakeupThread\nWakeupThread:\n.word 0x03e00008\n.word 0x24000019\n",
     ".globl iWakeupThread\niWakeupThread:\n.word 0x03e00008\n.word 0x2400001a\n",
+    ".globl iCancelWakeupThread\niCancelWakeupThread:\n.word 0x03e00008\n.word 0x2400001c\n",
     ".globl DelayThread\nDelayThread:\n.word 0x03e00008\n.word 0x24000021\n",
     ".globl GetSystemTime\nGetSystemTime:\n.word 0x03e00008\n.word 0x24000022\n",
     ".globl SetAlarm\nSetAlarm:\n.word 0x03e00008\n.word 0x24000023\n",
