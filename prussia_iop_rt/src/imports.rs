@@ -512,6 +512,12 @@ pub struct IrxExportTable {
 
 #[cfg(feature = "sio2-imports")]
 extern "C" {
+    /// Start a remote-control SIO2 transfer
+    /// (`sio2_rm_transfer_init`, sio2man ordinal 49 in the
+    /// rsio2man v2.3 table; against `prussia_iop_sio2man` this
+    /// resolves to the pad transfer init alias, which upstream
+    /// shares the same semaphore-wait body).
+    pub fn sio2_rm_transfer_init() -> ();
     /// Start a memory-card SIO2 transfer (`sio2_mc_transfer_init`,
     /// sio2man ordinal 24).
     pub fn sio2_mc_transfer_init() -> ();
@@ -555,6 +561,10 @@ core::arch::global_asm!(
     ".short 0x0203\n",
     ".short 0\n",
     ".ascii \"sio2man\\0\"\n",
+    ".globl sio2_rm_transfer_init\n",
+    "sio2_rm_transfer_init:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000031\n",
     ".globl sio2_mc_transfer_init\n",
     "sio2_mc_transfer_init:\n",
     ".word 0x03e00008\n",
@@ -1157,6 +1167,9 @@ core::arch::global_asm!(
 pub type VblankHandler = extern "C" fn(*mut c_void) -> i32;
 
 extern "C" {
+    /// Block until the next vblank start (`WaitVblankStart`,
+    /// vblank ordinal 4).
+    pub fn WaitVblankStart() -> ();
     /// Register a vblank handler (`RegisterVblankHandler`,
     /// vblank ordinal 8).
     pub fn RegisterVblankHandler(
@@ -1182,6 +1195,10 @@ core::arch::global_asm!(
     ".short 0x0101\n",
     ".short 0\n",
     ".ascii \"vblank\\0\\0\"\n",
+    ".globl WaitVblankStart\n",
+    "WaitVblankStart:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
     ".globl RegisterVblankHandler\n",
     "RegisterVblankHandler:\n",
     ".word 0x03e00008\n",

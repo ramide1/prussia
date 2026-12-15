@@ -18,6 +18,12 @@ pub const VBLANK_END: i32 = 1;
 /// invoked in interrupt context.
 pub type VblankHandler = extern "C" fn(*mut c_void) -> i32;
 
+/// Block until the next vblank start (`WaitVblankStart`,
+/// vblank ordinal 4).
+pub fn wait_start() {
+    unsafe { rt_imp::WaitVblankStart() }
+}
+
 /// Register a vblank handler (`RegisterVblankHandler`,
 /// vblank ordinal 8). `startend` is [`VBLANK_START`] or
 /// [`VBLANK_END`]; lower priority values run first.
