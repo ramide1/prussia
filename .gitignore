@@ -15,3 +15,6 @@ tasks/
 # Hardware-test bundles (generated distribution artifacts, not tracked)
 hw-bundle-*/
 prussia-hw-bundle-*.zip
+
+# Local toolchain/reference checkouts (not tracked)
+prussia-tools/
