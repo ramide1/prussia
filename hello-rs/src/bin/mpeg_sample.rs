@@ -82,7 +82,7 @@ fn main() -> ! {
             prussia_kernel::exit(2);
         }
     };
-    let display = Display::init(fb, VideoMode::Ntsc);
+    let display = Display::init(fb, VideoMode::for_console());
     let mut packet = Packet::new();
     packet.setup_environment(&fb);
     packet.finish();

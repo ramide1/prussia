@@ -68,7 +68,7 @@ fn main() -> ! {
     };
     let _ = writeln!(out, "[gs_tex] tex=0x{:x} fb=0x{:x}", tex_addr, fb.address);
 
-    let display = Display::init(fb, VideoMode::Ntsc);
+    let display = Display::init(fb, VideoMode::for_console());
     let _ = writeln!(out, "[gs_tex] display init done");
 
     let mut packet = Packet::new();

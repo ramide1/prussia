@@ -193,7 +193,7 @@ fn main() -> ! {
         psm: Psm::Ps32,
     };
     let _ = writeln!(out, "[vu1] tex=0x{:x} fb=0x{:x}", tex_addr, fb.address);
-    let display = Display::init(fb, VideoMode::Ntsc);
+    let display = Display::init(fb, VideoMode::for_console());
 
     let mut packet = Packet::new();
     packet.setup_environment(&fb);

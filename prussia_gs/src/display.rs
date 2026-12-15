@@ -17,6 +17,25 @@ pub enum VideoMode {
 }
 
 impl VideoMode {
+    /// Console region video mode (ps2sdk `graph_get_region`
+    /// equivalent): reads `rom0:ROMVER` and returns PAL when the
+    /// region byte (index 4) is `'E'`, NTSC otherwise (including
+    /// when the read fails). Hardcoding NTSC on a PAL console
+    /// leaves the TV without sync (black screen) on real hardware.
+    pub fn for_console() -> Self {
+        let Ok(io) = prussia_fileio::FileIo::init() else {
+            return VideoMode::Ntsc;
+        };
+        let Ok(mut f) = io.open("rom0:ROMVER", prussia_fileio::O_RDONLY) else {
+            return VideoMode::Ntsc;
+        };
+        let mut buf = [0u8; 8];
+        match f.read(&mut buf) {
+            Ok(8) if buf[4] == b'E' => VideoMode::Pal,
+            _ => VideoMode::Ntsc,
+        }
+    }
+
     fn crt_code(self) -> i16 {
         match self {
             VideoMode::Ntsc => 2,

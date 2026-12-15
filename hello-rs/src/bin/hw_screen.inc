@@ -104,7 +104,8 @@ impl Screen {
             psm: Psm::Ps32,
         };
         me.atlas = atlas;
-        me.display = Some(Display::init(fb, VideoMode::Ntsc));
+        let video_mode = VideoMode::for_console();
+        me.display = Some(Display::init(fb, video_mode));
         let mut packet = Packet::new();
         packet.setup_environment(&fb);
         packet.finish();
@@ -128,6 +129,13 @@ impl Screen {
             }
         }
         me.say(title);
+        me.sayf(format_args!(
+            "VIDEO MODE {} (AUTO)",
+            match video_mode {
+                VideoMode::Pal => "PAL",
+                VideoMode::Ntsc => "NTSC",
+            }
+        ));
         me
     }
 

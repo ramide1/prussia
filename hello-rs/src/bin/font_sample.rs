@@ -49,7 +49,7 @@ fn main() -> ! {
     };
     let _ = writeln!(out, "[font] atlas=0x{:x} fb=0x{:x}", atlas_addr, fb.address);
 
-    let display = Display::init(fb, VideoMode::Ntsc);
+    let display = Display::init(fb, VideoMode::for_console());
 
     let mut packet = Packet::new();
     packet.setup_environment(&fb);

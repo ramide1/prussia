@@ -40,7 +40,7 @@ fn main() -> ! {
     };
     let fb_a = mk_fb(&mut out);
     let fb_b = mk_fb(&mut out);
-    let mut display = Display::init(fb_a, VideoMode::Ntsc);
+    let mut display = Display::init(fb_a, VideoMode::for_console());
     let _ = writeln!(out, "[dma_chain] display init done");
 
     let mut back = fb_b;

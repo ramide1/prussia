@@ -40,7 +40,7 @@ fn main() -> ! {
     let fb_b = mk_fb(&mut out);
     let _ = writeln!(out, "[gs] fb_a=0x{:x} fb_b=0x{:x}", fb_a.address, fb_b.address);
 
-    let mut display = Display::init(fb_a, VideoMode::Ntsc);
+    let mut display = Display::init(fb_a, VideoMode::for_console());
     let _ = writeln!(out, "[gs] display init done");
 
     // Drawing environment for fb_a, sent once (like the C sample).
