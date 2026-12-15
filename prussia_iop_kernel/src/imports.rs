@@ -16,6 +16,66 @@ pub struct SysClock {
     pub hi: u32,
 }
 
+/// `struct irx_import_table` (irx.h): a consumer's import
+/// table as linked into IOP memory by loadcore.
+#[repr(C)]
+pub struct IrxImportTable {
+    /// Table magic.
+    pub magic: u32,
+    /// Next table in the library's caller chain.
+    pub next: *mut IrxImportTable,
+    /// Table version word.
+    pub version: u16,
+    /// Mode word.
+    pub mode: u16,
+    /// Library name (8 bytes).
+    pub name: [u8; 8],
+    // Import stubs follow (`irx_import_stub` pairs).
+}
+
+/// `struct irx_import_stub` (irx.h): one import stub word
+/// pair (`jump` instruction + ordinal).
+#[repr(C)]
+pub struct IrxImportStub {
+    /// Jump instruction word (patched by loadcore/relirk).
+    pub jump: u32,
+    /// Export ordinal.
+    pub fno: u16,
+    /// `ori_zero` halfword (constant 0).
+    pub ori_zero: u16,
+}
+
+/// `struct _iop_library` (loadcore.h): a registered library
+/// entry in the loader's chains.
+#[repr(C)]
+pub struct IopLibrary {
+    /// Previous library in the chain.
+    pub prev: *mut IopLibrary,
+    /// Import tables of consumers linked against this library.
+    pub caller: *mut IrxImportTable,
+    /// Version word (`(major << 8) | minor`).
+    pub version: u16,
+    /// Flags word.
+    pub flags: u16,
+    /// Library name (8 bytes, NUL-padded).
+    pub name: [u8; 8],
+    // Export function pointers follow.
+}
+
+/// `lc_internals_t` (loadcore.h): loader internal chains
+/// (only the leading fields are stable across versions).
+#[repr(C)]
+pub struct LcInternals {
+    /// Tail of the library-entry chain.
+    pub let_next: *mut IopLibrary,
+    /// Head of the library-entry chain.
+    pub let_prev: *mut IopLibrary,
+    /// Tail of the module-description chain.
+    pub mda_next: *mut c_void,
+    /// Head of the module-description chain.
+    pub mda_prev: *mut c_void,
+}
+
 extern "C" {
     // ---- thbase (threadman) ----
     /// `CreateThread` (thbase ordinal 4).
@@ -144,6 +204,9 @@ extern "C" {
     pub fn QueryIntrContext() -> c_int;
 
     // ---- loadcore ----
+    /// `GetLoadcoreInternalData` (loadcore ordinal 3): the
+    /// loader's internal library/module chains.
+    pub fn GetLoadcoreInternalData() -> *mut LcInternals;
     /// `FlushIcache` (loadcore ordinal 4).
     pub fn FlushIcache() -> c_int;
     /// `FlushDcache` (5).
@@ -307,6 +370,7 @@ core::arch::global_asm!(
 core::arch::global_asm!(
     ".section .text\n.balign 4\n.globl _imp_loadcore\n_imp_loadcore:\n",
     ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"loadcore\"\n",
+    ".globl GetLoadcoreInternalData\nGetLoadcoreInternalData:\n.word 0x03e00008\n.word 0x24000003\n",
     ".globl FlushIcache\nFlushIcache:\n.word 0x03e00008\n.word 0x24000004\n",
     ".globl FlushDcache\nFlushDcache:\n.word 0x03e00008\n.word 0x24000005\n",
     ".globl RegisterLibraryEntries\nRegisterLibraryEntries:\n.word 0x03e00008\n.word 0x24000006\n",

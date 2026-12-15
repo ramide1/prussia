@@ -1,0 +1,29 @@
+[workspace]
+
+[features]
+# mx4sio_bd_mini flavor (upstream MINI_DRIVER): M_PRINTF and
+# the argv dumps compile out; protocol code identical.
+mini = []
+# CONFIG_USE_CRC16 (upstream commented out by default):
+# verify per-sector CRC16 in the read DMA path.
+crc16 = []
+
+[package]
+name = "prussia_iop_mx4sio_bd"
+version = "0.1.0"
+authors = ["Dan Ravensson <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP mx4sio_bd (SD card BDM driver over SIO2/MX4SIO, ps2sdk iop/sio/mx4sio_bd port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["bdm-imports"] }
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false
