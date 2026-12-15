@@ -122,9 +122,16 @@ impl Channels {
         Channels::init(&mut self.gif);
         Channels::init(&mut self.ipu_from);
         Channels::init(&mut self.ipu_to);
-        Channels::init(&mut self.sif0);
-        Channels::init(&mut self.sif1);
-        Channels::init(&mut self.sif2);
+        // NOTE: the SIF channels are deliberately NOT zeroed here.
+        // SIF0's CHCR is owned by the kernel SIFCMD receive chain
+        // after `sceSifInitCmd` (STR must stay set, MODE=chain);
+        // zeroing it after SIF init permanently breaks RPC
+        // completion because the SIF layer initialises once-only
+        // and never re-enables the channel (verified empirically:
+        // FileIo RPC hung forever after GifSender::new() when a
+        // flush followed it). SIF1/SIF2 are programmed per transfer
+        // by the kernel/`Transfer` (which writes a full CHCR), so
+        // leaving their registers alone is safe for token users.
         Channels::init(&mut self.spram_from);
         Channels::init(&mut self.spram_to);
 
