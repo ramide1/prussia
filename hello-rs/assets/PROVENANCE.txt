@@ -42,6 +42,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - hdpro_atad-rs.irx : Rust-built IOP hdpro_atad (prussia_iop_hdpro_atad, HD Pro Kit ATA driver, reduced exports)
 - smap-rs.irx       : Rust-built IOP smap (prussia_iop_smap, SMAP chip driver v2.26 modular flavor)
 - netman-rs.irx     : Rust-built IOP netman (prussia_iop_netman, Network Manager RPC + EE packet ring over modular smap)
+- ps2ips-rs.irx     : Rust-built IOP ps2ips (prussia_iop_ps2ips, TCP/IP RPC server + own IPv4/TCP/UDP stack over modular smap; lwIP replaced, see crate docs)
 - sio2man-rs.irx     : Rust-built IOP sio2man (prussia_iop_sio2man, SIO2 HW driver + library exports)
 - mcserv-rs.irx      : Rust-built IOP mcserv (prussia_iop_mcserv, XMCSERV RPC layer over the mcman library imports)
 - mcman-rs.irx       : Rust-built IOP mcman (prussia_iop_mcman, XMCMAN exports + mcsio2 layer + PS1/PS2 filesystem layers + cluster cache + mc0:/mc1: ioman devices)
