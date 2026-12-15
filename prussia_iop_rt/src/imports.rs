@@ -282,6 +282,16 @@ extern "C" {
     ) -> *mut SifRpcServerData;
     /// Unregister a queue (`sceSifRemoveRpcQueue`, sifcmd ordinal 25).
     pub fn sceSifRemoveRpcQueue(qd: *mut SifRpcDataQueue) -> ();
+    /// Send a command packet to the EE (`sceSifSendCmd`, sifcmd
+    /// ordinal 12); returns a nonzero transfer id.
+    pub fn sceSifSendCmd(
+        cmd: i32,
+        buf: *const c_void,
+        size: i32,
+        x0: *mut c_void,
+        x1: *mut c_void,
+        x2: *mut c_void,
+    ) -> i32;
 }
 
 // sifcmd import table (version 1.1): sceSifInitRpc=14, sceSifBindRpc=15,
@@ -342,6 +352,10 @@ core::arch::global_asm!(
     "sceSifRemoveRpcQueue:\n",
     ".word 0x03e00008\n",
     ".word 0x24000019\n",
+    ".globl sceSifSendCmd\n",
+    "sceSifSendCmd:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
     ".word 0, 0\n",
 );
 
@@ -627,12 +641,149 @@ pub struct CdClock {
 
 #[cfg(feature = "cdvdman-imports")]
 extern "C" {
+    /// `sceCdInit` (cdvdman ordinal 4).
+    pub fn sceCdInit(mode: i32) -> i32;
+    /// `sceCdStandby` (cdvdman ordinal 5).
+    pub fn sceCdStandby() -> i32;
+    /// `sceCdRead` (cdvdman ordinal 6).
+    pub fn sceCdRead(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32;
+    /// `sceCdSeek` (cdvdman ordinal 7).
+    pub fn sceCdSeek(lbn: u32) -> i32;
+    /// `sceCdGetError` (cdvdman ordinal 8).
+    pub fn sceCdGetError() -> i32;
+    /// `sceCdGetToc` (cdvdman ordinal 9).
+    pub fn sceCdGetToc(toc: *mut u8) -> i32;
+    /// `sceCdSearchFile` (cdvdman ordinal 10).
+    pub fn sceCdSearchFile(file: *mut CdlFile, name: *const u8) -> i32;
+    /// `sceCdSync` (cdvdman ordinal 11).
+    pub fn sceCdSync(mode: i32) -> i32;
+    /// `sceCdGetDiskType` (cdvdman ordinal 12).
+    pub fn sceCdGetDiskType() -> i32;
+    /// `sceCdDiskReady` (cdvdman ordinal 13).
+    pub fn sceCdDiskReady(mode: i32) -> i32;
+    /// `sceCdTrayReq` (cdvdman ordinal 14).
+    pub fn sceCdTrayReq(param: i32, traychk: *mut u32) -> i32;
+    /// `sceCdStop` (cdvdman ordinal 15).
+    pub fn sceCdStop() -> i32;
+    /// `sceCdPosToInt` (cdvdman ordinal 16).
+    pub fn sceCdPosToInt(p: *const CdlLocCd) -> u32;
+    /// `sceCdIntToPos` (cdvdman ordinal 17).
+    pub fn sceCdIntToPos(i: u32, p: *mut CdlLocCd) -> *mut CdlLocCd;
+    /// `sceCdRI` (cdvdman ordinal 22).
+    pub fn sceCdRI(buffer: *mut u8, status: *mut u32) -> i32;
+    /// `sceCdReadClock` (cdvdman ordinal 24).
+    pub fn sceCdReadClock(clock: *mut CdClock) -> i32;
+    /// `sceCdStatus` (cdvdman ordinal 28).
+    pub fn sceCdStatus() -> i32;
+    /// `sceCdApplySCmd` (cdvdman ordinal 29).
+    pub fn sceCdApplySCmd(cmd_num: u8, in_buff: *const c_void, in_size: u16, out_buff: *mut c_void) -> i32;
+    /// `sceCdPause` (cdvdman ordinal 38).
+    pub fn sceCdPause() -> i32;
+    /// `sceCdBreak` (cdvdman ordinal 39).
+    pub fn sceCdBreak() -> i32;
+    /// `sceCdReadCDDA` (cdvdman ordinal 40).
+    pub fn sceCdReadCDDA(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32;
+    /// `sceCdGetReadPos` (cdvdman ordinal 44).
+    pub fn sceCdGetReadPos() -> u32;
+    /// `sceCdCtrlADout` (cdvdman ordinal 45).
+    pub fn sceCdCtrlADout(mode: i32, status: *mut u32) -> i32;
+    /// `sceCdNop` (cdvdman ordinal 46).
+    pub fn sceCdNop() -> i32;
+    /// `sceGetFsvRbuf` (cdvdman ordinal 47).
+    pub fn sceGetFsvRbuf() -> *mut c_void;
+    /// `sceCdSC` (cdvdman ordinal 50).
+    pub fn sceCdSC(code: i32, param: *mut i32) -> i32;
+    /// `sceCdApplyNCmd` (cdvdman ordinal 54).
+    pub fn sceCdApplyNCmd(cmd_num: u8, in_buff: *const c_void, in_size: u16) -> i32;
+    /// `sceCdRead0` (cdvdman ordinal 62).
+    pub fn sceCdRead0(lsn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode, csec: i32, callback: *mut c_void) -> i32;
+    /// `sceCdRV` (cdvdman ordinal 63).
+    pub fn sceCdRV(lsn: u32, sectors: u32, buf: *mut c_void, mode: *mut CdRMode, arg5: i32, callback: *mut c_void) -> i32;
+    /// `sceCdRM` (cdvdman ordinal 64).
+    pub fn sceCdRM(buffer: *mut u8, status: *mut u32) -> i32;
+    /// `sceCdReadChain` (cdvdman ordinal 66).
+    pub fn sceCdReadChain(tag: *mut CdRChain, mode: *mut CdRMode) -> i32;
+    /// `sceCdPowerOff` (cdvdman ordinal 74).
+    pub fn sceCdPowerOff(status: *mut u32) -> i32;
+    /// `sceCdMmode` (cdvdman ordinal 75).
+    pub fn sceCdMmode(media: i32) -> i32;
+    /// `sceCdReadGUID` (cdvdman ordinal 80).
+    pub fn sceCdReadGUID(guid: *mut u64) -> i32;
+    /// `sceCdSetTimeout` (cdvdman ordinal 81).
+    pub fn sceCdSetTimeout(param: i32, timeout: i32) -> i32;
+    /// `sceCdReadModelID` (cdvdman ordinal 82).
+    pub fn sceCdReadModelID(id: *mut u32) -> i32;
+    /// `sceCdReadDvdDualInfo` (cdvdman ordinal 83).
+    pub fn sceCdReadDvdDualInfo(on_dual: *mut i32, layer1_start: *mut u32) -> i32;
+    /// `sceCdLayerSearchFile` (cdvdman ordinal 84).
+    pub fn sceCdLayerSearchFile(file: *mut CdlFile, name: *const u8, layer: i32) -> i32;
+    /// `sceCdRE` (cdvdman ordinal 114).
+    pub fn sceCdRE(lsn: u32, sectors: u32, buf: *mut c_void, mode: *mut CdRMode) -> i32;
+    /// `sceCdDoesUniqueKeyExist` (cdvdman ordinal 179).
+    pub fn sceCdDoesUniqueKeyExist(status: *mut u32) -> i32;
     /// Read the CDVD clock without updating the cached copy
     /// (`sceCdRC`, cdvdman ordinal 51).
     pub fn sceCdRC(clock: *mut CdClock) -> i32;
 }
 
-// cdvdman import table (version 1.1): sceCdRC=51.
+
+/// CDVD read mode (`sceCdRMode` in libcdvd-common.h), 4 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CdRMode {
+    /// Retry count.
+    pub trycount: u8,
+    /// Spin control.
+    pub spindlctrl: u8,
+    /// Sector pattern.
+    pub datapattern: u8,
+    /// Padding.
+    pub pad: u8,
+}
+
+/// `sceCdlFILE` (libcdvd-common.h), 32 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CdlFile {
+    /// File LSN.
+    pub lsn: u32,
+    /// File size.
+    pub size: u32,
+    /// File name.
+    pub name: [u8; 16],
+    /// Date bytes.
+    pub date: [u8; 8],
+}
+
+const _: () = assert!(core::mem::size_of::<CdlFile>() == 32);
+
+/// `sceCdlLOCCD` (libcdvd-common.h), 4 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CdlLocCd {
+    /// Minute (BCD).
+    pub minute: u8,
+    /// Second (BCD).
+    pub second: u8,
+    /// Sector (BCD).
+    pub sector: u8,
+    /// Track.
+    pub track: u8,
+}
+
+/// `sceCdRChain` (libcdvd-common.h), 12 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CdRChain {
+    /// Sector to start from.
+    pub lbn: u32,
+    /// Sectors to read.
+    pub sectors: u32,
+    /// Buffer (bit 0: 1 = IOP).
+    pub buffer: u32,
+}
+
+// cdvdman import table (version 1.1): sceCdRC=51; sceCdInit=4, sceCdStandby=5, sceCdRead=6, sceCdSeek=7, sceCdGetError=8, sceCdGetToc=9, sceCdSearchFile=10, sceCdSync=11, sceCdGetDiskType=12, sceCdDiskReady=13, sceCdTrayReq=14, sceCdStop=15, sceCdPosToInt=16, sceCdIntToPos=17, sceCdRI=22, sceCdReadClock=24, sceCdStatus=28, sceCdApplySCmd=29, sceCdPause=38, sceCdBreak=39, sceCdReadCDDA=40, sceCdGetReadPos=44, sceCdCtrlADout=45, sceCdNop=46, sceGetFsvRbuf=47, sceCdSC=50, sceCdApplyNCmd=54, sceCdRead0=62, sceCdRV=63, sceCdRM=64, sceCdReadChain=66, sceCdPowerOff=74, sceCdMmode=75, sceCdReadGUID=80, sceCdSetTimeout=81, sceCdReadModelID=82, sceCdReadDvdDualInfo=83, sceCdLayerSearchFile=84, sceCdRE=114, sceCdDoesUniqueKeyExist=179.
 #[cfg(feature = "cdvdman-imports")]
 core::arch::global_asm!(
     ".section .text\n",
@@ -648,6 +799,166 @@ core::arch::global_asm!(
     "sceCdRC:\n",
     ".word 0x03e00008\n",
     ".word 0x24000033\n",
+    ".globl sceCdInit\n",
+    "sceCdInit:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl sceCdStandby\n",
+    "sceCdStandby:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl sceCdRead\n",
+    "sceCdRead:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl sceCdSeek\n",
+    "sceCdSeek:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl sceCdGetError\n",
+    "sceCdGetError:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl sceCdGetToc\n",
+    "sceCdGetToc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl sceCdSearchFile\n",
+    "sceCdSearchFile:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl sceCdSync\n",
+    "sceCdSync:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl sceCdGetDiskType\n",
+    "sceCdGetDiskType:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl sceCdDiskReady\n",
+    "sceCdDiskReady:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".globl sceCdTrayReq\n",
+    "sceCdTrayReq:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl sceCdStop\n",
+    "sceCdStop:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".globl sceCdPosToInt\n",
+    "sceCdPosToInt:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".globl sceCdIntToPos\n",
+    "sceCdIntToPos:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".globl sceCdRI\n",
+    "sceCdRI:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000016\n",
+    ".globl sceCdReadClock\n",
+    "sceCdReadClock:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000018\n",
+    ".globl sceCdStatus\n",
+    "sceCdStatus:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001c\n",
+    ".globl sceCdApplySCmd\n",
+    "sceCdApplySCmd:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001d\n",
+    ".globl sceCdPause\n",
+    "sceCdPause:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000026\n",
+    ".globl sceCdBreak\n",
+    "sceCdBreak:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000027\n",
+    ".globl sceCdReadCDDA\n",
+    "sceCdReadCDDA:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000028\n",
+    ".globl sceCdGetReadPos\n",
+    "sceCdGetReadPos:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400002c\n",
+    ".globl sceCdCtrlADout\n",
+    "sceCdCtrlADout:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400002d\n",
+    ".globl sceCdNop\n",
+    "sceCdNop:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400002e\n",
+    ".globl sceGetFsvRbuf\n",
+    "sceGetFsvRbuf:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400002f\n",
+    ".globl sceCdSC\n",
+    "sceCdSC:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000032\n",
+    ".globl sceCdApplyNCmd\n",
+    "sceCdApplyNCmd:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000036\n",
+    ".globl sceCdRead0\n",
+    "sceCdRead0:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400003e\n",
+    ".globl sceCdRV\n",
+    "sceCdRV:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400003f\n",
+    ".globl sceCdRM\n",
+    "sceCdRM:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000040\n",
+    ".globl sceCdReadChain\n",
+    "sceCdReadChain:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000042\n",
+    ".globl sceCdPowerOff\n",
+    "sceCdPowerOff:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400004a\n",
+    ".globl sceCdMmode\n",
+    "sceCdMmode:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400004b\n",
+    ".globl sceCdReadGUID\n",
+    "sceCdReadGUID:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000050\n",
+    ".globl sceCdSetTimeout\n",
+    "sceCdSetTimeout:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000051\n",
+    ".globl sceCdReadModelID\n",
+    "sceCdReadModelID:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000052\n",
+    ".globl sceCdReadDvdDualInfo\n",
+    "sceCdReadDvdDualInfo:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000053\n",
+    ".globl sceCdLayerSearchFile\n",
+    "sceCdLayerSearchFile:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000054\n",
+    ".globl sceCdRE\n",
+    "sceCdRE:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000072\n",
+    ".globl sceCdDoesUniqueKeyExist\n",
+    "sceCdDoesUniqueKeyExist:\n",
+    ".word 0x03e00008\n",
+    ".word 0x240000b3\n",
     ".word 0, 0\n",
 );
 

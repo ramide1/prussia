@@ -548,6 +548,9 @@ extern "C" fn intrh_cdrom(_userdata: *mut c_void) -> i32 {
         }
         if reason & 0x04 != 0 {
             wr8(REG_PWOFF, 0x04);
+            // power-off-ready event (upstream intrh_cdrom sets
+            // evfid bit 4; cdvdfsv's poffloop waits on it).
+            let _ = iSetEventFlag((*d).intr_evfid, 0x04);
         }
         if reason & 0x08 != 0 {
             wr8(REG_PWOFF, 0x08);
@@ -1598,6 +1601,7 @@ pub extern "C" fn sceCdSC(code: i32, param: *mut i32) -> i32 {
                 *param = d as i32;
                 0xFF
             }
+            -25 => (*d).scmd_evfid,
             -13 => {
                 let boot_mode = QueryBootMode(4);
                 let mode_byte = if boot_mode.is_null() {
