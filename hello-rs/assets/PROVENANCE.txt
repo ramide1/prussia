@@ -39,6 +39,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - sdrdrv-rs.irx     : Rust-built IOP sdrdrv (prussia_iop_sdrdrv, EE sound RPC server + EE callback loop)
 - dev9-rs.irx       : Rust-built IOP dev9 (prussia_iop_dev9, DEV9 base driver v1.9; AIF variant off as upstream default)
 - atad-rs.irx       : Rust-built IOP atad (prussia_iop_atad, ATA driver over DEV9; BDM enabled vs upstream default-off)
+- hdpro_atad-rs.irx : Rust-built IOP hdpro_atad (prussia_iop_hdpro_atad, HD Pro Kit ATA driver, reduced exports)
 - sio2man-rs.irx     : Rust-built IOP sio2man (prussia_iop_sio2man, SIO2 HW driver + library exports)
 - mcserv-rs.irx      : Rust-built IOP mcserv (prussia_iop_mcserv, XMCSERV RPC layer over the mcman library imports)
 - mcman-rs.irx       : Rust-built IOP mcman (prussia_iop_mcman, XMCMAN exports + mcsio2 layer + PS1/PS2 filesystem layers + cluster cache + mc0:/mc1: ioman devices)
