@@ -1,0 +1,1239 @@
+//! `hdd_driver` IOP module (ps2sdk `iop/hdd/apa` port, BDM
+//! variant — the `apa-bdm` build, upstream `ps2hdd-bdm.irx`):
+//! the APA partition layer over the Block Device Manager.
+//! Registers a BDM filesystem (`ps2hdd`) that claims APA-formatted
+//! block devices and an iomanX block device `hdd:` through which
+//! partitions are enumerated (`dopen`/`dread`/`getstat`), opened
+//! by name, and read sector-wise (the surface an IOP PFS driver
+//! or the EE `libhdd` client consumes).
+//!
+//! Phase A scope (this port) — READ-ONLY:
+//! - partition-table walk (MBR header at sector 0, `next` chain,
+//!   1024-byte headers with u32-sum checksum), sub-partition
+//!   tables copied from the main header;
+//! - `open` (existing partitions only, read flags), sequential
+//!   `read`/`lseek` mirroring upstream's `fioDataTransfer`
+//!   (4 MiB-ish first-chunk window — bulk cross-sub access goes
+//!   through `HIOCTRANSFER` ioctl2, also implemented read-only);
+//! - `devctl` HDIOC_TOTALSECTOR/MAXSECTOR/STATUS/FORMATVER/
+//!   FREESECTOR/FLUSH/IDLE*; `ioctl2` HIOCGETSIZE/HIOCNSUB/
+//!   HIOCTRANSFER/HIOCFLUSH.
+//! Deviations from upstream (all documented behavior changes,
+//! no silent divergences): every mutating operation (`write`,
+//! `format`, `remove`, `rename`, partition create syntax,
+//! `HIOCADDSUB`/`HIOCDELSUB`, error-sector ioctls,
+//! `HDIOC_SWAPTMP`) returns `-EPERM`/`-EACCES`; partition
+//! passwords are not checked (upstream would `-EACCES` on
+//! mismatch for write opens); journal replay at connect is
+//! replaced by validation-only (no writes to replay).
+//!
+//! Build (from this directory): `cargo build --release`, then
+//! `srxfixup --irx1 --rb --allow-zero-text -e _start -o
+//! apa.irx target/iop/release/prussia_iop_apa`.
+//!
+//! NOTE on statics access: via the `black_box` accessors below
+//! (see sio2man).
+
+#![no_std]
+#![no_main]
+#![feature(asm_experimental_arch)]
+
+extern crate panic_halt;
+
+use core::ffi::c_void;
+use prussia_iop_kernel::imports::{
+    AddDrv, CreateSema, DelDrv, SignalSema, WaitSema,
+};
+use prussia_iop_kernel::ioman::{
+    IopDevice, IopDeviceOps, IopDeviceOpsX, IopFile, IoxDirent, IoxStat, IOP_DT_BLOCK,
+    IOP_DT_FSEXT,
+};
+use prussia_iop_kernel::sema::IopSema;
+use prussia_iop_rt::imports::{bdm_connect_fs, BlockDevice, FileSystem};
+use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
+
+irx_id!("hdd_driver", 2, 5);
+
+/// Max block-device volumes (upstream `BLKIO_MAX_VOLUMES` for
+/// the BDM variant).
+const MAX_VOLUMES: usize = 10;
+/// Open file slots (upstream `apaMaxOpen`, default-sized here).
+const MAX_OPEN: usize = 8;
+/// APA constants (`libapa.h` / `hdd-ioctl.h`).
+const APA_MAGIC: u32 = 0x0041_5041;
+/// APA header size in sectors (1024 bytes: header + subs[]).
+const APA_HDR_SECTORS: u16 = 2;
+/// APA_IDMAX.
+const APA_IDMAX: usize = 32;
+/// APA_MAXSUB.
+const APA_MAXSUB: usize = 64;
+/// APA_FLAG_SUB.
+const APA_FLAG_SUB: u16 = 0x0001;
+/// `apaMBRMagic` (32 bytes at header offset 256).
+const APA_MBR_MAGIC: &[u8; 32] = b"Sony Computer Entertainment Inc.";
+
+/// errno values.
+const EPERM: i32 = 1;
+/// ENOENT.
+const ENOENT: i32 = 2;
+/// EIO.
+const EIO: i32 = 5;
+/// ENXIO.
+const ENXIO: i32 = 6;
+/// EACCES.
+const EACCES: i32 = 13;
+/// EBUSY.
+const EBUSY: i32 = 16;
+/// EINVAL.
+const EINVAL: i32 = 22;
+/// EMFILE.
+const EMFILE: i32 = 24;
+/// ENODEV.
+const ENODEV: i32 = 19;
+/// ENOTDIR.
+const ENOTDIR: i32 = 20;
+
+/// Open flags (io_common bits on the IOP side).
+const O_WRONLY: i32 = 0x0002;
+/// O_CREAT.
+const O_CREAT: i32 = 0x0200;
+/// O_TRUNC.
+const O_TRUNC: i32 = 0x0400;
+/// O_APPEND.
+const O_APPEND: i32 = 0x0100;
+
+/// `HDIOC_*` devctl commands (`hdd-ioctl.h`).
+const HDIOC_MAXSECTOR: i32 = 0x4801;
+/// TOTALSECTOR.
+const HDIOC_TOTALSECTOR: i32 = 0x4802;
+/// IDLE.
+const HDIOC_IDLE: i32 = 0x4803;
+/// FLUSH.
+const HDIOC_FLUSH: i32 = 0x4804;
+/// SWAPTMP.
+const HDIOC_SWAPTMP: i32 = 0x4805;
+/// DEV9OFF.
+const HDIOC_DEV9OFF: i32 = 0x4806;
+/// STATUS.
+const HDIOC_STATUS: i32 = 0x4807;
+/// FORMATVER.
+const HDIOC_FORMATVER: i32 = 0x4808;
+/// SMARTSTAT.
+const HDIOC_SMARTSTAT: i32 = 0x4809;
+/// FREESECTOR.
+const HDIOC_FREESECTOR: i32 = 0x480A;
+/// IDLEIMM.
+const HDIOC_IDLEIMM: i32 = 0x480B;
+
+/// `HIOC*` ioctl2 commands (`hdd-ioctl.h`).
+const HIOCADDSUB: i32 = 0x6801;
+/// DELSUB.
+const HIOCDELSUB: i32 = 0x6802;
+/// NSUB.
+const HIOCNSUB: i32 = 0x6803;
+/// FLUSH.
+const HIOCFLUSH: i32 = 0x6804;
+/// TRANSFER.
+const HIOCTRANSFER: i32 = 0x6832;
+/// GETSIZE.
+const HIOCGETSIZE: i32 = 0x6833;
+/// SETPARTERROR.
+const HIOCSETPARTERROR: i32 = 0x6834;
+/// GETPARTERROR.
+const HIOCGETPARTERROR: i32 = 0x6835;
+
+// --- state ---
+
+/// One claimed block device (upstream mount-info slot).
+struct Vol {
+    mounted: bool,
+    bd: *mut BlockDevice,
+    total: u32,
+    part_max: u32,
+    format_ver: u32,
+}
+
+const VOL_EMPTY: Vol = Vol {
+    mounted: false,
+    bd: core::ptr::null_mut(),
+    total: 0,
+    part_max: 0,
+    format_ver: 0,
+};
+
+/// One open partition (upstream `hdd_file_slot_t` subset).
+struct Slot {
+    used: bool,
+    unit: u8,
+    is_dir: bool,
+    /// Byte position in sectors (upstream `post`).
+    post: u32,
+    nsub: u16,
+    ptype: u16,
+    id: [u8; APA_IDMAX],
+    /// parts[0] = main, parts[1..] = subs (start/length pairs).
+    parts_start: [u32; APA_MAXSUB + 1],
+    parts_len: [u32; APA_MAXSUB + 1],
+    /// dread cursor: next header sector, u32::MAX = end.
+    next_sector: u32,
+}
+
+const SLOT_EMPTY: Slot = Slot {
+    used: false,
+    unit: 0,
+    is_dir: false,
+    post: 0,
+    nsub: 0,
+    ptype: 0,
+    id: [0; APA_IDMAX],
+    parts_start: [0; APA_MAXSUB + 1],
+    parts_len: [0; APA_MAXSUB + 1],
+    next_sector: 0,
+};
+
+#[repr(align(64))]
+struct AlignBuf([u8; 1024]);
+
+/// Module state.
+struct Inner {
+    vols: [Vol; MAX_VOLUMES],
+    slots: [Slot; MAX_OPEN],
+    lock_sema: i32,
+    hdr: AlignBuf,
+    hdr2: AlignBuf,
+}
+
+static mut DATA: Inner = Inner {
+    vols: [VOL_EMPTY; MAX_VOLUMES],
+    slots: [SLOT_EMPTY; MAX_OPEN],
+    lock_sema: -1,
+    hdr: AlignBuf([0; 1024]),
+    hdr2: AlignBuf([0; 1024]),
+};
+
+fn inner() -> *mut Inner {
+    core::hint::black_box(core::ptr::addr_of_mut!(DATA))
+}
+
+#[inline(always)]
+fn rd16(p: *const u8) -> u16 {
+    unsafe { (*p as u16) | ((*p.add(1) as u16) << 8) }
+}
+#[inline(always)]
+fn rd32(p: *const u8) -> u32 {
+    unsafe {
+        (*p as u32)
+            | ((*p.add(1) as u32) << 8)
+            | ((*p.add(2) as u32) << 16)
+            | ((*p.add(3) as u32) << 24)
+    }
+}
+
+#[inline(never)]
+fn bd_read_sectors(bd: *mut BlockDevice, lba: u64, buf: *mut u8, count: u16) -> i32 {
+    unsafe {
+        match (*bd).read {
+            Some(f) => f(bd, lba, buf as *mut c_void, count),
+            None => -1,
+        }
+    }
+}
+
+/// Parsed fields of one APA header (offsets per `apa_header_t`).
+#[derive(Clone, Copy)]
+struct HdrInfo {
+    next: u32,
+    id: [u8; APA_IDMAX],
+    start: u32,
+    length: u32,
+    ptype: u16,
+    flags: u16,
+    nsub: u16,
+    created: [u8; 8],
+    main: u32,
+    number: u32,
+}
+
+#[inline(never)]
+fn parse_header(buf: *const u8) -> HdrInfo {
+    unsafe {
+        let mut id = [0u8; APA_IDMAX];
+        core::ptr::copy_nonoverlapping(buf.add(16), id.as_mut_ptr(), APA_IDMAX);
+        let mut created = [0u8; 8];
+        core::ptr::copy_nonoverlapping(buf.add(80), created.as_mut_ptr(), 8);
+        HdrInfo {
+            next: rd32(buf.add(8)),
+            id,
+            start: rd32(buf.add(64)),
+            length: rd32(buf.add(68)),
+            ptype: rd16(buf.add(72)),
+            flags: rd16(buf.add(74)),
+            nsub: rd16(buf.add(76)) as u16,
+            created,
+            main: rd32(buf.add(88)),
+            number: rd32(buf.add(92)),
+        }
+    }
+}
+
+/// `apaCheckSum(header, full)`: wrapping u32 sum of words 1..256.
+/// (The GPT half-checksum variant is not supported in this port.)
+#[inline(never)]
+fn header_checksum_ok(buf: *const u8) -> bool {
+    unsafe {
+        let stored = rd32(buf);
+        let mut sum: u32 = 0;
+        let mut i = 1;
+        while i < 256 {
+            sum = sum.wrapping_add(rd32(buf.add(i * 4)));
+            i += 1;
+        }
+        sum == stored
+    }
+}
+
+/// Read+validate one header (2 sectors) into `buf`.
+#[inline(never)]
+fn read_header(bd: *mut BlockDevice, lba: u32, buf: *mut u8) -> bool {
+    unsafe {
+        if bd_read_sectors(bd, lba as u64, buf, APA_HDR_SECTORS) != APA_HDR_SECTORS as i32 {
+            return false;
+        }
+        if rd32(buf.add(4)) != APA_MAGIC {
+            return false;
+        }
+        header_checksum_ok(buf)
+    }
+}
+
+/// `apaGetPartitionMax` transliteration.
+#[inline(never)]
+fn apa_partition_max(total_lba: u32) -> u32 {
+    let t = total_lba >> 6;
+    let mut size: u32 = 1 << 31;
+    let mut i: u32 = 31;
+    loop {
+        size = 1u32 << i;
+        if size & t != 0 {
+            break;
+        }
+        if i == 0 {
+            break;
+        }
+        i -= 1;
+    }
+    if size < t {
+        i += 1;
+    }
+    1u32 << i
+}
+
+fn fs_lock_init() -> i32 {
+    unsafe {
+        let d = inner();
+        let sp = IopSema {
+            attr: 0,
+            initial: 1,
+            max: 1,
+            option: 0,
+        };
+        (*d).lock_sema = CreateSema(core::ptr::addr_of!(sp) as *const c_void);
+        if (*d).lock_sema < 0 {
+            return -1;
+        }
+    }
+    0
+}
+#[inline(never)]
+fn fs_lock() {
+    unsafe {
+        let d = inner();
+        if (*d).lock_sema >= 0 {
+            WaitSema((*d).lock_sema);
+        }
+    }
+}
+#[inline(never)]
+fn fs_unlock() {
+    unsafe {
+        let d = inner();
+        if (*d).lock_sema >= 0 {
+            SignalSema((*d).lock_sema);
+        }
+    }
+}
+
+/// Find the free volume slot index (or -1).
+#[inline(never)]
+fn vol_free_slot() -> i32 {
+    unsafe {
+        let d = inner();
+        let mut i = 0;
+        while i < MAX_VOLUMES {
+            if !(*d).vols[i].mounted {
+                return i as i32;
+            }
+            i += 1;
+        }
+    }
+    -1
+}
+
+/// Volume pointer for `unit`, or null when not mounted.
+#[inline(never)]
+fn vol_at(unit: i32) -> *mut Vol {
+    unsafe {
+        if unit < 0 || unit as usize >= MAX_VOLUMES {
+            return core::ptr::null_mut();
+        }
+        let d = inner();
+        let v = (*d).vols.as_mut_ptr().add(unit as usize);
+        if (*v).mounted {
+            v
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+}
+
+extern "C" fn connect_bd(bd: *mut BlockDevice) -> i32 {
+    unsafe {
+        let d = inner();
+        if (*bd).sector_size != 512 {
+            return -1;
+        }
+        fs_lock();
+        let idx = vol_free_slot();
+        let mut r = -1;
+        if idx >= 0 {
+            let buf = (*d).hdr.0.as_mut_ptr();
+            if read_header(bd, 0, buf) {
+                let mut mbr_ok = true;
+                let mut k = 0;
+                while k < 32 {
+                    if *buf.add(256 + k) != APA_MBR_MAGIC[k] {
+                        mbr_ok = false;
+                        break;
+                    }
+                    k += 1;
+                }
+                if mbr_ok {
+                    let v = (*d).vols.as_mut_ptr().add(idx as usize);
+                    (*v).bd = bd;
+                    (*v).total = (*bd).sector_count as u32;
+                    (*v).part_max = apa_partition_max((*v).total);
+                    (*v).format_ver = rd32(buf.add(288));
+                    (*v).mounted = true;
+                    r = 0;
+                }
+            }
+        }
+        fs_unlock();
+        r
+    }
+}
+
+extern "C" fn disconnect_bd(bd: *mut BlockDevice) {
+    unsafe {
+        let d = inner();
+        fs_lock();
+        let mut i = 0;
+        while i < MAX_VOLUMES {
+            let v = (*d).vols.as_mut_ptr().add(i);
+            if (*v).mounted && (*v).bd == bd {
+                *v = VOL_EMPTY;
+                break;
+            }
+            i += 1;
+        }
+        fs_unlock();
+    }
+}
+
+static mut G_FS: FileSystem = FileSystem {
+    priv_: core::ptr::null_mut(),
+    name: b"ps2hdd\0".as_ptr(),
+    connect_bd: connect_bd,
+    disconnect_bd: disconnect_bd,
+};
+
+// --- partition walking ---
+
+/// Walk the header chain from sector 0; on the first header
+/// matching `pred_id` over a non-SUB header, fill `info_out`
+/// (caller holds the lock; scratch is `hdr`, left positioned
+/// at the found header). Returns found.
+#[inline(never)]
+fn find_main_partition(vol: *mut Vol, want_id: &[u8; APA_IDMAX], info_out: *mut HdrInfo) -> bool {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        let mut sector: u32 = 0;
+        let mut guard = 0u32;
+        loop {
+            if !read_header((*vol).bd, sector, buf) {
+                return false;
+            }
+            let info = parse_header(buf);
+            if info.flags & APA_FLAG_SUB == 0 && &info.id == want_id {
+                *info_out = info;
+                return true;
+            }
+            if info.next == 0 || info.next == sector {
+                return false;
+            }
+            sector = info.next;
+            guard += 1;
+            if guard > 300 {
+                return false;
+            }
+        }
+    }
+}
+
+/// Copy an id token (up to `,` or NUL, leading `/` stripped)
+/// into a zero-padded 32-byte buffer. Returns token length,
+/// or -1 when the token exceeds APA_IDMAX (upstream EINVAL).
+#[inline(never)]
+fn parse_id(name: *const u8, out: *mut u8) -> i32 {
+    unsafe {
+        core::ptr::write_bytes(out, 0, APA_IDMAX);
+        let mut p = name;
+        while *p == b'/' || *p == b'\\' {
+            p = p.add(1);
+        }
+        let mut n = 0usize;
+        while *p != 0 && *p != b',' {
+            if n >= APA_IDMAX {
+                return -1;
+            }
+            *out.add(n) = *p;
+            n += 1;
+            p = p.add(1);
+        }
+        n as i32
+    }
+}
+
+#[inline(never)]
+fn slot_of(file: *mut IopFile) -> *mut Slot {
+    unsafe {
+        let s = (*file).privdata as *mut Slot;
+        if s.is_null() || !(*s).used {
+            core::ptr::null_mut()
+        } else {
+            s
+        }
+    }
+}
+
+fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i32 {
+    unsafe {
+        let unit = (*file).unit;
+        let vol = vol_at(unit);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        if !is_dir && (flags & O_CREAT != 0 || flags & O_TRUNC != 0 || flags & O_APPEND != 0) {
+            return -EACCES;
+        }
+        let d = inner();
+        fs_lock();
+        // allocate slot (EBUSY on same unit+id, EMFILE when full)
+        let mut id32 = [0u8; APA_IDMAX];
+        let mut slot: *mut Slot = core::ptr::null_mut();
+        if !is_dir {
+            if parse_id(name, id32.as_mut_ptr()) < 0 {
+                fs_unlock();
+                return -EINVAL;
+            }
+            // create syntax after ',' is a write op: Phase A rejects.
+            let mut p = name;
+            while *p == b'/' || *p == b'\\' {
+                p = p.add(1);
+            }
+            let mut has_comma = false;
+            while *p != 0 {
+                if *p == b',' {
+                    has_comma = true;
+                    break;
+                }
+                p = p.add(1);
+            }
+            if has_comma {
+                fs_unlock();
+                return -EACCES;
+            }
+            let mut i = 0;
+            while i < MAX_OPEN {
+                let s = (*d).slots.as_mut_ptr().add(i);
+                if (*s).used && (*s).unit as i32 == unit && !(*s).is_dir && &(*s).id == &id32 {
+                    fs_unlock();
+                    return -EBUSY;
+                }
+                i += 1;
+            }
+        }
+        let mut i = 0;
+        while i < MAX_OPEN {
+            let s = (*d).slots.as_mut_ptr().add(i);
+            if !(*s).used {
+                slot = s;
+                break;
+            }
+            i += 1;
+        }
+        if slot.is_null() {
+            fs_unlock();
+            return -EMFILE;
+        }
+        if is_dir {
+            *slot = SLOT_EMPTY;
+            (*slot).used = true;
+            (*slot).unit = unit as u8;
+            (*slot).is_dir = true;
+            (*slot).next_sector = 0;
+            (*file).privdata = slot as *mut c_void;
+            fs_unlock();
+            return 0;
+        }
+        let mut info = HdrInfo {
+            next: 0,
+            id: [0; APA_IDMAX],
+            start: 0,
+            length: 0,
+            ptype: 0,
+            flags: 0,
+            nsub: 0,
+            created: [0; 8],
+            main: 0,
+            number: 0,
+        };
+        if !find_main_partition(vol, &id32, &mut info) {
+            fs_unlock();
+            return -ENOENT;
+        }
+        *slot = SLOT_EMPTY;
+        (*slot).used = true;
+        (*slot).unit = unit as u8;
+        (*slot).id = id32;
+        (*slot).ptype = info.ptype;
+        (*slot).nsub = info.nsub;
+        (*slot).parts_start[0] = info.start;
+        (*slot).parts_len[0] = info.length;
+        // subs live in the second sector of the found header
+        // (still in the hdr scratch buffer).
+        let buf = (*d).hdr.0.as_ptr();
+        let mut si = 0usize;
+        while si < APA_MAXSUB && (si as u32) < info.nsub as u32 {
+            (*slot).parts_start[1 + si] = rd32(buf.add(512 + si * 8));
+            (*slot).parts_len[1 + si] = rd32(buf.add(512 + si * 8 + 4));
+            si += 1;
+        }
+        (*file).privdata = slot as *mut c_void;
+        fs_unlock();
+        0
+    }
+}
+
+extern "C" fn apa_close(file: *mut IopFile) -> i32 {
+    unsafe {
+        let slot = slot_of(file);
+        if !slot.is_null() {
+            *slot = SLOT_EMPTY;
+        }
+        (*file).privdata = core::ptr::null_mut();
+    }
+    0
+}
+
+extern "C" fn apa_read(file: *mut IopFile, buf: *mut u8, size: i32) -> i32 {
+    unsafe {
+        let slot = slot_of(file);
+        if slot.is_null() {
+            return -ENOENT;
+        }
+        if size < 0 || (size as u32) & 0x1FF != 0 {
+            return -EINVAL;
+        }
+        let mut nsec = (size as u32) >> 9;
+        // upstream window: post+size >= 0x1FF9 clamps to 0x1FF8-post
+        let post = (*slot).post as u64;
+        if post + nsec as u64 >= 0x1FF9 {
+            let cap = 0x1FF8u64;
+            nsec = if cap > post { (cap - post) as u32 } else { 0 };
+        }
+        if nsec == 0 {
+            return 0;
+        }
+        let vol = vol_at((*slot).unit as i32);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        let bd = (*vol).bd;
+        let lba = (*slot).parts_start[0] as u64 + (*slot).post as u64 + 8;
+        let mut done: u32 = 0;
+        let mut left = nsec;
+        while left > 0 {
+            let chunk = core::cmp::min(left, 0xFFFF) as u16;
+            let r = bd_read_sectors(
+                bd,
+                lba + done as u64,
+                buf.add(done as usize * 512),
+                chunk,
+            );
+            if r != chunk as i32 {
+                return -EIO;
+            }
+            done += chunk as u32;
+            left -= chunk as u32;
+        }
+        (*slot).post += done;
+        (done << 9) as i32
+    }
+}
+
+extern "C" fn apa_write(_file: *mut IopFile, _buf: *const u8, _size: i32) -> i32 {
+    // Phase A is read-only (see crate docs).
+    -EACCES
+}
+
+extern "C" fn apa_lseek(file: *mut IopFile, offset: i32, whence: i32) -> i32 {
+    unsafe {
+        let slot = slot_of(file);
+        if slot.is_null() {
+            return -ENOENT;
+        }
+        if whence == 2 {
+            return -EINVAL; // SEEK_END, upstream rejects
+        }
+        if offset & 0x1FF != 0 {
+            return -EINVAL;
+        }
+        let post = (offset >> 9) as i64;
+        let cur = (*slot).post as i64;
+        let new = if whence == 1 {
+            cur + post
+        } else {
+            post
+        };
+        if new < 0 || new >= 0x1FF9 {
+            return -EINVAL;
+        }
+        (*slot).post = new as u32;
+        (new << 9) as i32
+    }
+}
+
+/// `fioGetStatFiller` transliteration onto `IoxStat`.
+#[inline(never)]
+fn fill_stat(info: &HdrInfo, subs_total: u64, stat: *mut IoxStat) {
+    unsafe {
+        let s = &mut *stat;
+        *s = IoxStat::default();
+        s.mode = info.ptype as u32;
+        s.attr = info.flags as u32;
+        s.size = info.length;
+        s.hisize = 0;
+        s.ctime = info.created;
+        s.atime = info.created;
+        s.mtime = info.created;
+        if info.flags & APA_FLAG_SUB != 0 {
+            s.private_0 = info.number;
+            s.private_1 = 0;
+            s.private_2 = 0;
+        } else {
+            s.private_0 = info.nsub as u32;
+            s.private_1 = (subs_total & 0xFFFF_FFFF) as u32;
+            s.private_2 = (subs_total >> 32) as u32;
+        }
+    }
+}
+
+extern "C" fn apa_dread(file: *mut IopFile, buf: *mut IoxDirent) -> i32 {
+    unsafe {
+        let slot = slot_of(file);
+        if slot.is_null() || !(*slot).is_dir {
+            return -ENOTDIR;
+        }
+        if (*slot).next_sector == u32::MAX {
+            return 0;
+        }
+        let vol = vol_at((*slot).unit as i32);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        let d = inner();
+        fs_lock();
+        let bd = (*vol).bd;
+        let sector = (*slot).next_sector;
+        let hbuf = (*d).hdr.0.as_mut_ptr();
+        if !read_header(bd, sector, hbuf) || rd32(hbuf.add(68)) == 0 {
+            fs_unlock();
+            return 0;
+        }
+        let info = parse_header(hbuf);
+        // name: own id, or the main header's id for subs.
+        let mut name_src = info.id;
+        if info.flags & APA_FLAG_SUB != 0 {
+            let mbuf = (*d).hdr2.0.as_mut_ptr();
+            if read_header(bd, info.main, mbuf) {
+                let mi = parse_header(mbuf);
+                name_src = mi.id;
+            }
+        }
+        let de = &mut *buf;
+        de.name = [0; 256];
+        let mut nl = 0usize;
+        while nl < APA_IDMAX && name_src[nl] != 0 {
+            de.name[nl] = name_src[nl];
+            nl += 1;
+        }
+        // totalsize for non-subs: length + subs[] lengths (hdr
+        // still holds the current header with its subs sector).
+        let mut subs_total: u64 = info.length as u64;
+        if info.flags & APA_FLAG_SUB == 0 {
+            let mut si = 0usize;
+            while si < APA_MAXSUB && (si as u32) < info.nsub as u32 {
+                subs_total += rd32(hbuf.add(512 + si * 8 + 4)) as u64;
+                si += 1;
+            }
+        }
+        fill_stat(&info, subs_total, core::ptr::addr_of_mut!(de.stat));
+        de.privdata = core::ptr::null_mut();
+        (*slot).next_sector = if info.next == 0 {
+            u32::MAX
+        } else {
+            info.next
+        };
+        fs_unlock();
+        nl as i32
+    }
+}
+
+extern "C" fn apa_getstat(file: *mut IopFile, name: *const u8, stat: *mut IoxStat) -> i32 {
+    unsafe {
+        let vol = vol_at((*file).unit);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        let mut id32 = [0u8; APA_IDMAX];
+        if parse_id(name, id32.as_mut_ptr()) < 0 {
+            return -EINVAL;
+        }
+        let d = inner();
+        fs_lock();
+        let mut info = HdrInfo {
+            next: 0,
+            id: [0; APA_IDMAX],
+            start: 0,
+            length: 0,
+            ptype: 0,
+            flags: 0,
+            nsub: 0,
+            created: [0; 8],
+            main: 0,
+            number: 0,
+        };
+        if !find_main_partition(vol, &id32, &mut info) {
+            fs_unlock();
+            return -ENOENT;
+        }
+        let buf = (*d).hdr.0.as_ptr();
+        let mut subs_total: u64 = info.length as u64;
+        let mut si = 0usize;
+        while si < APA_MAXSUB && (si as u32) < info.nsub as u32 {
+            subs_total += rd32(buf.add(512 + si * 8 + 4)) as u64;
+            si += 1;
+        }
+        fill_stat(&info, subs_total, stat);
+        fs_unlock();
+        0
+    }
+}
+
+/// `apaCalculateFreeSpace` transliteration.
+#[inline(never)]
+fn calc_free_space(free: *mut u32, sectors_in: u32) {
+    unsafe {
+        let maxsize: u32 = 0x1F_FFFF;
+        let minsize: u32 = 0x3_FFFF;
+        if maxsize < sectors_in {
+            *free = free.read().wrapping_add(sectors_in);
+            return;
+        }
+        if free.read() & sectors_in == 0 {
+            *free = free.read() | sectors_in;
+            return;
+        }
+        let mut s = sectors_in / 2;
+        while minsize < s {
+            *free = free.read() | s;
+            s /= 2;
+        }
+    }
+}
+
+/// `apaGetFreeSectors` transliteration (read-only walk).
+#[inline(never)]
+fn apa_free_sectors(vol: *mut Vol) -> i32 {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        let bd = (*vol).bd;
+        let mut free: u32 = 0;
+        let mut sectors: u32 = 0;
+        let mut sector: u32 = 0;
+        let mut walk_ok = false;
+        let mut guard = 0u32;
+        loop {
+            if !read_header(bd, sector, buf) {
+                break;
+            }
+            let info = parse_header(buf);
+            if info.ptype == 0 {
+                calc_free_space(&mut free, info.length);
+            }
+            sectors = sectors.wrapping_add(info.length);
+            if info.next == 0 || info.next == sector {
+                walk_ok = true;
+                break;
+            }
+            sector = info.next;
+            guard += 1;
+            if guard > 300 {
+                break;
+            }
+        }
+        if walk_ok {
+            let minsize: u32 = 0x3_FFFF;
+            let mut part_max = (*vol).part_max;
+            let mut outer_guard = 0u32;
+            while minsize < part_max {
+                let mut pm = part_max;
+                loop {
+                    if pm <= minsize {
+                        break;
+                    }
+                    if sectors % pm == 0 && (sectors as u64) + pm as u64 <= (*vol).total as u64 {
+                        // upstream: strictly < totalLBA after adding;
+                        // transliterated with <= on the pre-add sum.
+                        calc_free_space(&mut free, pm);
+                        sectors = sectors.wrapping_add(pm);
+                        break;
+                    }
+                    pm /= 2;
+                }
+                part_max /= 2;
+                outer_guard += 1;
+                if outer_guard > 40 {
+                    break;
+                }
+            }
+        }
+        free as i32
+    }
+}
+
+extern "C" fn apa_devctl(
+    file: *mut IopFile,
+    _name: *const u8,
+    cmd: i32,
+    _arg: *mut c_void,
+    _arglen: u32,
+    _buf: *mut c_void,
+    _buflen: u32,
+) -> i32 {
+    unsafe {
+        let unit = (*file).unit;
+        let vol = vol_at(unit);
+        match cmd {
+            HDIOC_TOTALSECTOR => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    (*vol).total as i32
+                }
+            }
+            HDIOC_MAXSECTOR => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    (*vol).part_max as i32
+                }
+            }
+            HDIOC_STATUS => {
+                if vol.is_null() {
+                    3
+                } else {
+                    0
+                }
+            }
+            HDIOC_FORMATVER => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    (*vol).format_ver as i32
+                }
+            }
+            HDIOC_FLUSH | HDIOC_IDLE | HDIOC_IDLEIMM | HDIOC_SMARTSTAT => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    if cmd == HDIOC_FLUSH {
+                        if let Some(f) = (*(*vol).bd).flush {
+                            f((*vol).bd);
+                        }
+                    }
+                    0
+                }
+            }
+            HDIOC_FREESECTOR => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    fs_lock();
+                    let r = apa_free_sectors(vol);
+                    fs_unlock();
+                    r
+                }
+            }
+            HDIOC_SWAPTMP | HDIOC_DEV9OFF => -EPERM,
+            _ => -EINVAL,
+        }
+    }
+}
+
+extern "C" fn apa_ioctl2(
+    file: *mut IopFile,
+    cmd: i32,
+    argp: *mut c_void,
+    _arglen: u32,
+    _bufp: *mut c_void,
+    _buflen: u32,
+) -> i32 {
+    unsafe {
+        let slot = slot_of(file);
+        match cmd {
+            HIOCGETSIZE => {
+                if slot.is_null() || argp.is_null() {
+                    return -ENXIO;
+                }
+                let idx = rd32(argp as *const u8);
+                if idx > (*slot).nsub as u32 {
+                    return -EINVAL;
+                }
+                (*slot).parts_len[idx as usize] as i32
+            }
+            HIOCNSUB => {
+                if slot.is_null() {
+                    return -ENXIO;
+                }
+                (*slot).nsub as i32
+            }
+            HIOCFLUSH => {
+                let vol = vol_at((*slot).unit as i32);
+                if slot.is_null() || vol.is_null() {
+                    return -ENXIO;
+                }
+                if let Some(f) = (*(*vol).bd).flush {
+                    f((*vol).bd);
+                }
+                0
+            }
+            HIOCTRANSFER => {
+                if slot.is_null() || argp.is_null() {
+                    return -ENXIO;
+                }
+                let a = argp as *const u8;
+                let sub = rd32(a);
+                let sector = rd32(a.add(4));
+                let size = rd32(a.add(8));
+                let mode = rd32(a.add(12));
+                let buffer = rd32(a.add(16)) as *mut u8;
+                if sub > (*slot).nsub as u32 {
+                    return -ENODEV;
+                }
+                if sub == 0 && sector < 0x2000 {
+                    return -EINVAL;
+                }
+                if sub != 0 && sector < 2 {
+                    return -EINVAL;
+                }
+                if mode != 0 {
+                    return -EPERM; // Phase A: read-only
+                }
+                let base = (*slot).parts_start[sub as usize] as u64;
+                let plen = (*slot).parts_len[sub as usize] as u64;
+                if sector as u64 + size as u64 > plen {
+                    return -ENXIO;
+                }
+                let vol = vol_at((*slot).unit as i32);
+                if vol.is_null() {
+                    return -ENODEV;
+                }
+                let bd = (*vol).bd;
+                let mut done: u32 = 0;
+                while done < size {
+                    let chunk = core::cmp::min(size - done, 0xFFFF) as u16;
+                    let r = bd_read_sectors(bd, base + sector as u64 + done as u64, buffer.add(done as usize * 512), chunk);
+                    if r != chunk as i32 {
+                        return -EIO;
+                    }
+                    done += chunk as u32;
+                }
+                0
+            }
+            HIOCADDSUB | HIOCDELSUB | HIOCSETPARTERROR | HIOCGETPARTERROR => -EPERM,
+            _ => -EINVAL,
+        }
+    }
+}
+
+// --- iomanX wrappers / stubs ---
+
+extern "C" fn apa_ret0_dev(_dev: *mut IopDevice) -> i32 {
+    0
+}
+/// `format` (upstream formats the whole APA disk — destructive,
+/// Phase A rejects).
+extern "C" fn apa_format_x(
+    _file: *mut IopFile,
+    _dev: *const u8,
+    _blockdev: *const u8,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    -EPERM
+}
+/// iomanX `open` wrapper: drops the creation-mode argument.
+extern "C" fn apa_open_x(file: *mut IopFile, name: *const u8, flags: i32, _mode: i32) -> i32 {
+    apa_open(file, name, flags, false)
+}
+/// iomanX `mkdir` (upstream table: `EPERM`).
+extern "C" fn apa_eperm_mkdir(_file: *mut IopFile, _path: *const u8, _mode: i32) -> i32 {
+    -EPERM
+}
+/// iomanX `chstat` wrapper (upstream table: `EPERM`).
+extern "C" fn apa_chstat_x(
+    _file: *mut IopFile,
+    _name: *const u8,
+    _stat: *mut IoxStat,
+    _mask: u32,
+) -> i32 {
+    -EPERM
+}
+/// `EPERM` plain ioctl (upstream table entry).
+extern "C" fn apa_eperm_ioctl(_file: *mut IopFile, _cmd: i32, _param: *mut c_void) -> i32 {
+    -EPERM
+}
+/// `EPERM` remove/rmdir (Phase A: read-only).
+extern "C" fn apa_eperm_str(_file: *mut IopFile, _name: *const u8) -> i32 {
+    -EPERM
+}
+/// `EPERM` rename (Phase A: read-only).
+extern "C" fn apa_eperm_rename(
+    _file: *mut IopFile,
+    _old: *const u8,
+    _new: *const u8,
+) -> i32 {
+    -EPERM
+}
+/// `EPERM` sync (upstream table entry).
+extern "C" fn apa_eperm_sync(_file: *mut IopFile, _dev: *const u8, _flag: i32) -> i32 {
+    -EPERM
+}
+/// `EPERM` mount/umount (BDM variant: upstream EPERM entries).
+extern "C" fn apa_eperm_mount(
+    _file: *mut IopFile,
+    _fsname: *const u8,
+    _devname: *const u8,
+    _flag: i32,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    -EPERM
+}
+extern "C" fn apa_eperm_umount(_file: *mut IopFile, _fsname: *const u8) -> i32 {
+    -EPERM
+}
+/// `EPERM` lseek64 (upstream table entry).
+extern "C" fn apa_eperm_lseek64(_file: *mut IopFile, _off: i64, _whence: i32) -> i64 {
+    -EPERM as i64
+}
+
+static APA_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
+    init: apa_ret0_dev,
+    deinit: apa_ret0_dev,
+    format: apa_format_x,
+    open: apa_open_x,
+    close: apa_close,
+    read: apa_read,
+    write: apa_write,
+    lseek: apa_lseek,
+    ioctl: apa_eperm_ioctl,
+    remove: apa_eperm_str,
+    mkdir: apa_eperm_mkdir,
+    rmdir: apa_eperm_str,
+    dopen: apa_dopen,
+    dclose: apa_close,
+    dread: apa_dread,
+    getstat: apa_getstat,
+    chstat: apa_chstat_x,
+    rename: apa_eperm_rename,
+    chdir: apa_eperm_str,
+    sync: apa_eperm_sync,
+    mount: apa_eperm_mount,
+    umount: apa_eperm_umount,
+    lseek64: apa_eperm_lseek64,
+    devctl: apa_devctl,
+    symlink: apa_eperm_rename,
+    readlink: apa_eperm_readlink,
+    ioctl2: apa_ioctl2,
+};
+
+extern "C" fn apa_eperm_readlink(
+    _file: *mut IopFile,
+    _path: *const u8,
+    _buf: *mut u8,
+    _buflen: u32,
+) -> i32 {
+    -EPERM
+}
+
+extern "C" fn apa_dopen(file: *mut IopFile, _name: *const u8) -> i32 {
+    apa_open(file, _name, 0, true)
+}
+
+static mut HDD_DEVICE: IopDevice = IopDevice {
+    name: b"hdd\0".as_ptr(),
+    device_type: IOP_DT_BLOCK | IOP_DT_FSEXT,
+    version: 1,
+    desc: b"HDD\0".as_ptr(),
+    ops: core::ptr::addr_of!(APA_OPS_X) as *const IopDeviceOps,
+};
+
+#[inline(never)]
+fn init_apa() -> i32 {
+    if fs_lock_init() < 0 {
+        // lock creation failure is nonfatal (guards no-op),
+        // matching the bdmfs pattern.
+    }
+    let _ = unsafe { DelDrv(b"hdd\0".as_ptr()) };
+    if unsafe { AddDrv(core::ptr::addr_of!(HDD_DEVICE) as *const c_void) } != 0 {
+        return -1;
+    }
+    0
+}
+
+/// Module entry (upstream `_start`, BDM variant).
+#[no_mangle]
+pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
+    if init_apa() != 0 {
+        return MODULE_NO_RESIDENT_END;
+    }
+    unsafe {
+        bdm_connect_fs(core::ptr::addr_of_mut!(G_FS));
+    }
+    MODULE_RESIDENT_END
+}
