@@ -15,6 +15,8 @@ pub mod hdd;
 pub mod mc;
 /// Full libmc RPC client (mcman/mcserv protocols).
 pub mod mc_rpc;
+/// USB keyboard client (libkbd over the `usbkbd:` device).
+pub mod keyboard;
 /// USB mouse client (libmouse over the PS2Mouse LDD server).
 pub mod mouse;
 pub mod poweroff;

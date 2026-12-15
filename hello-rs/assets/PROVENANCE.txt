@@ -60,6 +60,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - usbd-rs.irx       : Rust-built IOP usbd (prussia_iop_usbd, OHCI USB host controller + hub/device enumeration + sceUsbd API; srxfixup black_box callback helpers, see crate docs)
 - usbhdfsd-rs.irx   : Rust-built IOP usbmass_bd shipped as usbhdfsd (prussia_iop_usbhdfsd, USB mass-storage class driver registering BDM device path "usb"; upstream vfat-ioman variant replaced by BDM + bdmfs_fatfs, see crate docs)
 - mouse-rs.irx      : Rust-built IOP USB mouse (prussia_iop_usb_mouse, PS2Mouse LDD over usbd: HID boot mouse probe/connect + interrupt reports with double-click synthesis + RPC 0x0500c001 server - see crate docs)
+- keyboard-rs.irx   : Rust-built IOP USB keyboard (prussia_iop_usb_keyboard, PS2Kbd LDD over usbd + usbkbd: ioman char device: keymapped/raw reads, repeat thread, LED ioctls, US keymaps - see crate docs)
 
 IOP variant flavors (V3.19, cargo features on the base crates; see
 tasks/iop-variants-inventory-v319.md for exact upstream deltas):
