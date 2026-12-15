@@ -25,3 +25,4 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - ps2ips.irx        : ps2sdk iop/tcpip/tcpips
   (network modules built with the same Docker recipe; see prussia_net)
 - audsrv.irx        : ps2sdk iop/sound/audsrv (prebuilt in ps2dev Docker image, copied from /usr/local/ps2dev/ps2sdk/iop/irx)
+- padman-rs.irx     : Rust-built IOP padman (prussia_iop_padman, freepad RPC layer, no sio2 backend yet)

@@ -27,12 +27,17 @@ pub struct SifDmaTransfer {
 }
 
 extern "C" {
+    /// Initialise SIF (`sceSifInit`, sifman ordinal 5).
+    pub fn sceSifInit() -> ();
     /// Queue SIF DMA transfers (`sceSifSetDma`, sifman ordinal 7);
     /// returns a nonzero transfer id, or 0 while the queue is busy.
     pub fn sceSifSetDma(dmat: *const SifDmaTransfer, count: i32) -> i32;
     /// Query a queued transfer (`sceSifDmaStat`, sifman ordinal 8);
     /// negative once the transfer has completed.
     pub fn sceSifDmaStat(trid: i32) -> i32;
+    /// Whether SIF is initialised (`sceSifCheckInit`, sifman
+    /// ordinal 29); nonzero when ready.
+    pub fn sceSifCheckInit() -> i32;
 }
 
 // sifman import table (version 1.1): sceSifSetDma=7, sceSifDmaStat=8.
@@ -54,5 +59,288 @@ core::arch::global_asm!(
     "sceSifDmaStat:\n",
     ".word 0x03e00008\n",
     ".word 0x24000008\n",
+    ".globl sceSifInit\n",
+    "sceSifInit:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl sceSifCheckInit\n",
+    "sceSifCheckInit:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001d\n",
+    ".word 0, 0\n",
+);
+
+use core::ffi::c_void;
+
+/// IOP RPC server handler (`SifRpcFunc_t`): process function
+/// `fno` over `buffer`/`length`, return the response buffer.
+pub type SifRpcFunc = extern "C" fn(i32, *mut c_void, i32) -> *mut c_void;
+
+/// RPC completion callback (`SifRpcEndFunc_t`).
+pub type SifRpcEndFunc = extern "C" fn(*mut c_void) -> ();
+
+/// `SifRpcServerData_t` (sifrpc-common.h), 68 bytes; layout is
+/// shared with the EE server slots.
+#[repr(C)]
+pub struct SifRpcServerData {
+    /// Service id.
+    pub sid: i32,
+    /// Handler function.
+    pub func: Option<SifRpcFunc>,
+    /// Request buffer (EE send data is DMA'd here).
+    pub buf: *mut c_void,
+    /// Request buffer size.
+    pub size: i32,
+    /// Completion callback (unused).
+    pub cfunc: Option<SifRpcFunc>,
+    /// Completion buffer.
+    pub cbuf: *mut c_void,
+    /// Completion buffer size.
+    pub size2: i32,
+    /// In-flight client data.
+    pub client: *mut c_void,
+    /// Call packet address.
+    pub pkt_addr: *mut c_void,
+    /// In-flight RPC number.
+    pub rpc_number: i32,
+    /// Response destination.
+    pub recvbuf: *mut c_void,
+    /// Response size.
+    pub rsize: i32,
+    /// Response mode.
+    pub rmode: i32,
+    /// Request record id.
+    pub rid: i32,
+    /// Next server in the queue list.
+    pub link: *mut SifRpcServerData,
+    /// Next queued request.
+    pub next: *mut SifRpcServerData,
+    /// Owning queue.
+    pub base: *mut SifRpcDataQueue,
+}
+
+const _: () = assert!(core::mem::size_of::<SifRpcServerData>() == 68);
+
+impl SifRpcServerData {
+    /// Zero-initialised slot (const-constructible for statics).
+    pub const fn new() -> Self {
+        Self {
+            sid: 0,
+            func: None,
+            buf: core::ptr::null_mut(),
+            size: 0,
+            cfunc: None,
+            cbuf: core::ptr::null_mut(),
+            size2: 0,
+            client: core::ptr::null_mut(),
+            pkt_addr: core::ptr::null_mut(),
+            rpc_number: 0,
+            recvbuf: core::ptr::null_mut(),
+            rsize: 0,
+            rmode: 0,
+            rid: 0,
+            link: core::ptr::null_mut(),
+            next: core::ptr::null_mut(),
+            base: core::ptr::null_mut(),
+        }
+    }
+}
+
+/// `SifRpcDataQueue_t` (sifrpc-common.h), 24 bytes.
+#[repr(C)]
+pub struct SifRpcDataQueue {
+    /// Loop thread id, or -1.
+    pub thread_id: i32,
+    /// Non-zero while a request is executing.
+    pub active: i32,
+    /// Registered servers.
+    pub link: *mut SifRpcServerData,
+    /// Request FIFO head.
+    pub start: *mut SifRpcServerData,
+    /// Request FIFO tail.
+    pub end: *mut SifRpcServerData,
+    /// Next queue in the active list.
+    pub next: *mut SifRpcDataQueue,
+}
+
+const _: () = assert!(core::mem::size_of::<SifRpcDataQueue>() == 24);
+
+impl SifRpcDataQueue {
+    /// Zero-initialised queue (const-constructible for statics).
+    pub const fn new() -> Self {
+        Self {
+            thread_id: -1,
+            active: 0,
+            link: core::ptr::null_mut(),
+            start: core::ptr::null_mut(),
+            end: core::ptr::null_mut(),
+            next: core::ptr::null_mut(),
+        }
+    }
+}
+
+/// `SifRpcClientData_t` (sifrpc-common.h), 40 bytes (IOP client side).
+#[repr(C)]
+pub struct SifRpcClientData {
+    /// Packet address.
+    pub pkt_addr: *mut c_void,
+    /// RPC id.
+    pub rpc_id: u32,
+    /// Semaphore id.
+    pub sema_id: i32,
+    /// Mode.
+    pub mode: u32,
+    /// Command.
+    pub command: u32,
+    /// Send buffer.
+    pub buf: *mut c_void,
+    /// Completion buffer.
+    pub cbuf: *mut c_void,
+    /// Completion callback.
+    pub end_function: Option<SifRpcEndFunc>,
+    /// Completion parameter.
+    pub end_param: *mut c_void,
+    /// Bound server (null until the EE/IOP server registers).
+    pub server: *mut SifRpcServerData,
+}
+
+const _: () = assert!(core::mem::size_of::<SifRpcClientData>() == 40);
+
+/// `SifRpcReceiveData_t` (sifrpc-common.h) for `sceSifGetOtherData`.
+#[repr(C)]
+pub struct SifRpcReceiveData {
+    /// Packet address.
+    pub pkt_addr: *mut c_void,
+    /// RPC id.
+    pub rpc_id: u32,
+    /// Semaphore id.
+    pub sema_id: i32,
+    /// Mode.
+    pub mode: u32,
+    /// Source address.
+    pub src: *mut c_void,
+    /// Destination address.
+    pub dest: *mut c_void,
+    /// Transfer size.
+    pub size: i32,
+}
+
+const _: () = assert!(core::mem::size_of::<SifRpcReceiveData>() == 28);
+
+extern "C" {
+    /// Initialise the RPC layer (`sceSifInitRpc`, sifcmd ordinal 14).
+    pub fn sceSifInitRpc(mode: i32) -> ();
+    /// Bind to a server (`sceSifBindRpc`, sifcmd ordinal 15).
+    pub fn sceSifBindRpc(cd: *mut SifRpcClientData, sid: i32, mode: i32) -> i32;
+    /// Call a bound server (`sceSifCallRpc`, sifcmd ordinal 16).
+    pub fn sceSifCallRpc(
+        cd: *mut SifRpcClientData,
+        rpc_number: i32,
+        mode: i32,
+        sendbuf: *const c_void,
+        ssize: i32,
+        recvbuf: *mut c_void,
+        rsize: i32,
+        end_function: Option<SifRpcEndFunc>,
+        end_param: *mut c_void,
+    ) -> i32;
+    /// Register a server on a queue (`sceSifRegisterRpc`, sifcmd
+    /// ordinal 17).
+    pub fn sceSifRegisterRpc(
+        sd: *mut SifRpcServerData,
+        sid: i32,
+        func: SifRpcFunc,
+        buf: *mut c_void,
+        cfunc: Option<SifRpcFunc>,
+        cbuf: *mut c_void,
+        qd: *mut SifRpcDataQueue,
+    ) -> ();
+    /// Attach a queue to the calling thread (`sceSifSetRpcQueue`,
+    /// sifcmd ordinal 19).
+    pub fn sceSifSetRpcQueue(qd: *mut SifRpcDataQueue, thread_id: i32) -> ();
+    /// Fetch the next queued request (`sceSifGetNextRequest`,
+    /// sifcmd ordinal 20); null when idle.
+    pub fn sceSifGetNextRequest(qd: *mut SifRpcDataQueue) -> *mut SifRpcServerData;
+    /// Execute one request (`sceSifExecRequest`, sifcmd ordinal 21).
+    pub fn sceSifExecRequest(sd: *mut SifRpcServerData) -> ();
+    /// Run the queue's dispatch loop (`sceSifRpcLoop`, sifcmd
+    /// ordinal 22); never returns.
+    pub fn sceSifRpcLoop(qd: *mut SifRpcDataQueue) -> ();
+    /// Pull/push bulk data to the peer (`sceSifGetOtherData`,
+    /// sifcmd ordinal 23).
+    pub fn sceSifGetOtherData(
+        rd: *mut SifRpcReceiveData,
+        src: *mut c_void,
+        dest: *mut c_void,
+        size: i32,
+        mode: i32,
+    ) -> i32;
+    /// Unregister a server (`sceSifRemoveRpc`, sifcmd ordinal 24).
+    pub fn sceSifRemoveRpc(
+        sd: *mut SifRpcServerData,
+        qd: *mut SifRpcDataQueue,
+    ) -> *mut SifRpcServerData;
+    /// Unregister a queue (`sceSifRemoveRpcQueue`, sifcmd ordinal 25).
+    pub fn sceSifRemoveRpcQueue(qd: *mut SifRpcDataQueue) -> ();
+}
+
+// sifcmd import table (version 1.1): sceSifInitRpc=14, sceSifBindRpc=15,
+// sceSifCallRpc=16, sceSifRegisterRpc=17, sceSifSetRpcQueue=19,
+// sceSifGetNextRequest=20, sceSifExecRequest=21, sceSifRpcLoop=22,
+// sceSifGetOtherData=23, sceSifRemoveRpc=24, sceSifRemoveRpcQueue=25.
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_sifcmd\n",
+    "_imp_sifcmd:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"sifcmd\\0\\0\"\n",
+    ".globl sceSifInitRpc\n",
+    "sceSifInitRpc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl sceSifBindRpc\n",
+    "sceSifBindRpc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".globl sceSifCallRpc\n",
+    "sceSifCallRpc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".globl sceSifRegisterRpc\n",
+    "sceSifRegisterRpc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".globl sceSifSetRpcQueue\n",
+    "sceSifSetRpcQueue:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000013\n",
+    ".globl sceSifGetNextRequest\n",
+    "sceSifGetNextRequest:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000014\n",
+    ".globl sceSifExecRequest\n",
+    "sceSifExecRequest:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000015\n",
+    ".globl sceSifRpcLoop\n",
+    "sceSifRpcLoop:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000016\n",
+    ".globl sceSifGetOtherData\n",
+    "sceSifGetOtherData:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000017\n",
+    ".globl sceSifRemoveRpc\n",
+    "sceSifRemoveRpc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000018\n",
+    ".globl sceSifRemoveRpcQueue\n",
+    "sceSifRemoveRpcQueue:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000019\n",
     ".word 0, 0\n",
 );
