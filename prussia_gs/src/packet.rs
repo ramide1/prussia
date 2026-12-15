@@ -639,6 +639,79 @@ impl Packet {
         }
     }
 
+    /// `draw_setup_environment` with a real Z-buffer (`z->enable`):
+    /// like [`Packet::setup_environment`] but ZBUF points at
+    /// `zbuf_addr` (byte address) with pixel-storage mode `zsm`
+    /// (`GS_ZBUF_*`) and mask 0, and TEST uses z-test method
+    /// `zmethod` (`ZTEST_METHOD_*`).
+    pub fn setup_environment_z(&mut self, fb: &Framebuffer, zbuf_addr: u32, zsm: u64, zmethod: u64) {
+        self.tag_packed(15);
+        self.push(
+            gs_set_frame((fb.address >> 11) as u64, (fb.width >> 6) as u64, fb.psm as u64, 0),
+            gsreg::FRAME,
+        );
+        self.push(gs_set_zbuf((zbuf_addr >> 11) as u64, zsm, 0), gsreg::ZBUF);
+        self.push(1, gsreg::PRMODECONT);
+        self.push(gs_set_xyoffset(2048 << 4, 2048 << 4), gsreg::XYOFFSET);
+        self.push(
+            gs_set_scissor(0, fb.width as u64 - 1, 0, fb.height as u64 - 1),
+            gsreg::SCISSOR,
+        );
+        self.push(gs_set_test(1, 7, 0, 2, 0, 0, 1, zmethod), gsreg::TEST);
+        self.push(0, gsreg::FOGCOL);
+        self.push(0, gsreg::PABE);
+        self.push(gs_set_alpha(0, 1, 0, 1, 0x80), gsreg::ALPHA);
+        self.push(0, gsreg::DTHE);
+        self.push(gs_set_dimx(4, 2, 5, 3, 0, 6, 1, 7, 5, 3, 4, 2, 1, 7, 0, 6), gsreg::DIMX);
+        self.push(1, gsreg::COLCLAMP);
+        let fba = match fb.psm {
+            Psm::Ps16 | Psm::Ps16S => 1,
+            _ => 0,
+        };
+        self.push(fba, gsreg::FBA);
+        self.push(gs_set_clamp(1, 1, 0, 0, 0, 0), gsreg::CLAMP);
+        self.push(gs_set_texa(0x80, 0, 0x80), gsreg::TEXA);
+    }
+
+    /// Fill the whole `w`x`h` area at the current XYOFFSET origin
+    /// with a sprite primitive in relative coordinates
+    /// (`draw_clear` with x=y=0): RGBAQ sprite from (0,0) to
+    /// (w-0.9375, h-0.9375) in pixels, i.e. 12.4 coords
+    /// (0,0)..(w<<4 - 15, h<<4 - 15).
+    pub fn clear_rect(&mut self, w: u32, h: u32, r: u8, g: u8, b: u8) {
+        self.push(gif_set_tag(4, 1, 0, 0, 0, 1), gifreg::AD);
+        self.push(gif_set_prim(6, 0, 0, 0, 0, 0, 0, 0, 0), gifreg::PRIM);
+        self.push(gif_set_rgbaq(r as u64, g as u64, b as u64, 0x80, 0x3f80_0000), gifreg::RGBAQ);
+        self.push(gif_set_xyz(0, 0, 0), gifreg::XYZ2);
+        self.push(
+            gif_set_xyz(((w as u64) << 4) - 15, ((h as u64) << 4) - 15, 0),
+            gifreg::XYZ2,
+        );
+    }
+
+    /// Emit a Gouraud-shaded triangle stream in the
+    /// `draw_prim_start`/`draw_prim_end` (DRAW_RGBAQ_REGLIST)
+    /// format: packed PRIM (AA1 on, untextured) + initial RGBAQ
+    /// `color`, then a REGLIST tag (RGBAQ, XYZ2) with one vertex
+    /// per loop from pre-converted qwords (`convert_rgbq` /
+    /// `convert_xyz` outputs). `rgbaqs` and `xyzs` must have the
+    /// same length.
+    pub fn prim_triangles_rgbxyz(&mut self, color: u64, rgbaqs: &[u64], xyzs: &[u64]) {
+        debug_assert_eq!(rgbaqs.len(), xyzs.len());
+        self.push(gif_set_tag(2, 0, 0, 0, 0, 1), gifreg::AD);
+        // TRIANGLE=3, IIP=1, TME=0, FGE=0, ABE=0, AA1=1, FST=0,
+        // CTXT=0, FIX=0 (cube.c prim setup).
+        self.push(gif_set_prim(3, 1, 0, 0, 0, 1, 0, 0, 0), gifreg::PRIM);
+        self.push(color, gifreg::RGBAQ);
+        // REGLIST tag: loops = vertex count, EOP=1, nreg=2,
+        // registers RGBAQ(1), XYZ2(5) -> 0x51.
+        self.push(gif_set_tag(rgbaqs.len() as u64, 1, 0, 0, 1, 2), 0x51);
+        for i in 0..rgbaqs.len() {
+            self.push_raw(rgbaqs[i]);
+            self.push_raw(xyzs[i]);
+        }
+    }
+
     /// The built qwords (for copying into chain images).
     pub fn as_slice(&self) -> &[u64] {
         let base = unsafe { ptr::addr_of!(PACKET_DATA) as *const u64 };

@@ -431,23 +431,31 @@ impl FileIo {
         Ok(recv_result())
     }
 
-    /// Open a directory for iteration (`fioDopen`).
-    pub fn open_dir(&self, path: &str) -> Result<Dir<'_>> {
-        let fd = {
-            let _guard = self.lock();
-            let mut arg = PathArg { path: [0; PATH_MAX] };
-            copy_path(&mut arg.path, path);
-            let send_ptr = &mut arg as *mut PathArg as *mut u8;
-            let send = unsafe {
-                core::slice::from_raw_parts(send_ptr, core::mem::size_of::<PathArg>())
-            };
-            self.client_mut().call(F_DOPEN, send, recv_slice())?;
-            recv_result()
+    fn dopen_raw(&self, path: &[u8; PATH_MAX]) -> Result<i32> {
+        let _guard = self.lock();
+        let arg = PathArg { path: *path };
+        let send_ptr = &arg as *const PathArg as *mut u8;
+        let send = unsafe {
+            core::slice::from_raw_parts(send_ptr, core::mem::size_of::<PathArg>())
         };
+        self.client_mut().call(F_DOPEN, send, recv_slice())?;
+        let fd = recv_result();
         if fd < 0 {
             return Err(SifError(fd));
         }
-        Ok(Dir { io: self, fd })
+        Ok(fd)
+    }
+
+    /// Open a directory for iteration (`fioDopen`).
+    pub fn open_dir(&self, path: &str) -> Result<Dir<'_>> {
+        let mut path_buf = [0u8; PATH_MAX];
+        copy_path(&mut path_buf, path);
+        let fd = self.dopen_raw(&path_buf)?;
+        Ok(Dir {
+            io: self,
+            fd,
+            path: path_buf,
+        })
     }
 }
 
@@ -681,6 +689,7 @@ pub fn rom_name(io: &FileIo) -> Result<[u8; 14]> {
 pub struct Dir<'a> {
     io: &'a FileIo,
     fd: i32,
+    path: [u8; PATH_MAX],
 }
 
 impl<'a> Dir<'a> {
@@ -705,10 +714,36 @@ impl<'a> Dir<'a> {
                     buf_ptr as *const u8,
                     unsafe { (buf_ptr as *const u8).add(core::mem::size_of::<IoDirent>()) },
                 );
-                Some(unsafe { &*buf_ptr })
+                // PCSX2's HLE rom0 dread signals EOF with a
+                // zeroed entry and a success result (verified
+                // 2026-12-15: names/modes empty, no negative
+                // result); a real entry never has an empty
+                // name, so treat it as end-of-directory.
+                if unsafe { (*buf_ptr).name[0] } == 0 {
+                    None
+                } else {
+                    Some(unsafe { &*buf_ptr })
+                }
             }
             _ => None,
         }
+    }
+
+    /// Restart iteration from the first entry (`rewinddir`):
+    /// the fileio protocol has no directory seek, so this
+    /// closes and reopens the same path (entries added or
+    /// removed since the open may differ, as with any
+    /// close/reopen).
+    pub fn rewind(&mut self) -> Result<()> {
+        if self.fd >= 0 {
+            let _guard = self.io.lock();
+            let mut arg: i32 = self.fd;
+            let send = unsafe { core::slice::from_raw_parts(core::ptr::addr_of!(arg) as *const u8, 4) };
+            let _ = self.io.client_mut().call(F_DCLOSE, send, recv_slice());
+            self.fd = -1;
+        }
+        self.fd = self.io.dopen_raw(&self.path)?;
+        Ok(())
     }
 }
 

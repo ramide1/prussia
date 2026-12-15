@@ -39,3 +39,5 @@ pub mod time;
 pub mod errno;
 /// pthread subset (create/join/detach, mutex, cond, TLS).
 pub mod pthread;
+/// C `exit`/`atexit`/`abort` subset.
+pub mod stdlib;
