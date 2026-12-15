@@ -284,10 +284,16 @@ are specced but not yet implemented or not yet hardware-verified:
 - **EE/libc completion**: `pthread_cond`, RTC epoch, fuller stdio/printf;
   runtime `ET_EXEC` elf-loader, `math3d` crate, remaining `libvux` /
   `draw`/`libgs` surface.
-- **Build variants**: IOP profile variants (1300/2000/nano/mini/…). Arcade
-  CoinOp and PSX (`dvrp`) modules are excluded by default because that
-  hardware is not a home PS2; they would only enter with an explicit
-  separate decision.
+- **Build variants**: IOP profile variants (1300/2000/nano/mini/…)
+  are implemented as cargo features on the base crates.
+- **Platform extras — excluded (decision, 2026-12-15)**: arcade
+  CoinOp modules, PSX `dvrp`, Deckard/TOOL `xparam`, `secrman_arcade`
+  and the PS1-mode `intrmanp`/`timrmanp` variants are **excluded**
+  from Prussia's domestic-PS2 target. That hardware does not exist
+  in a home PlayStation 2, so parity there cannot be verified
+  beyond load/build evidence. This is a deliberate scope decision
+  (V3.20), not an oversight; reopening it requires a separate
+  historical-parity initiative with its own target hardware.
 
 ## License
 
