@@ -2652,3 +2652,113 @@ core::arch::global_asm!(
     ".word 0x24000006\n",
     ".word 0, 0\n",
 );
+
+#[cfg(feature = "ps2ip-imports")]
+extern "C" {
+    /// `lwip_accept` (ps2ip ordinal 4).
+    pub fn lwip_accept(fd: i32, addr: *mut u8, addrlen: *mut i32) -> i32;
+    /// `lwip_bind` (5).
+    pub fn lwip_bind(fd: i32, name: *const u8, namelen: i32) -> i32;
+    /// `lwip_close` (6).
+    pub fn lwip_close(fd: i32) -> i32;
+    /// `lwip_connect` (7).
+    pub fn lwip_connect(fd: i32, name: *const u8, namelen: i32) -> i32;
+    /// `lwip_listen` (8).
+    pub fn lwip_listen(fd: i32, backlog: i32) -> i32;
+    /// `lwip_recv` (9).
+    pub fn lwip_recv(fd: i32, mem: *mut u8, len: i32, flags: u32) -> i32;
+    /// `lwip_recvfrom` (10).
+    pub fn lwip_recvfrom(fd: i32, mem: *mut u8, len: i32, flags: u32, from: *mut u8, fromlen: *mut i32) -> i32;
+    /// `lwip_send` (11).
+    pub fn lwip_send(fd: i32, dataptr: *const u8, size: i32, flags: u32) -> i32;
+    /// `lwip_sendto` (12).
+    pub fn lwip_sendto(fd: i32, dataptr: *const u8, size: i32, flags: u32, to: *const u8, tolen: i32) -> i32;
+    /// `lwip_socket` (13).
+    pub fn lwip_socket(domain: i32, typ: i32, protocol: i32) -> i32;
+    /// `lwip_select` (14).
+    pub fn lwip_select(maxfdp1: i32, readset: *mut u8, writeset: *mut u8, exceptset: *mut u8, timeout: *mut i32) -> i32;
+    /// `lwip_setsockopt` (19).
+    pub fn lwip_setsockopt(fd: i32, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+    /// `ipaddr_addr` (24); C `inet_addr` macro target.
+    pub fn ipaddr_addr(cp: *const u8) -> u32;
+    /// `lwip_shutdown` (46).
+    pub fn lwip_shutdown(fd: i32, how: i32) -> i32;
+    /// `lwip_gethostbyname` (48).
+    pub fn lwip_gethostbyname(name: *const u8) -> *mut c_void;
+}
+
+// ps2ip import table (version 2.6): only the consumer-facing
+// socket surface (ordinals encoded in each stub).
+#[cfg(feature = "ps2ip-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_ps2ip\n",
+    "_imp_ps2ip:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0206\n",
+    ".short 0\n",
+    ".ascii \"ps2ip\\0\\0\\0\"\n",
+    ".globl lwip_accept\n",
+    "lwip_accept:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl lwip_bind\n",
+    "lwip_bind:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl lwip_close\n",
+    "lwip_close:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl lwip_connect\n",
+    "lwip_connect:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl lwip_listen\n",
+    "lwip_listen:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl lwip_recv\n",
+    "lwip_recv:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl lwip_recvfrom\n",
+    "lwip_recvfrom:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl lwip_send\n",
+    "lwip_send:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl lwip_sendto\n",
+    "lwip_sendto:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl lwip_socket\n",
+    "lwip_socket:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".globl lwip_select\n",
+    "lwip_select:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl lwip_setsockopt\n",
+    "lwip_setsockopt:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000013\n",
+    ".globl ipaddr_addr\n",
+    "ipaddr_addr:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000018\n",
+    ".globl lwip_shutdown\n",
+    "lwip_shutdown:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400002e\n",
+    ".globl lwip_gethostbyname\n",
+    "lwip_gethostbyname:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000030\n",
+    ".word 0, 0\n",
+);

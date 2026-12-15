@@ -79,6 +79,18 @@ impl Sema {
         check(id).map(|id| Self { id })
     }
 
+    /// Wrap a kernel semaphore id (ownership transfer, like
+    /// the EE-side `Sema::from_id`): dropping the handle
+    /// deletes the semaphore, so `mem::forget` temporary
+    /// signalling handles.
+    ///
+    /// # Safety
+    /// `id` must be a live semaphore id whose ownership
+    /// transfers to the returned handle.
+    pub unsafe fn from_id(id: i32) -> Self {
+        Self { id }
+    }
+
     /// Raw kernel semaphore id.
     pub fn id(&self) -> i32 {
         self.id
