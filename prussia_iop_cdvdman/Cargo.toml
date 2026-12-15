@@ -8,6 +8,11 @@ edition = "2018"
 description = "Rust IOP cdvdman (CDVD hardware driver: sceCd* exports + cdrom: device)"
 license = "MIT OR Apache-2.0"
 
+[features]
+# CDVD_VARIANT_DNAS flavor: real GUID/ModelID/DiskID/DoesUniqueKeyExist
+# and DNAS sceCdDecSet bodies (default build keeps _retzero semantics).
+dnas = []
+
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt" }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }

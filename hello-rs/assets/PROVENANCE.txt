@@ -28,6 +28,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - padman-rs.irx     : Rust-built IOP padman (prussia_iop_padman, freepad/xpadman port: RPC servers + sio2 transfer engine over sio2man)
 - fileio-rs.irx     : Rust-built IOP fileio (prussia_iop_fileio, FILEIO_service+iopheap RPC over ioman io_*)
 - cdvdman-rs.irx    : Rust-built IOP cdvdman (prussia_iop_cdvdman, CDVD HW driver + sceCd* exports + cdrom: device; layered port, see crate docs)
+- cdvdman-dnas-rs.irx: Rust-built IOP cdvdman DNAS flavor (same crate built with --features dnas = CDVD_VARIANT_DNAS: real sceCdReadGUID/ModelID/DiskID/DoesUniqueKeyExist + DNAS sceCdDecSet; build/load-verified only, see crate docs)
 - cdvdfsv-rs.irx    : Rust-built IOP cdvdfsv (prussia_iop_cdvdfsv, cdvd_ee_driver RPC servers over cdvdman; layered port, see crate docs)
 - cdfs-rs.irx       : Rust-built IOP cdfs (prussia_iop_cdfs, cdfs: ISO9660/Joliet IOMAN driver over cdvdman)
 - romdrv-rs.irx     : Rust-built IOP romdrv (prussia_iop_romdrv, ROM_file_driver rom: device + romdrv/romdrvX library)

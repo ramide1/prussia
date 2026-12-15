@@ -14,14 +14,22 @@
 //! API (init/read/seek/stop/pause/break/standby/tray/clock/RI/RM/MV/
 //! status/diskready/gettoc/search-file/stream) and the `cdrom:`
 //! device over a direct ISO9660 walk are ported. Not ported:
-//! the `CDVD_VARIANT_XOSD` ATAPI writer-drive paths, the
-//! `CDVD_VARIANT_DNAS` ID/GUID paths (exported as `_retzero` in the
-//! default build too), DVD dual-layer (`DvdDual_infochk` returns
-//! single-layer), the `iomanX` ioctl2/devctl surface of `cdrom:`
+//! the `CDVD_VARIANT_XOSD` ATAPI writer-drive paths (excluded:
+//! no ATAPI recording hardware in the homebrew context),
+//! DVD9 seek-time layer adaptation (`sceCdLsnDualChg` in the
+//! read engine — `sceCdReadDvdDualInfo` detection IS ported,
+//! so dual-layer discs report correctly, but parallel-track
+//! seeks across the layer boundary are not adjusted), the
+//! `iomanX` ioctl2/devctl surface of `cdrom:`
 //! (plain IOMAN ops only), the path-table/file cluster cache (reads
 //! go straight to disc), read-retry accounting and decryption
 //! (`sceCdDecSet` is a no-op in the non-DNAS build upstream too),
 //! and `sceCdReadChain`'s chained DMA (sequential reads).
+//! The `CDVD_VARIANT_DNAS` ID/GUID paths (`sceCdReadGUID`,
+//! `sceCdReadModelID`, `sceCdReadDiskID`,
+//! `sceCdDoesUniqueKeyExist`, DNAS `sceCdDecSet`) are implemented
+//! behind the `dnas` cargo feature; the default build keeps
+//! upstream's `_retzero` behavior at those export slots.
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o cdvdman.irx
@@ -42,7 +50,7 @@ use prussia_iop_kernel::imports::{
     AddDrv, ClearEventFlag, CreateEventFlag, CpuResumeIntr, CpuSuspendIntr, DelayThread, DelDrv,
     DisableIntr, EnableIntr, FlushDcache, GetThreadId, PollEventFlag, QueryBootMode, QueryIntrContext,
     ReferEventFlagStatus, RegisterIntrHandler, ReleaseIntrHandler, SetAlarm, CancelAlarm, SetEventFlag,
-    USec2SysClock, WaitEventFlag, iClearEventFlag, iSetEventFlag, SysClock,
+    GetSystemTime, USec2SysClock, WaitEventFlag, iClearEventFlag, iSetEventFlag, SysClock,
 };
 use prussia_iop_kernel::ioman::{IopDevice, IopDeviceOps, IopFile, IoDirent, IoStat, IOP_DT_FS};
 use prussia_iop_rt::imports::{
@@ -312,6 +320,15 @@ struct Inner {
     iso_sect_lsn: i32,
     root_extent: u32,
     root_size: u32,
+    /// Cached system time for DNAS `cdvdman_readID` (upstream
+    /// `g_readid_systemtime`); zero until first use.
+    readid_time: SysClock,
+    /// Raw TOC scratch for `DvdDual_infochk` (`g_cdvdman_ptoc`).
+    ptoc: [u8; 520],
+    /// Cached dual-layer state: opo/para (0/1/2), -1 = unchecked.
+    dual_opo: i32,
+    /// Cached layer-1 LSN from the TOC.
+    dual_layer1: u32,
 }
 
 static mut DATA: Inner = Inner {
@@ -386,6 +403,10 @@ static mut DATA: Inner = Inner {
     iso_sect_lsn: -1,
     root_extent: 0,
     root_size: 0,
+    readid_time: SysClock { lo: 0, hi: 0 },
+    ptoc: [0; 520],
+    dual_opo: -1,
+    dual_layer1: 0,
 };
 
 #[inline(never)]
@@ -1401,10 +1422,348 @@ pub extern "C" fn sceCdSetTimeout(param: i32, timeout: i32) -> i32 {
     }
 }
 
-/// `sceCdDecSet` (no-op in the non-DNAS build, returns 1 upstream).
+/// `sceCdDecSet`: no-op returning 1 in the non-DNAS build
+/// (upstream too); the DNAS build records the key state and
+/// programs DEV5 reg 0x3A (`CDVDreg_DEC`).
 #[no_mangle]
-pub extern "C" fn sceCdDecSet(_enable_xor: u8, _enable_shift: u8, _shiftval: u8) -> i32 {
+pub extern "C" fn sceCdDecSet(enable_xor: u8, enable_shift: u8, shiftval: u8) -> i32 {
+    #[cfg(feature = "dnas")]
+    unsafe {
+        (*data()).cd36key = enable_shift as i32 | shiftval as i32;
+        wr8(
+            0x3A,
+            ((shiftval & 7) << 4)
+                | (((enable_xor != 0) as u8) << 1)
+                | ((enable_shift != 0) as u8),
+        );
+    }
+    #[cfg(not(feature = "dnas"))]
+    {
+        let _ = (enable_xor, enable_shift, shiftval);
+    }
     1
+}
+
+// --- DNAS variant (`CDVD_VARIANT_DNAS`, feature "dnas") ---
+//
+// The four exports below occupy `_retzero` slots in the default
+// build's export table (same ordinals, upstream `exports.tab`
+// pattern); in the default build they return 0 untouched,
+// exactly like upstream `_retzero`.
+
+/// `SCECdErCUD` (unsupported command for current disc).
+const SCE_CD_ER_CUD: u32 = 0x14;
+/// `SCECdErREADCF` (error setting command).
+const SCE_CD_ER_READCF: u32 = 0xFD;
+/// `SCECdStatSpin`.
+const SCE_CD_STAT_SPIN: i32 = 2;
+/// ROM ID base (`read_id_from_rom` source at 0xBFBF0000).
+const ROM_ID_BASE: usize = 0xBFBF_0000;
+
+/// 32 KiB scratch for the `sceCdDoesUniqueKeyExist` CD reads
+/// (upstream reads into `g_cdvdman_ptoc`).
+#[repr(C, align(64))]
+struct KeyBuf([u8; 32768]);
+static mut KEYBUF_: KeyBuf = KeyBuf([0; 32768]);
+
+#[cfg(feature = "dnas")]
+#[inline(always)]
+fn rd16_dn(p: *const u8) -> u16 {
+    unsafe { (*p as u16) | ((*p.add(1) as u16) << 8) }
+}
+
+#[cfg(feature = "dnas")]
+#[inline(never)]
+fn read_id_from_rom(mode: i32, buf: *mut i32) -> i32 {
+    unsafe {
+        let rom = ROM_ID_BASE as *const u8;
+        let mut idinfo = [0i32; 0x20];
+        let mut sum: i32 = 0;
+        let mut i = 0usize;
+        while i < 0x4000 {
+            let w = rd_le32(rom.add(i * 4)) as i32;
+            if i < 0x20 {
+                *idinfo.as_mut_ptr().add(i) = w;
+            }
+            sum = sum.wrapping_add(w);
+            i += 1;
+        }
+        if sum != 0 {
+            return 0;
+        }
+        if mode != 0 {
+            *buf = *idinfo.as_ptr().add(11);
+        } else {
+            *buf = *idinfo.as_ptr().add(2);
+            *buf.add(1) = *idinfo.as_ptr().add(3);
+        }
+        1
+    }
+}
+
+#[cfg(feature = "dnas")]
+#[inline(never)]
+fn query_boot_mode_6_nonzero() -> bool {
+    unsafe {
+        let bm = QueryBootMode(6);
+        !bm.is_null() && (rd16_dn(bm as *const u8) & 0xFFFC) == 0x60
+    }
+}
+
+#[cfg(feature = "dnas")]
+#[inline(never)]
+fn query_boot_mode_6_zero() -> bool {
+    unsafe { QueryBootMode(6).is_null() }
+}
+
+#[cfg(feature = "dnas")]
+#[inline(never)]
+fn cdvdman_read_id(mode: i32, buf: *mut i32) -> i32 {
+    unsafe {
+        if query_boot_mode_6_nonzero() {
+            if read_id_from_rom(mode, buf) != 0 && mode == 1 {
+                if *buf == -1 {
+                    *buf = 0x1A0002;
+                }
+                return 1;
+            }
+            return 0;
+        }
+        let mut id_val = [0u8; 8];
+        if query_boot_mode_6_zero() {
+            let mut id_result: u32 = 0;
+            if sceCdRI(id_val.as_mut_ptr(), &mut id_result) == 0 || id_result != 0 {
+                return 0;
+            }
+        } else {
+            let d = data();
+            if (*d).readid_time.lo == 0 && (*d).readid_time.hi == 0 {
+                let mut sc = SysClock::default();
+                GetSystemTime(&mut sc);
+                (*d).readid_time = sc;
+            }
+            core::ptr::copy_nonoverlapping(
+                &(*d).readid_time as *const SysClock as *const u8,
+                id_val.as_mut_ptr(),
+                8,
+            );
+        }
+        if mode != 0 {
+            *buf = (rd_le32(id_val.as_ptr()) >> 8) as i32;
+        } else {
+            *buf = (id_val[0] as i32) | 0x8004600;
+            *buf.add(1) = rd_le32(id_val.as_ptr().add(4)) as i32;
+        }
+        1
+    }
+}
+
+#[cfg(feature = "dnas")]
+#[inline(never)]
+fn cdvdman_ncmd_sender_0c(arg1: i32, arg2: u32, arg3: u32) -> i32 {
+    unsafe {
+        let mut ndata = [0u8; 7];
+        ndata[1] = (arg2 != 0) as u8;
+        ndata[0] = arg1 as u8;
+        ndata[2] = ((arg2 >> 8) != 0) as u8;
+        *(ndata.as_mut_ptr().add(3) as *mut u32) = if arg1 == 0 { arg3 } else { 0 };
+        (cdvdman_send_ncmd(0x0C, ndata.as_ptr(), 7, 0, core::ptr::null(), 1) >= 0) as i32
+    }
+}
+
+#[cfg(feature = "dnas")]
+#[inline(never)]
+fn read_disk_id_impl(id: *mut u32) -> i32 {
+    unsafe {
+        core::ptr::write_bytes(id as *mut u8, 0, 5);
+        match sceCdGetDiskType() {
+            SCE_CD_PS2CD | SCE_CD_PS2CDDA | SCE_CD_PS2DVD => {}
+            _ => return 0,
+        }
+        let mut rmode = CdRMode {
+            trycount: 0,
+            spindlctrl: 0x12,
+            datapattern: 0,
+            pad: 0,
+        };
+        let mut sectbuf = [0u8; 0x800];
+        sceCdRead0(
+            0x4B,
+            1,
+            sectbuf.as_mut_ptr() as *mut c_void,
+            &mut rmode,
+            0,
+            core::ptr::null_mut(),
+        );
+        sceCdSync(3);
+        if cdvdman_ncmd_sender_0c(0, 0, 0x4B) == 0 {
+            return 0;
+        }
+        sceCdSync(3);
+        if (*data()).last_error != 0 {
+            return 0;
+        }
+        let mut efbits: u32 = 0;
+        WaitEventFlag((*data()).scmd_evfid, 1, WEF_AND, &mut efbits);
+        if rd8(0x38) & 4 == 0 {
+            v_set_event((*data()).scmd_evfid, 1);
+            return 0;
+        }
+        let keyxor = rd8(0x39);
+        let mut i = 0usize;
+        while i < 5 {
+            *(id as *mut u8).add(i) = rd8(0x30 + i) ^ keyxor;
+            i += 1;
+        }
+        v_set_event((*data()).scmd_evfid, 1);
+        1
+    }
+}
+
+#[cfg(feature = "dnas")]
+#[inline(never)]
+fn does_unique_key_exist_impl(status: *mut u32) -> i32 {
+    unsafe {
+        let d = data();
+        if !(*d).cd_inited {
+            *status = SCE_CD_ER_CUD;
+            return 0;
+        }
+        *status = 0;
+        let is_cd = match sceCdGetDiskType() {
+            SCE_CD_PS2CD | SCE_CD_PS2CDDA => 1,
+            SCE_CD_PS2DVD => 0,
+            _ => {
+                *status = SCE_CD_ER_CUD;
+                return 0;
+            }
+        };
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        if (*d).stream_flag != 0 || (*d).read2_flag != 0 {
+            *status = SCE_CD_ER_READCF;
+            CpuResumeIntr(state);
+            return 0;
+        }
+        if sceCdStatus() & SCE_CD_STAT_SPIN != 0 {
+            CpuResumeIntr(state);
+        } else {
+            wr8(0x07, 1);
+            CpuResumeIntr(state);
+            sceCdSync(3);
+        }
+        let mut rmode = CdRMode {
+            trycount: 0,
+            spindlctrl: 0x12,
+            datapattern: 0,
+            pad: 0,
+        };
+        let kbuf = core::hint::black_box(core::ptr::addr_of_mut!(KEYBUF_)) as *mut u8;
+        if is_cd != 0 {
+            let mut i = 0u32;
+            while i < 20 {
+                CpuSuspendIntr(&mut state);
+                sceCdRead0(
+                    0x4B + (0x10 * i),
+                    0x10,
+                    kbuf as *mut c_void,
+                    &mut rmode,
+                    0,
+                    core::ptr::null_mut(),
+                );
+                CpuResumeIntr(state);
+                sceCdSync(3);
+                i += 1;
+            }
+        } else {
+            CpuSuspendIntr(&mut state);
+            sceCdRead0(0x4B, 1, kbuf as *mut c_void, &mut rmode, 0, core::ptr::null_mut());
+            CpuResumeIntr(state);
+        }
+        let mut efbits: u32 = 0;
+        WaitEventFlag((*d).scmd_evfid, 1, WEF_AND, &mut efbits);
+        CpuSuspendIntr(&mut state);
+        if (*d).stream_flag != 0 || (*d).read2_flag != 0 {
+            *status = SCE_CD_ER_READCF;
+            CpuResumeIntr(state);
+            v_set_event((*d).scmd_evfid, 1);
+            return 0;
+        }
+        let mut ndata = [0u8; 7];
+        ndata[3] = 0x4B;
+        if cdvdman_send_ncmd(0x0C, ndata.as_ptr(), 7, 0, core::ptr::null(), 1) < 0 {
+            *status = SCE_CD_ER_READCF;
+            CpuResumeIntr(state);
+            v_set_event((*d).scmd_evfid, 1);
+            return 0;
+        }
+        CpuResumeIntr(state);
+        sceCdSync(3);
+        if (*d).last_error != 0 {
+            *status = (*d).last_error as u32;
+            v_set_event((*d).scmd_evfid, 1);
+            return 0;
+        }
+        let reg038 = rd8(0x38);
+        v_set_event((*d).scmd_evfid, 1);
+        ((reg038 & 5) == 5) as i32
+    }
+}
+
+/// `sceCdReadGUID` (DNAS build; `_retzero` semantics otherwise).
+#[no_mangle]
+pub extern "C" fn sceCdReadGUID(guid: *mut u64) -> i32 {
+    #[cfg(feature = "dnas")]
+    {
+        cdvdman_read_id(0, guid as *mut i32)
+    }
+    #[cfg(not(feature = "dnas"))]
+    {
+        let _ = guid;
+        0
+    }
+}
+
+/// `sceCdReadModelID` (DNAS build; `_retzero` semantics otherwise).
+#[no_mangle]
+pub extern "C" fn sceCdReadModelID(id: *mut u32) -> i32 {
+    #[cfg(feature = "dnas")]
+    {
+        cdvdman_read_id(1, id as *mut i32)
+    }
+    #[cfg(not(feature = "dnas"))]
+    {
+        let _ = id;
+        0
+    }
+}
+
+/// `sceCdReadDiskID` (DNAS build; `_retzero` semantics otherwise).
+#[no_mangle]
+pub extern "C" fn sceCdReadDiskID(id: *mut u32) -> i32 {
+    #[cfg(feature = "dnas")]
+    {
+        read_disk_id_impl(id)
+    }
+    #[cfg(not(feature = "dnas"))]
+    {
+        let _ = id;
+        0
+    }
+}
+
+/// `sceCdDoesUniqueKeyExist` (DNAS build; `_retzero` semantics otherwise).
+#[no_mangle]
+pub extern "C" fn sceCdDoesUniqueKeyExist(status: *mut u32) -> i32 {
+    #[cfg(feature = "dnas")]
+    {
+        does_unique_key_exist_impl(status)
+    }
+    #[cfg(not(feature = "dnas"))]
+    {
+        let _ = status;
+        0
+    }
 }
 
 /// `sceGetFsvRbuf`.
@@ -1911,15 +2270,58 @@ pub extern "C" fn sceCdLayerSearchFile(file: *mut CdlFile, name: *const u8, _lay
     iso_search_file(file, name)
 }
 
-/// `sceCdReadDvdDualInfo`: single-layer disc (upstream computes
-/// from the TOC; the port reports no dual layer).
+/// `sceCdReadDvdDualInfo`: real detection transliterated from
+/// upstream `DvdDual_infochk` (non-XOSD form): cached after the
+/// first successful TOC read; `on_dual` = opo/para flag
+/// nonzero, `layer1_start` from `cdvdman_l1start` over the raw
+/// TOC. Deviations: the `mediactl(4)` disc-change gating is
+/// replaced by the one-shot cache (a disc swap is not detected
+/// until module reload), and the dual-layer *emulation* branch
+/// is not ported. Seek-time layer adaptation
+/// (`sceCdLsnDualChg`) is NOT ported — see crate docs.
 #[no_mangle]
 pub extern "C" fn sceCdReadDvdDualInfo(on_dual: *mut i32, layer1_start: *mut u32) -> i32 {
     unsafe {
+        if on_dual.is_null() || layer1_start.is_null() {
+            return 0;
+        }
         *on_dual = 0;
         *layer1_start = 0;
+        if cdvdman_isdvd() == 0 {
+            return 1;
+        }
+        let d = data();
+        if (*d).dual_opo != -1 {
+            *on_dual = ((*d).dual_opo != 0) as i32;
+            *layer1_start = (*d).dual_layer1;
+            return 1;
+        }
+        let toc = (*d).ptoc.as_mut_ptr();
+        if cdvdman_readtoc(toc, 0, 15) == 0 {
+            (*d).dual_opo = -1;
+            return 0;
+        }
+        let b14 = *toc.add(14);
+        let opo: i32 = if b14 & 0x60 != 0 {
+            if b14 & 0x10 != 0 {
+                2
+            } else {
+                1
+            }
+        } else {
+            0
+        };
+        let l1 = ((*toc.add(23)) as u32)
+            .wrapping_add(((*toc.add(22)) as u32) << 8)
+            .wrapping_add(((*toc.add(21)) as u32) << 16)
+            .wrapping_sub(0x30000)
+            .wrapping_add(1);
+        (*d).dual_opo = opo;
+        (*d).dual_layer1 = l1;
+        *on_dual = (opo != 0) as i32;
+        *layer1_start = l1;
+        1
     }
-    1
 }
 
 
@@ -2557,10 +2959,10 @@ core::arch::global_asm!(
     ".word _retzero\n",
     ".word sceCdStSeekF\n",
     ".word sceCdPOffCallback\n",
-    ".word _retzero\n",
-    ".word _retzero\n",
+    ".word sceCdReadDiskID\n",
+    ".word sceCdReadGUID\n",
     ".word sceCdSetTimeout\n",
-    ".word _retzero\n",
+    ".word sceCdReadModelID\n",
     ".word sceCdReadDvdDualInfo\n",
     ".word sceCdLayerSearchFile\n",
     ".word _retzero\n",
@@ -2657,7 +3059,7 @@ core::arch::global_asm!(
     ".word _retzero\n",
     ".word _retzero\n",
     ".word _retzero\n",
-    ".word _retzero\n",
+    ".word sceCdDoesUniqueKeyExist\n",
     ".word _retzero\n",
     ".word _retzero\n",
     ".word _retzero\n",
