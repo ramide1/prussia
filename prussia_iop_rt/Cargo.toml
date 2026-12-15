@@ -51,6 +51,10 @@ dev9-imports = []
 # Off by default so the dev9 provider crate itself can link this
 # runtime without duplicate symbols.
 modem-imports = []
+# The atad import table (sceAta* library functions) for consumers
+# such as libapa/hdck/hdsk. Off by default so the atad provider
+# crate itself can link this runtime without duplicate symbols.
+atad-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

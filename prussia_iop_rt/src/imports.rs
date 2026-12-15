@@ -2553,6 +2553,84 @@ core::arch::global_asm!(
     ".word 0, 0\n",
 );
 
+#[cfg(feature = "atad-imports")]
+extern "C" {
+    /// `sceAtaInit` (atad ordinal 4); returns `ata_devinfo_t*`
+    /// (opaque here — consumers define their own mirror layout).
+    pub fn sceAtaInit(device: i32) -> *mut c_void;
+    /// `sceAtaDmaTransfer` (9).
+    pub fn sceAtaDmaTransfer(device: i32, buf: *mut c_void, lba: u32, nsectors: u32, dir: i32) -> i32;
+    /// `sceAtaSecurityUnLock` (11).
+    pub fn sceAtaSecurityUnLock(device: i32, password: *const c_void) -> i32;
+    /// `sceAtaFlushCache` (17).
+    pub fn sceAtaFlushCache(device: i32) -> i32;
+}
+
+// atad import table (version 1.3): sceAtaInit=4, sceAtaSoftReset=5,
+// sceAtaExecCmd=6, sceAtaWaitResult=7, sceAtaGetError=8,
+// sceAtaDmaTransfer=9, sceAtaSecuritySetPassword=10,
+// sceAtaSecurityUnLock=11, sceAtaSecurityEraseUnit=12, sceAtaIdle=13,
+// sceAtaGetSceId=14, sceAtaSmartReturnStatus=15,
+// sceAtaSmartSaveAttr=16, sceAtaFlushCache=17, sceAtaIdleImmediate=18,
+// ata_device_sector_io64=19, ata_set_command_type=20. Only the
+// four functions libapa/hdck use get extern declarations; the
+// other slots are bare stubs preserving ordinal positions.
+#[cfg(feature = "atad-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_atad\n",
+    "_imp_atad:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0103\n",
+    ".short 0\n",
+    ".ascii \"atad\\0\\0\\0\\0\"\n",
+    ".globl sceAtaInit\n",
+    "sceAtaInit:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl sceAtaDmaTransfer\n",
+    "sceAtaDmaTransfer:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl sceAtaSecurityUnLock\n",
+    "sceAtaSecurityUnLock:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".globl sceAtaFlushCache\n",
+    "sceAtaFlushCache:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000012\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000013\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000014\n",
+    ".word 0, 0\n",
+);
+
 /// SIF command header (`SifCmdHeader_t`, sifcmd-common.h).
 #[repr(C)]
 pub struct SifCmdHeader {
