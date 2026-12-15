@@ -263,29 +263,26 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
   (OHCI host), `usbhdfsd` (USB mass storage → BDM device `usb`, FAT via
   `bdmfs_fatfs`).
 
-## Roadmap: remaining parity work (V3)
+## Roadmap: remaining parity work
 
-The next milestone is full ps2sdk parity, including the long-tail items that
-are specced but not yet implemented or not yet hardware-verified:
+The V3 implementation waves are complete at build/PCSX2 evidence level:
+iomanX/FSEXT foundations, filesystem completion (incl. read-only exFAT),
+APA/PFS (read-only), CDVD DNAS/DVD9, DNS in `ps2ips`, `libc-complete`
+(pthread cond/TLS, RTC epoch, full stdio/printf), `ee-remaining`
+(`prussia_math3d`, runtime `prussia_elfloader`, draw surface audit) and
+IOP build variants as cargo features (1300/2000/nano/mini/verbose).
 
-- **Hardware verification campaign**: run the sample chains on a real PS2
-  (OPL/USB) so IOP entry points actually execute; PCSX2 evidence so far is
-  mostly build + load.
-- **Foundations**: canonical iomanX/FSEXT framework in `prussia_iop_kernel`;
-  remaining IOP kernel import tables pulled in by consumers.
-- **Filesystems**: exFAT, rename/devctl/lseek64 completion, then APA/PFS
-  (PS2 HDD filesystem) with `__common`/`+OPL` interop.
-- **CDVD/network completion**: cdvdman DNAS/DVD9/XOSD variants and satellite
-  modules; DNS in `ps2ips`, netman `netdev` flavour, lwIP parity decision.
-- **Still-missing IOP modules**: USB keyboard/mouse/camera class drivers,
-  remote/multitap, IOP `audsrv` (+libsnd/libspu2 family), VMC/Xfrom memory
-  cards, `secrman`, DEV9 AIF/extflash, secondary filesystems
-  (fakehost/netfs/http/...), IEEE1394/iLink.
-- **EE/libc completion**: `pthread_cond`, RTC epoch, fuller stdio/printf;
-  runtime `ET_EXEC` elf-loader, `math3d` crate, remaining `libvux` /
-  `draw`/`libgs` surface.
-- **Build variants**: IOP profile variants (1300/2000/nano/mini/…)
-  are implemented as cargo features on the base crates.
+What remains is hardware-gated:
+
+- **Hardware verification campaign (final gate)**: run the sample chains
+  on a real PS2 (OPL/USB) so IOP entry points actually execute; PCSX2
+  evidence so far is mostly build + load. Known open HW issues: display
+  black-screen on the test slim and SIF2 IOP-to-EE reads after uLaunchELF
+  launch (both have discriminator samples prepared).
+- **HW-dependent modules**: network extras (SMB/udptty/DNS-from-card),
+  USB class drivers (keyboard/mouse/camera), multitap/remote input,
+  IOP `audsrv` family, VMC/Xfrom cards, `secrman`, DEV9 AIF/extflash,
+  secondary filesystems (fakehost/netfs/http/...).
 - **Platform extras — excluded (decision, 2026-12-15)**: arcade
   CoinOp modules, PSX `dvrp`, Deckard/TOOL `xparam`, `secrman_arcade`
   and the PS1-mode `intrmanp`/`timrmanp` variants are **excluded**
