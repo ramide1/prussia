@@ -133,6 +133,8 @@ extern "C" {
     pub fn ChangeThreadPriority(thread_id: c_int, priority: c_int) -> c_int;
     /// `GetThreadId` (20).
     pub fn GetThreadId() -> c_int;
+    /// `CheckThreadStack` (21): free stack bytes of the current thread.
+    pub fn CheckThreadStack() -> c_int;
     /// `ReferThreadStatus` (22).
     pub fn ReferThreadStatus(thread_id: c_int, info: *mut c_void) -> c_int;
     /// `iReferThreadStatus` (23).
@@ -333,6 +335,7 @@ core::arch::global_asm!(
     ".globl ExitDeleteThread\nExitDeleteThread:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl ChangeThreadPriority\nChangeThreadPriority:\n.word 0x03e00008\n.word 0x2400000e\n",
     ".globl GetThreadId\nGetThreadId:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl CheckThreadStack\nCheckThreadStack:\n.word 0x03e00008\n.word 0x24000015\n",
     ".globl ReferThreadStatus\nReferThreadStatus:\n.word 0x03e00008\n.word 0x24000016\n",
     ".globl iReferThreadStatus\niReferThreadStatus:\n.word 0x03e00008\n.word 0x24000017\n",
     ".globl SleepThread\nSleepThread:\n.word 0x03e00008\n.word 0x24000018\n",

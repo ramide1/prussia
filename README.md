@@ -313,10 +313,8 @@ What remains is hardware-gated:
   slim SCPH-70012, no Ethernet cable, no DEV9 modem, no internal HDD,
   no AN986 adapter): `an986` (needs adapter + netdev provider table),
   `netcnf`+`netcnfif` (needs an EE consumer; the plain EE reader covers
-  the local case), `fsck`/`fssk` (need HDD and APA/PFS write
-  paths; `hdck`/`hdsk` are ported over the shared `libapa` rlib,
-  load-level),
-  `vmcman`/`xfromman` (existing triggers unchanged). `netfs`, `smbman`
+  the local case), `vmcman`/`xfromman` (existing triggers
+  unchanged). `netfs`, `smbman`
   and `spduart` are ported at load level; their runtime paths need a
   LAN cable / DEV9 modem respectively.
   Runtime verification of already-ported drivers (USB classes,
