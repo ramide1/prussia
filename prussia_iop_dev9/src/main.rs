@@ -7,6 +7,16 @@
 //! Transliteration of ps2dev9.c in the default build (no AIF,
 //! no PSX DMA paths).
 //!
+//! AIF audit (V3.14, 2026-12-15): upstream `DEV9_ENABLE_AIF`
+//! adds the AIF register/interrupt path (PS2 TOOL AIF block at
+//! `0xBF801470`) and AIF-specific exports across ps2dev9.c;
+//! without it the T10K boot-mode path here only marks
+//! `using_aif` and continues on the direct DEV9 IRQ
+//! (documented deviation in the init code). No domestic
+//! SCPH-70012 target hardware exposes AIF (TOOL-only), so the
+//! `aif` cargo-feature implementation is deferred with that
+//! trigger; nothing in the default build changes.
+//!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o dev9.irx
 //! target/iop/release/prussia_iop_dev9`.

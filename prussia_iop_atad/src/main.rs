@@ -7,6 +7,16 @@
 //! Transliteration of ps2atad.c with `ATA_USE_DEV9`,
 //! `ATA_GAMESTAR_WORKAROUND`, no MWDMA, max UDMA mode 4.
 //!
+//! AIF audit (V3.14, 2026-12-15): upstream `ATA_USE_AIFDEV9`
+//! swaps the DEV9 register/DMA transport for the AIFDEV9
+//! interface (the `aifatad` variant, TOOL hardware only); the
+//! domestic build here always uses the direct DEV9 transport.
+//! Deferred with the dev9-side `aif` feature trigger (TOOL
+//! hardware absent on the SCPH-70012 target). `ata_bd`
+//! equivalence: upstream `ata_bd` is this same source built
+//! with BDM enabled — which is the default here (`ata0:`/
+//! `ata1:` BDM devices), so no separate crate is needed.
+//!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o atad.irx
 //! target/iop/release/prussia_iop_atad`.

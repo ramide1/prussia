@@ -39,6 +39,8 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - eromdrv-rs.irx    : Rust-built IOP eromdrv (prussia_iop_eromdrv, erom: expansion-ROM reader over SSBUSC dev1 with hashed directory + XOR de-obfuscation; entry reprograms dev1 base/delay and probes, restoring on failure - see crate docs)
 - adddrv-rs.irx     : Rust-built IOP adddrv (prussia_iop_adddrv, Additional ROM Driver: SSBUSC dev1 remap to 0xBE000000/delay 0x18344F + romAddDevice(1), always non-resident - see crate docs)
 - addrom2-rs.irx    : Rust-built IOP addrom2 (prussia_iop_addrom2, Additional ROM Driver 2: SSBUSC dev1 remap to 0xBE000000/delay 0x183444 + romAddDevice(2, 0xBE400000), always non-resident - see crate docs)
+- poweroff-rs.irx   : Rust-built IOP poweroff (prussia_iop_poweroff, Poweroff_Handler: CDVD intr chaining + PWROFF_IRX RPC shutdown/button-notify, poweroff v1.1 exports - see crate docs)
+- extflash-rs.irx   : Rust-built IOP extflash (prussia_iop_extflash, fls expansion-bay NAND flash over DEV9/SPD regs; entry probes CXD9611+flash cap before registering - see crate docs)
 - devfs-rs.irx      : Rust-built IOP devfs (prussia_iop_devfs, devfs: device filesystem; static pool deviation; full iomanX FSEXT table incl. ioctl2 GETDESC, see crate docs)
 - bdm-rs.irx        : Rust-built IOP bdm (prussia_iop_bdm, Block Device Manager + MBR/GPT + bd_cache/bd_defrag)
 - bdmfs_fatfs-rs.irx: Rust-built IOP bdmfs_fatfs (prussia_iop_bdmfs_fatfs, FAT12/16/32 driver; own FAT engine, exFAT read-only since V3.3; full iomanX FSEXT table with rename/lseek64/devctl-STOP/ioctl2 since V3.1 migration - see crate docs)
