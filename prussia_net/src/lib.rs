@@ -79,6 +79,9 @@ const RPC_SENDTO: i32 = 9;
 const RPC_SOCKET: i32 = 10;
 const RPC_SETCONFIG: i32 = 11;
 const RPC_GETCONFIG: i32 = 12;
+const RPC_GETHOSTBYNAME: i32 = 19;
+const RPC_DNS_SETSERVER: i32 = 20;
+const RPC_DNS_GETSERVER: i32 = 21;
 
 /// An IPv4 address in network byte order (display order).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -354,6 +357,44 @@ static mut RRECV_PKT: RRecvPkt = RRecvPkt {
     ret: 0,
     sockaddr: [0; 16],
 };
+/// `gethostbyname` hostname request buffer (256 bytes).
+#[repr(C)]
+struct HostnamePkt {
+    name: [u8; 256],
+}
+
+/// `gethostbyname_res_pkt` (`ps2ip_rpc.h`, PS2IP_DNS builds).
+#[repr(C)]
+struct HostByNameRes {
+    result: i32,
+    addrtype: i16,
+    length: i16,
+    addr: [u8; 4],
+}
+
+/// `dns_setserver_pkt` (`ps2ip_rpc.h`).
+#[repr(C)]
+struct DnsSetPkt {
+    server: [u8; 4],
+    numdns: u8,
+    pad: [u8; 3],
+}
+
+static mut HOSTNAME_PKT: HostnamePkt = HostnamePkt { name: [0; 256] };
+static mut HOSTBYNAME_RES: HostByNameRes = HostByNameRes {
+    result: 0,
+    addrtype: 0,
+    length: 0,
+    addr: [0; 4],
+};
+static mut DNS_SET_PKT: DnsSetPkt = DnsSetPkt {
+    server: [0; 4],
+    numdns: 0,
+    pad: [0; 3],
+};
+static mut DNS_GET_PKT: [u8; 4] = [0; 4];
+static mut DNS_RES: [u8; 4] = [0; 4];
+
 static mut RESULT: i32 = 0;
 static mut IP_INFO: Option<IpInfoWire> = None;
 static mut NETIF_NAME: [u8; 8] = [0; 8];
@@ -742,6 +783,80 @@ pub fn get_config(interface: &str) -> Result<IpInfo> {
         };
         map_err(client.call(RPC_GETCONFIG, send, recv))?;
         Ok(IpInfo::from_wire(wire))
+    })
+}
+
+/// Resolve a hostname to an IPv4 address via the IOP stack's
+/// stub resolver (`ps2ipc_gethostbyname` equivalent). The IOP
+/// side queries the configured DNS server (see
+/// [`dns_setserver`]); names that are already dotted quads are
+/// returned as-is by the resolver. Errors are the IOP result
+/// code (`-1` when unresolvable).
+pub fn gethostbyname(name: &str) -> Result<Ipv4Addr> {
+    with_client(|client| {
+        let pkt = unsafe { &mut *ptr::addr_of_mut!(HOSTNAME_PKT) };
+        pkt.name = [0; 256];
+        let bytes = name.as_bytes();
+        let n = core::cmp::min(bytes.len(), 255);
+        pkt.name[..n].copy_from_slice(&bytes[..n]);
+        let send = unsafe {
+            core::slice::from_raw_parts(
+                pkt as *const HostnamePkt as *const u8,
+                core::mem::size_of::<HostnamePkt>(),
+            )
+        };
+        let res = unsafe { &mut *ptr::addr_of_mut!(HOSTBYNAME_RES) };
+        res.result = 0;
+        res.length = 0;
+        let recv = unsafe {
+            core::slice::from_raw_parts_mut(
+                res as *mut HostByNameRes as *mut u8,
+                core::mem::size_of::<HostByNameRes>(),
+            )
+        };
+        map_err(client.call(RPC_GETHOSTBYNAME, send, recv))?;
+        check_result(res.result)?;
+        if res.length != 4 {
+            return Err(NetError(-1));
+        }
+        Ok(Ipv4Addr(res.addr))
+    })
+}
+
+/// Configure DNS server `numdns` (0 or 1) on the IOP stack
+/// (`ps2ipc_dns_setserver` equivalent). There is no default
+/// server: resolution fails until one is set here (the
+/// `t_ip_info` wire config has no DNS field, upstream either).
+pub fn dns_setserver(numdns: u8, server: Ipv4Addr) -> Result<()> {
+    with_client(|client| {
+        let pkt = unsafe { &mut *ptr::addr_of_mut!(DNS_SET_PKT) };
+        pkt.server = server.0;
+        pkt.numdns = numdns;
+        pkt.pad = [0; 3];
+        let send = unsafe {
+            core::slice::from_raw_parts(
+                pkt as *const DnsSetPkt as *const u8,
+                core::mem::size_of::<DnsSetPkt>(),
+            )
+        };
+        let result = unsafe { &mut *ptr::addr_of_mut!(RESULT) };
+        let recv = unsafe { core::slice::from_raw_parts_mut(result as *mut i32 as *mut u8, 4) };
+        map_err(client.call(RPC_DNS_SETSERVER, send, recv))?;
+        Ok(())
+    })
+}
+
+/// Read configured DNS server `numdns` (0.0.0.0 when unset).
+pub fn dns_getserver(numdns: u8) -> Result<Ipv4Addr> {
+    with_client(|client| {
+        let pkt = unsafe { &mut *ptr::addr_of_mut!(DNS_GET_PKT) };
+        *pkt = [0; 4];
+        pkt[0] = numdns;
+        let send = unsafe { core::slice::from_raw_parts(pkt.as_ptr(), 4) };
+        let res = unsafe { &mut *ptr::addr_of_mut!(DNS_RES) };
+        let recv = unsafe { core::slice::from_raw_parts_mut(res.as_mut_ptr(), 4) };
+        map_err(client.call(RPC_DNS_GETSERVER, send, recv))?;
+        Ok(Ipv4Addr(*res))
     })
 }
 

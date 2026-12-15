@@ -7,6 +7,12 @@
 //! rpc_server.c + rpc_client.c. The `netdev` (sceInet device
 //! ops) flavor is not ported (documented); instead the module
 //! wires itself to a modular SMAP driver when present.
+//! Decision (V3.7): the upstream `smap-netdev` flavor exists
+//! to plug SMAP into lwIP's NETIF glue for the `tcpip.irx`
+//! stack; since the lwIP port was evaluated and excluded in
+//! favor of the self-contained `ps2ips` stack (see its crate
+//! docs), there is no consumer for the netdev flavor — it
+//! reopens only if lwIP is ever ported.
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o

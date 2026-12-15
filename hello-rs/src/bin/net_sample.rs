@@ -136,6 +136,34 @@ fn main() -> ! {
         }
     }
 
+    // DNS (informational): point server 0 at the gateway, read
+    // it back, and try resolving localhost (bounded; needs a
+    // real link + DNS server to succeed).
+    match prussia_net::dns_setserver(0, info.gateway) {
+        Ok(()) => {
+            let _ = writeln!(out, "[net] dns_setserver ok");
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[net] dns_setserver failed: {:?}", e);
+        }
+    }
+    match prussia_net::dns_getserver(0) {
+        Ok(srv) => {
+            let _ = writeln!(out, "[net] dns_getserver(0) = {}", srv);
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[net] dns_getserver failed: {:?}", e);
+        }
+    }
+    match prussia_net::gethostbyname("localhost") {
+        Ok(ip) => {
+            let _ = writeln!(out, "[net] gethostbyname(localhost) = {}", ip);
+        }
+        Err(e) => {
+            let _ = writeln!(out, "[net] gethostbyname failed: {:?}", e);
+        }
+    }
+
     // Fase 1 ping-pong attempt (informational on PCSX2: needs
     // emulated SMAP link + host pcap, see header note).
     let echo_addr = SockAddrIn::new(Ipv4Addr([192, 168, 0, 152]), 31337);

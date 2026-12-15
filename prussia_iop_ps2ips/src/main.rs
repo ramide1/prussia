@@ -9,10 +9,15 @@
 //! TCP-lite stream engine — driven through the modular SMAP
 //! hook table. Documented simplifications vs lwIP: ARP
 //! misses drop the triggering frame instead of queueing,
-//! TCP close does not linger, DNS (`gethostbyname`) always
-//! fails, select waits only up to its timeout on readiness
-//! polls, and only one stack hook registration is active at
-//! a time (load either netman or ps2ips, not both).
+//! TCP close does not linger, select waits only up to its
+//! timeout on readiness polls, and only one stack hook
+//! registration is active at a time (load either netman or
+//! ps2ips, not both). DNS is a stub resolver in this crate:
+//! A records only, up to 2 configured servers (set via the
+//! `dns_setserver` RPC, no default — unset means resolution
+//! fails), a 4-entry cache honoring TTLs, and CNAME following
+//! within/across responses. AAAA is not queried (the stack
+//! is IPv4-only; the EE hostent answer is always AF_INET).
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o
@@ -241,7 +246,29 @@ struct Inner {
     smap_export: *const SmapModularExportTable,
     rests: RestsPkt,
     lwip_buffer: [u8; 64 + BUFF_SIZE],
+    /// DNS servers by index (`dns_setserver`); 0.0.0.0 = unset.
+    dns: [[u8; 4]; 2],
+    /// DNS answer cache (4 entries, hashed by name bytes).
+    dns_cache: [DnsCacheEntry; 4],
 }
+
+/// One DNS cache entry (`inserted`/`ttl` in stack ticks, 20/s).
+#[derive(Clone, Copy)]
+struct DnsCacheEntry {
+    used: bool,
+    name: [u8; 64],
+    ip: [u8; 4],
+    inserted: u32,
+    ttl_ticks: u32,
+}
+
+const DNS_CACHE_EMPTY: DnsCacheEntry = DnsCacheEntry {
+    used: false,
+    name: [0; 64],
+    ip: [0; 4],
+    inserted: 0,
+    ttl_ticks: 0,
+};
 
 const ARP_EMPTY: ArpEntry = ArpEntry {
     valid: false,
@@ -323,6 +350,8 @@ static mut DATA: Inner = Inner {
     smap_export: core::ptr::null(),
     rests: RESTS_EMPTY,
     lwip_buffer: [0; 64 + BUFF_SIZE],
+    dns: [[0; 4]; 2],
+    dns_cache: [DNS_CACHE_EMPTY; 4],
 };
 
 fn inner() -> *mut Inner {
@@ -1571,6 +1600,452 @@ fn do_send_common(buffer: *mut u8, with_to: bool) {
     }
 }
 
+// --- DNS stub resolver (cmds 19/20/21) ---
+
+/// Outcome of one DNS response parse.
+enum DnsOutcome {
+    /// A record found: (ip, ttl_secs).
+    Answer([u8; 4], u32),
+    /// CNAME redirect target (dotted, lowercase-compared later).
+    Cname([u8; 256], usize),
+    /// Definitive failure (NXDOMAIN / bad response): do not retry.
+    NoRetry,
+    /// Retryable failure (truncated/timeout handled by caller).
+    Retry,
+}
+
+/// Read a (possibly compressed) DNS name at `off` into `out`
+/// as dotted ASCII (no trailing dot). Returns (bytes_written,
+/// offset_after_name_in_original_stream) or None when malformed.
+#[inline(never)]
+fn dns_read_name(resp: *const u8, len: usize, mut off: usize, out: *mut u8) -> Option<(usize, usize)> {
+    unsafe {
+        let mut written = 0usize;
+        let mut jumped = false;
+        let mut end_off = 0usize;
+        let mut hops = 0u32;
+        loop {
+            if off >= len {
+                return None;
+            }
+            let lab = *resp.add(off);
+            if lab == 0 {
+                if !jumped {
+                    end_off = off + 1;
+                }
+                break;
+            }
+            if lab & 0xC0 == 0xC0 {
+                if off + 1 >= len || jumped {
+                    return None;
+                }
+                let ptr = (((lab & 0x3F) as usize) << 8) | (*resp.add(off + 1) as usize);
+                if ptr >= len {
+                    return None;
+                }
+                if written > 0 {
+                    if written >= 255 {
+                        return None;
+                    }
+                    *out.add(written) = b'.';
+                    written += 1;
+                }
+                if !jumped {
+                    end_off = off + 2;
+                }
+                jumped = true;
+                off = ptr;
+                hops += 1;
+                if hops > 8 {
+                    return None;
+                }
+                continue;
+            }
+            if lab & 0xC0 != 0 || lab as usize > 63 {
+                return None;
+            }
+            let ll = lab as usize;
+            if off + 1 + ll > len {
+                return None;
+            }
+            if written > 0 {
+                if written >= 255 {
+                    return None;
+                }
+                *out.add(written) = b'.';
+                written += 1;
+            }
+            if written + ll > 255 {
+                return None;
+            }
+            core::ptr::copy_nonoverlapping(resp.add(off + 1), out.add(written), ll);
+            written += ll;
+            off += 1 + ll;
+        }
+        Some((written, end_off))
+    }
+}
+
+#[inline(never)]
+fn dns_name_eq(a: *const u8, alen: usize, b: *const u8, blen: usize) -> bool {
+    if alen != blen {
+        return false;
+    }
+    let mut i = 0;
+    while i < alen {
+        let mut ca = unsafe { *a.add(i) } as u8;
+        let mut cb = unsafe { *b.add(i) } as u8;
+        if (b'A'..=b'Z').contains(&ca) {
+            ca += 32;
+        }
+        if (b'A'..=b'Z').contains(&cb) {
+            cb += 32;
+        }
+        if ca != cb {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Parse one DNS response for an A record of `qname`
+/// (following in-packet CNAME chains).
+#[inline(never)]
+fn dns_parse(resp: *const u8, len: usize, qid: u16, qname: *const u8, qlen: usize) -> DnsOutcome {
+    unsafe {
+        if len < 12 || be16(resp) != qid {
+            return DnsOutcome::Retry;
+        }
+        let flags = be16(resp.add(2));
+        if flags & 0x8000 == 0 {
+            return DnsOutcome::Retry;
+        }
+        let rcode = flags & 0x000F;
+        if rcode != 0 {
+            return DnsOutcome::NoRetry;
+        }
+        let qd = be16(resp.add(4)) as usize;
+        let an = be16(resp.add(6)) as usize;
+        let mut off = 12usize;
+        let mut scratch = [0u8; 256];
+        let mut k = 0;
+        while k < qd {
+            match dns_read_name(resp, len, off, scratch.as_mut_ptr()) {
+                Some((_, next)) => {
+                    off = next + 4;
+                }
+                None => return DnsOutcome::Retry,
+            }
+            if off > len {
+                return DnsOutcome::Retry;
+            }
+            k += 1;
+        }
+        // wanted name buffer (follows CNAME hops)
+        let mut wanted = [0u8; 256];
+        let mut wlen = core::cmp::min(qlen, 255);
+        core::ptr::copy_nonoverlapping(qname, wanted.as_mut_ptr(), wlen);
+        let mut i = 0usize;
+        let mut guard = 0u32;
+        while i < an && guard < 64 {
+            guard += 1;
+            let (olen, next) = match dns_read_name(resp, len, off, scratch.as_mut_ptr()) {
+                Some(v) => v,
+                None => return DnsOutcome::Retry,
+            };
+            off = next;
+            if off + 10 > len {
+                return DnsOutcome::Retry;
+            }
+            let rtype = be16(resp.add(off));
+            let rclass = be16(resp.add(off + 2));
+            let ttl = ((be16(resp.add(off + 4)) as u32) << 16) | be16(resp.add(off + 6)) as u32;
+            let rdlen = be16(resp.add(off + 8)) as usize;
+            let rdata = off + 10;
+            if rdata + rdlen > len {
+                return DnsOutcome::Retry;
+            }
+            let owner_match = dns_name_eq(scratch.as_ptr(), olen, wanted.as_ptr(), wlen);
+            if owner_match && rclass == 1 && rtype == 1 && rdlen == 4 {
+                let mut ip = [0u8; 4];
+                core::ptr::copy_nonoverlapping(resp.add(rdata), ip.as_mut_ptr(), 4);
+                return DnsOutcome::Answer(ip, ttl);
+            }
+            if owner_match && rtype == 5 {
+                // CNAME: retarget within this packet, or report hop
+                let mut target = [0u8; 256];
+                if let Some((tlen, _)) = dns_read_name(resp, len, rdata, target.as_mut_ptr()) {
+                    if tlen > 0 && !dns_name_eq(target.as_ptr(), tlen, wanted.as_ptr(), wlen) {
+                        wanted = target;
+                        wlen = tlen;
+                        off = rdata + rdlen;
+                        i += 1;
+                        continue;
+                    }
+                }
+            }
+            off = rdata + rdlen;
+            i += 1;
+        }
+        // No in-packet A: if the first answer was a CNAME to a
+        // different name, report the hop to re-query. (The scan
+        // above already retargets; reaching here means the A was
+        // absent — report NoRetry unless wanted changed.)
+        if wlen != qlen || !dns_name_eq(wanted.as_ptr(), wlen, qname, qlen) {
+            return DnsOutcome::Cname(wanted, wlen);
+        }
+        DnsOutcome::NoRetry
+    }
+}
+
+/// Build a DNS A query for `name` (dotted, no trailing dot
+/// required) into `out`; returns packet length or 0 if invalid.
+#[inline(never)]
+fn dns_build_query(qid: u16, name: *const u8, nlen: usize, out: *mut u8) -> usize {
+    unsafe {
+        if nlen == 0 || nlen > 255 {
+            return 0;
+        }
+        put16(out, qid);
+        put16(out.add(2), 0x0100);
+        put16(out.add(4), 1);
+        put16(out.add(6), 0);
+        put16(out.add(8), 0);
+        put16(out.add(10), 0);
+        let mut o = 12usize;
+        let mut i = 0usize;
+        while i < nlen {
+            while i < nlen && *name.add(i) == b'.' {
+                i += 1;
+            }
+            if i >= nlen {
+                break;
+            }
+            let start = i;
+            while i < nlen && *name.add(i) != b'.' {
+                let c = *name.add(i);
+                if c == 0 || c <= b' ' {
+                    return 0;
+                }
+                i += 1;
+            }
+            let ll = i - start;
+            if ll == 0 || ll > 63 {
+                return 0;
+            }
+            *out.add(o) = ll as u8;
+            o += 1;
+            core::ptr::copy_nonoverlapping(name.add(start), out.add(o), ll);
+            o += ll;
+        }
+        if o == 12 {
+            return 0;
+        }
+        *out.add(o) = 0;
+        o += 1;
+        put16(out.add(o), 1);
+        put16(out.add(o + 2), 1);
+        o + 4
+    }
+}
+
+#[inline(never)]
+fn dns_parse_ipv4_literal(name: *const u8, nlen: usize, out: *mut u8) -> bool {
+    unsafe {
+        let mut idx = 0usize;
+        let mut part = 0u32;
+        let mut digits = 0u32;
+        let mut i = 0usize;
+        while i < nlen {
+            let c = *name.add(i);
+            if c == b'.' {
+                if digits == 0 || idx >= 3 || part > 255 {
+                    return false;
+                }
+                *out.add(idx) = part as u8;
+                idx += 1;
+                part = 0;
+                digits = 0;
+            } else if c.is_ascii_digit() {
+                part = part * 10 + (c - b'0') as u32;
+                digits += 1;
+                if digits > 3 || part > 255 {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            i += 1;
+        }
+        if idx != 3 || digits == 0 || part > 255 {
+            return false;
+        }
+        *out.add(3) = part as u8;
+        true
+    }
+}
+
+/// Resolve `name` (dotted) to IPv4. Runs in RPC handler
+/// context; the stack lock is taken per socket op and dropped
+/// while sleeping between polls.
+#[inline(never)]
+fn dns_resolve(name: *const u8, nlen: usize) -> Result<[u8; 4], i32> {
+    unsafe {
+        if nlen == 0 || nlen > 255 {
+            return Err(-1);
+        }
+        // literal dotted-quad fast path (lwIP dns_gethostbyname behavior)
+        let mut lit = [0u8; 4];
+        if dns_parse_ipv4_literal(name, nlen, lit.as_mut_ptr()) {
+            return Ok(lit);
+        }
+        let d = inner();
+        // cache lookup
+        stack_lock();
+        let now = (*d).tick;
+        let mut ci = 0;
+        while ci < 4 {
+            let e = (*d).dns_cache.as_ptr().add(ci);
+            if (*e).used {
+                let elen = {
+                    let mut n = 0usize;
+                    while n < 64 && (*e).name[n] != 0 {
+                        n += 1;
+                    }
+                    n
+                };
+                if elen == nlen
+                    && dns_name_eq((*e).name.as_ptr(), elen, name, nlen)
+                    && now.wrapping_sub((*e).inserted) < (*e).ttl_ticks
+                {
+                    let ip = (*e).ip;
+                    stack_unlock();
+                    return Ok(ip);
+                }
+            }
+            ci += 1;
+        }
+        let server0 = (*d).dns[0];
+        let server1 = (*d).dns[1];
+        stack_unlock();
+        let mut servers = [[0u8; 4]; 2];
+        servers[0] = server0;
+        servers[1] = server1;
+        // allocate the query socket once (reused across hops)
+        stack_lock();
+        let fd = alloc_socket(PROTO_UDP);
+        if fd < 0 {
+            stack_unlock();
+            return Err(-1);
+        }
+        let _ = sock_bind(fd, [0; 4], 0);
+        stack_unlock();
+        let mut target = [0u8; 256];
+        let mut tlen = core::cmp::min(nlen, 255);
+        core::ptr::copy_nonoverlapping(name, target.as_mut_ptr(), tlen);
+        let mut result: Result<[u8; 4], i32> = Err(-1);
+        let mut done = false;
+        let mut sidx = 0usize;
+        while sidx < 2 && !done {
+            let server = servers[sidx];
+            sidx += 1;
+            if server == [0; 4] || (sidx == 2 && server == servers[0]) {
+                continue;
+            }
+            let mut hops = 0u32;
+            let mut attempt = 0u32;
+            while attempt < 2 && !done {
+                attempt += 1;
+                let qid = ((((*d).tick as u32) << 8) ^ 0xD0A5 ^ ((*d).ip_id as u32)) as u16;
+                let mut query = [0u8; 512];
+                let qlen = dns_build_query(qid, target.as_ptr(), tlen, query.as_mut_ptr());
+                if qlen == 0 {
+                    done = true;
+                    break;
+                }
+                stack_lock();
+                let _ = sock_send(fd, query.as_ptr(), qlen as i32, Some((server, 53)));
+                stack_unlock();
+                // poll ~1.5 s
+                let mut polls = 0u32;
+                let mut packet_done = false;
+                while polls < 150 && !packet_done {
+                    DelayThread(10_000);
+                    let mut from_ip = [0u8; 4];
+                    let mut from_port: u16 = 0;
+                    let lb = (*d).lwip_buffer.as_mut_ptr();
+                    stack_lock();
+                    let n = sock_recv(fd, lb.add(64), 1024, true, &mut from_ip, &mut from_port);
+                    stack_unlock();
+                    if n <= 0 {
+                        polls += 1;
+                        continue;
+                    }
+                    if from_ip != server || from_port != 53 {
+                        polls += 1;
+                        continue;
+                    }
+                    match dns_parse(lb.add(64), n as usize, qid, target.as_ptr(), tlen) {
+                        DnsOutcome::Answer(ip, ttl) => {
+                            // cache insert (hash by name bytes)
+                            let mut h: usize = 0;
+                            let mut k = 0usize;
+                            while k < tlen {
+                                h += *target.as_ptr().add(k) as usize;
+                                k += 1;
+                            }
+                            stack_lock();
+                            let e = (*d).dns_cache.as_mut_ptr().add(h % 4);
+                            (*e).used = true;
+                            (*e).name = [0; 64];
+                            let cn = core::cmp::min(tlen, 63);
+                            core::ptr::copy_nonoverlapping(target.as_ptr(), (*e).name.as_mut_ptr(), cn);
+                            (*e).ip = ip;
+                            (*e).inserted = (*d).tick;
+                            let ttl_capped = core::cmp::min(ttl, 3600);
+                            (*e).ttl_ticks = ttl_capped.saturating_mul(20).max(20);
+                            stack_unlock();
+                            result = Ok(ip);
+                            done = true;
+                            packet_done = true;
+                        }
+                        DnsOutcome::Cname(newt, newlen) => {
+                            if hops >= 3 || newlen == 0 {
+                                done = true;
+                            } else {
+                                hops += 1;
+                                target = newt;
+                                tlen = newlen;
+                            }
+                            packet_done = true;
+                        }
+                        DnsOutcome::NoRetry => {
+                            done = true;
+                            packet_done = true;
+                        }
+                        DnsOutcome::Retry => {
+                            polls += 1;
+                        }
+                    }
+                }
+                if done {
+                    break;
+                }
+                // timeout: next attempt (resend), then next server
+            }
+            if hops > 0 && !done {
+                // CNAME hop exhausted retries on this server: stop
+                break;
+            }
+        }
+        stack_lock();
+        let _ = sock_close_fd(fd);
+        stack_unlock();
+        result
+    }
+}
+
 extern "C" fn rpc_handler(command: i32, buffer: *mut c_void, _size: i32) -> *mut c_void {
     unsafe {
         let d = inner();
@@ -1736,8 +2211,40 @@ extern "C" fn rpc_handler(command: i32, buffer: *mut c_void, _size: i32) -> *mut
                 pkt_put_word(buf, 0, 0);
             }
             19 => {
-                // GETHOSTBYNAME: DNS not implemented
-                pkt_put_word(buf, 0, -1);
+                // GETHOSTBYNAME { hostname[256] } ->
+                // gethostbyname_res_pkt { result, addrtype, length, addr }
+                let mut nlen = 0usize;
+                while nlen < 256 && *buf.add(nlen) != 0 {
+                    nlen += 1;
+                }
+                match dns_resolve(buf, nlen) {
+                    Ok(ip) => {
+                        pkt_put_word(buf, 0, 0);
+                        // word1: h_addrtype (AF_INET=2) low, h_length (4) high
+                        pkt_put_word(buf, 1, (4 << 16) | 2);
+                        core::ptr::copy_nonoverlapping(ip.as_ptr(), buf.add(8), 4);
+                    }
+                    Err(_) => {
+                        pkt_put_word(buf, 0, -1);
+                    }
+                }
+            }
+            20 => {
+                // DNS_SETSERVER { dnsserver[4], numdns u8 }
+                let numdns = *buf.add(4) as usize;
+                if numdns < 2 {
+                    core::ptr::copy_nonoverlapping(buf, (*d).dns[numdns].as_mut_ptr(), 4);
+                }
+            }
+            21 => {
+                // DNS_GETSERVER { numdns u8 } -> { dnsserver[4] }
+                let numdns = *buf as usize;
+                let ip = if numdns < 2 {
+                    (*d).dns[numdns]
+                } else {
+                    [0; 4]
+                };
+                core::ptr::copy_nonoverlapping(ip.as_ptr(), buf, 4);
             }
             _ => {}
         }
