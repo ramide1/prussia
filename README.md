@@ -279,7 +279,8 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
 - Filesystems/CD: `ramdrv`, `fileio` (+iopheap), `cdvdman`, `cdvdfsv`,
   `cdfs`, `romdrv`, `filexio`, `devfs`, `bdm` (MBR/GPT, sector cache),
   `bdmfs_fatfs` (FAT12/16/32 + read-only exFAT), `apa`/`pfs` (read-only),
-  `fakehost`, `subfile`, `eromdrv`, `adddrv`/`addrom2`, `http`, `udptty`.
+  `fakehost`, `subfile`, `eromdrv`, `adddrv`/`addrom2`, `http`, `udptty`,
+  `netfs` (TCP file server for PC clients).
 - Audio: `libsd` (freesd SPU2 engine), `sdrdrv` (+EE callback loop),
   `audsrv`, `ps2snd`, `clearspu`, `ahx` (+EE client), `poffsim`.
 - Expansion/network/USB: `dev9`, `atad`, `hdpro_atad`, `poweroff`,

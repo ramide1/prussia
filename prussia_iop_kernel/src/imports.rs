@@ -4,7 +4,7 @@
 //! the mapping. Ordinals and table versions mirror the ps2sdk
 //! headers (`iop/system/{threadman,intrman,loadcore,sysmem}/include`).
 
-use core::ffi::{c_int, c_uint, c_void};
+use core::ffi::{c_char, c_int, c_uint, c_void};
 
 /// `iop_sys_clock_t` (thbase.h): 64-bit kernel system clock.
 #[repr(C)]
@@ -62,6 +62,39 @@ pub struct IopLibrary {
     // Export function pointers follow.
 }
 
+/// `ModuleInfo_t` (loadcore.h): one loaded module image entry.
+#[repr(C)]
+pub struct ModuleInfo {
+    /// Next module in the chain.
+    pub next: *mut ModuleInfo,
+    /// Module name.
+    pub name: *const c_char,
+    /// Version word.
+    pub version: u16,
+    /// Newer flags word.
+    pub newflags: u16,
+    /// Module id.
+    pub id: u16,
+    /// Flags word.
+    pub flags: u16,
+    /// `_start` address.
+    pub entry: u32,
+    /// `gp` value.
+    pub gp: u32,
+    /// Text segment start.
+    pub text_start: u32,
+    /// Text segment size.
+    pub text_size: u32,
+    /// Data segment size.
+    pub data_size: u32,
+    /// BSS size.
+    pub bss_size: u32,
+    /// Unused words.
+    pub unused1: u32,
+    /// Unused words.
+    pub unused2: u32,
+}
+
 /// `lc_internals_t` (loadcore.h): loader internal chains
 /// (only the leading fields are stable across versions).
 #[repr(C)]
@@ -74,6 +107,12 @@ pub struct LcInternals {
     pub mda_next: *mut c_void,
     /// Head of the module-description chain.
     pub mda_prev: *mut c_void,
+    /// Head of the module-image chain.
+    pub image_info: *mut ModuleInfo,
+    /// Loaded module count.
+    pub module_count: c_int,
+    /// Module index counter.
+    pub module_index: c_int,
 }
 
 extern "C" {
