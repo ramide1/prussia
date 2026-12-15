@@ -15,6 +15,7 @@ use core::arch::asm;
 use core::panic::PanicInfo;
 use core::{fmt, ptr};
 
+pub mod callstack;
 pub mod sio;
 
 /// A zero-sized type for printing to the EE debug console.
