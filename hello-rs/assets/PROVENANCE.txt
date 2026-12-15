@@ -66,6 +66,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - camera-rs.irx     : Rust-built IOP USB camera (prussia_iop_usb_camera, ps2cam LDD over usbd: EyeToy/VisualStream probe, register programming, isoc packet reads, RPC 0x00FD002 cmds 40-50, no export table - see crate docs)
 - audsrv-rs.irx     : Rust-built IOP audio streaming server (prussia_iop_audsrv, audsrv v1.4 over libsd/cdvdman: PCM ring buffer + block DMA with upsamplers, CDDA core0 streaming, ADPCM voice uploads, EE callback client, RPC 0x870884e, exports audsrv_* ordinals 4-29 - see crate docs)
 - clearspu-rs.irx   : Rust-built IOP one-shot SPU2 reset (prussia_iop_clearspu, clearspu v1.1: register programming + zero-buffer DMA flush, non-resident exit, no exports - see crate docs; loading on HW resets the SPU2)
+- ps2snd-rs.irx     : Rust-built IOP ps2snd server (prussia_iop_ps2snd, ps2snd v0.1: libsd proxy RPC 0x80068000 cmds 4-27/99 + ADPCM file streaming sndStream*, no export table - see crate docs)
 
 IOP variant flavors (V3.19, cargo features on the base crates; see
 tasks/iop-variants-inventory-v319.md for exact upstream deltas):
