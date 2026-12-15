@@ -19,6 +19,11 @@ mcman-imports = []
 # Off by default so the cdvdman provider crate itself can link
 # this runtime without duplicate symbols.
 cdvdman-imports = []
+# The secrman import table (Secr* library functions) for
+# consumers such as mcman/secrsif. Off by default so the
+# secrman provider crate itself can link this runtime
+# without duplicate symbols.
+secrman-imports = []
 # The bdm import table for consumers such as bdmfs_fatfs/usbhdfsd.
 # Off by default so the bdm provider crate itself can link this
 # runtime without duplicate symbols.

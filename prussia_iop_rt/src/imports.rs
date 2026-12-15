@@ -662,6 +662,7 @@ pub type McCommandHandler = extern "C" fn(i32, i32, *mut c_void) -> i32;
 /// Memory-card device-id handler (`McDevIDHandler_t`).
 pub type McDevIdHandler = extern "C" fn(i32, i32) -> i32;
 
+#[cfg(feature = "secrman-imports")]
 extern "C" {
     /// Register the card command handler (`SecrSetMcCommandHandler`,
     /// secrman ordinal 4).
@@ -672,10 +673,31 @@ extern "C" {
     /// Authenticate a memory card (`SecrAuthCard`, secrman
     /// ordinal 6); nonzero on success.
     pub fn SecrAuthCard(port: i32, slot: i32, cnum: i32) -> i32;
+    /// `SecrDiskBootHeader` (secrman ordinal 11).
+    pub fn SecrDiskBootHeader(buffer: *mut c_void, bittable: *mut c_void, psize: *mut i32) -> i32;
+    /// `SecrDiskBootBlock` (secrman ordinal 12).
+    pub fn SecrDiskBootBlock(src: *const c_void, dst: *mut c_void, size: u32) -> i32;
+    /// `SecrDownloadHeader` (secrman ordinal 14).
+    pub fn SecrDownloadHeader(
+        port: i32,
+        slot: i32,
+        buffer: *mut c_void,
+        bittable: *mut c_void,
+        psize: *mut i32,
+    ) -> i32;
+    /// `SecrDownloadBlock` (secrman ordinal 15).
+    pub fn SecrDownloadBlock(block: *const c_void, size: u32) -> i32;
+    /// `SecrDownloadGetKbit` (secrman ordinal 17).
+    pub fn SecrDownloadGetKbit(port: i32, slot: i32, kbit: *mut c_void) -> i32;
+    /// `SecrDownloadGetKc` (secrman ordinal 18).
+    pub fn SecrDownloadGetKc(port: i32, slot: i32, kc: *mut c_void) -> i32;
+    /// `SecrDownloadGetICVPS2` (secrman ordinal 19).
+    pub fn SecrDownloadGetICVPS2(icvps2: *mut c_void) -> i32;
 }
 
 // secrman import table (version 1.4): SecrSetMcCommandHandler=4,
 // SecrSetMcDevIDHandler=5, SecrAuthCard=6.
+#[cfg(feature = "secrman-imports")]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
@@ -698,6 +720,34 @@ core::arch::global_asm!(
     "SecrAuthCard:\n",
     ".word 0x03e00008\n",
     ".word 0x24000006\n",
+    ".globl SecrDiskBootHeader\n",
+    "SecrDiskBootHeader:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl SecrDiskBootBlock\n",
+    "SecrDiskBootBlock:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl SecrDownloadHeader\n",
+    "SecrDownloadHeader:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl SecrDownloadBlock\n",
+    "SecrDownloadBlock:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".globl SecrDownloadGetKbit\n",
+    "SecrDownloadGetKbit:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".globl SecrDownloadGetKc\n",
+    "SecrDownloadGetKc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000012\n",
+    ".globl SecrDownloadGetICVPS2\n",
+    "SecrDownloadGetICVPS2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000013\n",
     ".word 0, 0\n",
 );
 
@@ -1064,6 +1114,14 @@ extern "C" {
     /// Register the kelf path callback (`SetCheckKelfPathCallback`,
     /// modload ordinal 13).
     pub fn SetCheckKelfPathCallback(callback: Option<CheckKelfPathCallback>) -> ();
+    /// Register secrman's KELF boot callbacks
+    /// (`SetSecrmanCallbacks`, modload ordinal 12): card-boot-file,
+    /// disk-boot-file and loadfile-callbacks getter fn pointers.
+    pub fn SetSecrmanCallbacks(
+        card_boot_file: *mut c_void,
+        disk_boot_file: *mut c_void,
+        get_callbacks: *mut c_void,
+    ) -> ();
 }
 
 // modload import table (version 1.1): SetCheckKelfPathCallback=13.
@@ -1081,6 +1139,10 @@ core::arch::global_asm!(
     "SetCheckKelfPathCallback:\n",
     ".word 0x03e00008\n",
     ".word 0x2400000d\n",
+    ".globl SetSecrmanCallbacks\n",
+    "SetSecrmanCallbacks:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
     ".word 0, 0\n",
 );
 

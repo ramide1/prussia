@@ -25,7 +25,7 @@ mcman2000 = []
 dongleman = []
 
 [dependencies]
-prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports", "cdvdman-imports"] }
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports", "cdvdman-imports", "secrman-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
 panic-halt = "0.2"
 
