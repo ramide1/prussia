@@ -1158,6 +1158,7 @@ fn pcmcia_init(sema_attr: u32) -> i32 {
         if RegisterLibraryEntries(exp_ptr()) != 0 {
             return 1;
         }
+        let _ = RegisterLibraryEntries(modem_exp_ptr());
         0
     }
 }
@@ -1239,6 +1240,7 @@ fn expbay_init(sema_attr: u32) -> i32 {
         if RegisterLibraryEntries(exp_ptr()) != 0 {
             return 1;
         }
+        let _ = RegisterLibraryEntries(modem_exp_ptr());
         0
     }
 }
@@ -1327,11 +1329,109 @@ static mut DEV9X_DEV: IopDevice = IopDevice {
 extern "C" {
     /// `dev9` v1.9 export table (defined in asm below).
     static _exp_dev9: IrxExportTable;
+    /// `modem` v1.1 export table (defined in asm below).
+    static _exp_modem: IrxExportTable;
 }
 
 #[inline(never)]
 fn exp_ptr() -> *const IrxExportTable {
     core::hint::black_box(core::ptr::addr_of!(_exp_dev9))
+}
+
+#[inline(never)]
+fn modem_exp_ptr() -> *const IrxExportTable {
+    core::hint::black_box(core::ptr::addr_of!(_exp_modem))
+}
+
+// ---------------------------------------------------------------------
+// `modem` library provider (v1.1): modem-device registry used by
+// spduart (and PPP stacks). The ps2sdk tree ships no modem export
+// table (the BIOS ROM dev9 registers it); provided here so our
+// dev9 replacement is a drop-in for modem consumers. Layout
+// mirrors the usual _start/_retonly/_exit/_retonly header with
+// RegisterDevice at ordinal 4. Registry semantics (append at
+// tail, -1 on duplicate/missing) are inferred from the linked
+// list fields in sceModemOps_t.
+
+static mut MODEM_HEAD: *mut prussia_iop_rt::imports::ModemOps = core::ptr::null_mut();
+
+#[inline(never)]
+fn modem_head_get() -> *mut prussia_iop_rt::imports::ModemOps {
+    unsafe { *core::ptr::addr_of!(MODEM_HEAD) }
+}
+
+#[inline(never)]
+fn modem_head_set(v: *mut prussia_iop_rt::imports::ModemOps) {
+    unsafe { *core::ptr::addr_of_mut!(MODEM_HEAD) = v };
+}
+
+/// `sceModemRegisterDevice` (modem ordinal 4).
+#[no_mangle]
+pub extern "C" fn sceModemRegisterDevice(ops: *mut prussia_iop_rt::imports::ModemOps) -> i32 {
+    if ops.is_null() {
+        return -1;
+    }
+    let mut flags: i32 = 0;
+    let mut rc: i32 = 0;
+    unsafe {
+        CpuSuspendIntr(&mut flags);
+        let mut cur = modem_head_get();
+        let mut tail: *mut prussia_iop_rt::imports::ModemOps = core::ptr::null_mut();
+        while !cur.is_null() {
+            if cur == ops {
+                rc = -1;
+                break;
+            }
+            tail = cur;
+            cur = (*cur).forw;
+        }
+        if rc == 0 {
+            (*ops).forw = core::ptr::null_mut();
+            (*ops).back = tail;
+            if tail.is_null() {
+                modem_head_set(ops);
+            } else {
+                (*tail).forw = ops;
+            }
+        }
+        CpuResumeIntr(flags);
+    }
+    rc
+}
+
+/// `sceModemUnregisterDevice` (modem ordinal 5).
+#[no_mangle]
+pub extern "C" fn sceModemUnregisterDevice(ops: *mut prussia_iop_rt::imports::ModemOps) -> i32 {
+    if ops.is_null() {
+        return -1;
+    }
+    let mut flags: i32 = 0;
+    let mut rc: i32 = -1;
+    unsafe {
+        CpuSuspendIntr(&mut flags);
+        let mut cur = modem_head_get();
+        while !cur.is_null() {
+            if cur == ops {
+                let fw = (*cur).forw;
+                let bk = (*cur).back;
+                if bk.is_null() {
+                    modem_head_set(fw);
+                } else {
+                    (*bk).forw = fw;
+                }
+                if !fw.is_null() {
+                    (*fw).back = bk;
+                }
+                (*cur).forw = core::ptr::null_mut();
+                (*cur).back = core::ptr::null_mut();
+                rc = 0;
+                break;
+            }
+            cur = (*cur).forw;
+        }
+        CpuResumeIntr(flags);
+    }
+    rc
 }
 
 /// Empty export slot (`_retonly`).
@@ -1452,5 +1552,26 @@ core::arch::global_asm!(
     ".word dev9RegisterPostDmaCb\n",
     ".word dev9ControlPIO3\n",
     ".word dev9LED2Ctl\n",
+    ".word 0\n",
+);
+
+// modem v1.1 export table (provider for spduart/PPP stacks; the
+// ps2sdk tree does not ship this table — BIOS dev9 registers it).
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_modem\n",
+    "_exp_modem:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"modem\\0\\0\\0\"\n",
+    ".word _start\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word sceModemRegisterDevice\n",
+    ".word sceModemUnregisterDevice\n",
     ".word 0\n",
 );

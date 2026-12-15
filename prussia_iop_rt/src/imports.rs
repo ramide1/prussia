@@ -2467,6 +2467,92 @@ core::arch::global_asm!(
     ".word 0, 0\n",
 );
 
+/// Modem device operations (`sceModemOps_t`, modem.h): the
+/// doubly-linked registry node a modem driver (e.g. spduart)
+/// fills in and registers. Function slots are raw addresses here
+/// (the PPP/stack consumer dereferences them through its own
+/// typed view); offsets/sizes mirror the C struct exactly.
+#[repr(C)]
+pub struct ModemOps {
+    /// Next registered device.
+    pub forw: *mut ModemOps,
+    /// Previous registered device.
+    pub back: *mut ModemOps,
+    /// Module name.
+    pub module_name: *const u8,
+    /// Vendor name.
+    pub vendor_name: *const u8,
+    /// Device name.
+    pub device_name: *const u8,
+    /// Bus type (`sceModemBus_*`).
+    pub bus_type: u8,
+    /// Bus location bytes.
+    pub bus_loc: [u8; 31],
+    /// Protocol version.
+    pub prot_ver: u16,
+    /// Implementation version.
+    pub impl_ver: u16,
+    /// Driver-private data (`userdata` for the ops below).
+    pub priv_: *mut c_void,
+    /// Event flag id owned by the upper layer (0 until set).
+    pub evfid: i32,
+    /// Receive buffer length reported to the upper layer.
+    pub rcv_len: i32,
+    /// Send buffer space reported to the upper layer.
+    pub snd_len: i32,
+    /// `start(priv, flags)` address.
+    pub start: usize,
+    /// `stop(priv, flags)` address.
+    pub stop: usize,
+    /// `recv(priv, ptr, len)` address.
+    pub recv: usize,
+    /// `send(priv, ptr, len)` address.
+    pub send: usize,
+    /// `control(priv, code, ptr, len)` address.
+    pub control: usize,
+    /// Reserved words.
+    pub reserved: [usize; 4],
+}
+
+const _: () = assert!(core::mem::size_of::<ModemOps>() == 108);
+const _: () = assert!(core::mem::offset_of!(ModemOps, start) == 72);
+const _: () = assert!(core::mem::offset_of!(ModemOps, control) == 88);
+
+#[cfg(feature = "modem-imports")]
+extern "C" {
+    /// `sceModemRegisterDevice` (modem ordinal 4).
+    pub fn sceModemRegisterDevice(ops: *mut ModemOps) -> i32;
+    /// `sceModemUnregisterDevice` (modem ordinal 5).
+    pub fn sceModemUnregisterDevice(ops: *mut ModemOps) -> i32;
+}
+
+// modem import table (version 1.1): sceModemRegisterDevice=4,
+// sceModemUnregisterDevice=5. The provider table layout follows
+// the usual _start/_retonly/_exit/_retonly header used by ps2sdk
+// export tables (provided by prussia_iop_dev9 here, since the
+// ps2sdk tree does not ship the BIOS modem registration).
+#[cfg(feature = "modem-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_modem\n",
+    "_imp_modem:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"modem\\0\\0\\0\"\n",
+    ".globl sceModemRegisterDevice\n",
+    "sceModemRegisterDevice:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl sceModemUnregisterDevice\n",
+    "sceModemUnregisterDevice:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".word 0, 0\n",
+);
+
 /// SIF command header (`SifCmdHeader_t`, sifcmd-common.h).
 #[repr(C)]
 pub struct SifCmdHeader {

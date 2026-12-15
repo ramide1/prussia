@@ -46,6 +46,11 @@ libsd-imports = []
 # default so the dev9 provider crate itself can link this
 # runtime without duplicate symbols.
 dev9-imports = []
+# The modem import table (sceModemRegisterDevice/UnregisterDevice)
+# for consumers such as spduart. Provided by prussia_iop_dev9.
+# Off by default so the dev9 provider crate itself can link this
+# runtime without duplicate symbols.
+modem-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.
