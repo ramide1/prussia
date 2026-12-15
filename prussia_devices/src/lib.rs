@@ -7,6 +7,8 @@
 #![no_std]
 #![deny(missing_docs)]
 
+/// AHX music player client (over the IOP AHX RPC server).
+pub mod ahx;
 /// USB camera client (libps2cam).
 pub mod camera;
 pub mod cdvd;
