@@ -1,15 +1,21 @@
 //! `rmman` IOP remote-control manager (ps2sdk
 //! `iop/input/rmman` port, Academic Free License 2.0
-//! upstream): the *original* variant (IRX `rmman` v1.16,
-//! not the `BUILDING_RMMAN2`/`RMMANX` CDVD-based flavours).
-//! Polls the IR receiver plugged into a pad port over
-//! rsio2man once per vblank (`sio2_rm_transfer_init` +
-//! `sio2_transfer`), and DMAs a 128-byte state frame per
-//! open port/slot to the EE buffer supplied at
-//! `rmmanOpen`, alternating two slots. RPC service
-//! `0x80000C00`; commands dispatch on the in-packet
-//! `command` field (INIT=3, CLOSE=4, OPEN=5, VERSION=7,
-//! END=1), exactly upstream.
+//! upstream): the *original* variant (IRX `rmman` v1.16)
+//! by default; the `rmman2` cargo feature builds the
+//! `BUILDING_RMMAN2` flavor (IRX `rmman2` v2.4, CDVD
+//! SCMD backend, SID `0x80000C01`). The `RMMANX` flavor
+//! is excluded (PSX `dvr_misc:` device, V3.20).
+//! Original flavor: polls the IR receiver plugged into a
+//! pad port over rsio2man once per vblank
+//! (`sio2_rm_transfer_init` + `sio2_transfer`), and DMAs
+//! a 128-byte state frame per open port/slot to the EE
+//! buffer supplied at `rmmanOpen`, alternating two
+//! slots. RPC service `0x80000C00`; commands dispatch
+//! on the in-packet `command` field (INIT=3, CLOSE=4,
+//! OPEN=5, VERSION=7, END=1), exactly upstream. The
+//! rmman2 flavor polls via Mechacon SCMD 0x1E instead
+//! (1 port / 1 slot, `rmEEData2` layout, sequential
+//! command numbers plus REMOTE2_6=6 via SCMD 0x20).
 //!
 //! Exports (`rmman` v1.1): `rmmanInit` (4), `rmmanOpen`
 //! (5), `rmmanClose` (6), `rmmanEnd` (7).
@@ -57,19 +63,43 @@ use prussia_iop_rt::imports::{
     sceSifSetRpcQueue, IrxExportTable, SifDmaTransfer, SifRpcDataQueue, SifRpcFunc,
     SifRpcServerData,
 };
+#[cfg(feature = "rmman2")]
+use prussia_iop_rt::imports::sceCdApplySCmd;
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
+#[cfg(feature = "rmman2")]
+irx_id!("rmman2", 2, 4);
+#[cfg(not(feature = "rmman2"))]
 irx_id!("rmman", 1, 16);
 
-/// `RMMAN_RPC_ID`.
+/// `RMMAN_RPC_ID` / `RMMAN2_RPC_ID`.
+#[cfg(feature = "rmman2")]
+const RM_RPC_ID: i32 = 0x8000_0C01u32.cast_signed();
+#[cfg(not(feature = "rmman2"))]
 const RM_RPC_ID: i32 = 0x8000_0C00u32.cast_signed();
 
-/// RPC commands (`RMMAN_RPCFUNC_*`).
+/// RPC commands (`RMMAN_RPCFUNC_*`): original numbering
+/// (END=1, INIT=3, CLOSE=4, OPEN=5, VERSION=7); the
+/// RMMAN2 numbering is sequential plus REMOTE2_6=6.
 const RPCFUNC_END: i32 = 1;
+#[cfg(feature = "rmman2")]
+const RPCFUNC_INIT: i32 = 2;
+#[cfg(not(feature = "rmman2"))]
 const RPCFUNC_INIT: i32 = 3;
+#[cfg(feature = "rmman2")]
+const RPCFUNC_CLOSE: i32 = 3;
+#[cfg(not(feature = "rmman2"))]
 const RPCFUNC_CLOSE: i32 = 4;
+#[cfg(feature = "rmman2")]
+const RPCFUNC_OPEN: i32 = 4;
+#[cfg(not(feature = "rmman2"))]
 const RPCFUNC_OPEN: i32 = 5;
+#[cfg(feature = "rmman2")]
+const RPCFUNC_VERSION: i32 = 5;
+#[cfg(not(feature = "rmman2"))]
 const RPCFUNC_VERSION: i32 = 7;
+#[cfg(feature = "rmman2")]
+const RPCFUNC_REMOTE2_6: i32 = 6;
 
 /// Per-port eventflag bits.
 const EF_EXIT_THREAD: u32 = 1;
@@ -77,7 +107,13 @@ const EF_EXIT_THREAD_DONE: u32 = 2;
 const EF_CLOSE_PORT: u32 = 4;
 const EF_CLOSE_PORT_DONE: u32 = 8;
 
+#[cfg(feature = "rmman2")]
+const RM_MAX_PORT: usize = 1;
+#[cfg(feature = "rmman2")]
+const RM_MAX_SLOT: usize = 1;
+#[cfg(not(feature = "rmman2"))]
 const RM_MAX_PORT: usize = 2;
+#[cfg(not(feature = "rmman2"))]
 const RM_MAX_SLOT: usize = 4;
 
 /// `RM_STATE_*`.
@@ -102,14 +138,28 @@ const THREAD_STACK: u32 = 0x800;
 /// `WEF_AND | WEF_CLEAR`.
 const WEF_AND_CLEAR: i32 = 0x10;
 
-/// `struct rmEEData` (librm-common.h), 48 bytes.
+/// `struct rmEEData` (librm-common.h), 48 bytes; the
+/// RMMAN2 flavor swaps the tail to `rmEEData2`
+/// (data, connected, state, unused, frame).
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct RmEeData {
     data: [u8; 32],
-    frame: u32,
-    unused: u32,
+    #[cfg(feature = "rmman2")]
     connected: u32,
+    #[cfg(feature = "rmman2")]
+    state: u32,
+    #[cfg(feature = "rmman2")]
+    unused: u32,
+    #[cfg(feature = "rmman2")]
+    frame: u32,
+    #[cfg(not(feature = "rmman2"))]
+    frame: u32,
+    #[cfg(not(feature = "rmman2"))]
+    unused: u32,
+    #[cfg(not(feature = "rmman2"))]
+    connected: u32,
+    #[cfg(not(feature = "rmman2"))]
     state: u32,
 }
 
@@ -125,6 +175,7 @@ impl RmEeData {
     }
 }
 
+#[cfg(not(feature = "rmman2"))]
 /// `struct _sio2_dma_arg`, 12 bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -134,6 +185,7 @@ struct Sio2DmaArg {
     count: i32,
 }
 
+#[cfg(not(feature = "rmman2"))]
 impl Sio2DmaArg {
     const fn new() -> Self {
         Self {
@@ -144,6 +196,7 @@ impl Sio2DmaArg {
     }
 }
 
+#[cfg(not(feature = "rmman2"))]
 /// `sio2_transfer_data_t` (sio2man.h), 148 bytes.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -162,8 +215,10 @@ struct TransferData {
     out_dma: Sio2DmaArg,
 }
 
+#[cfg(not(feature = "rmman2"))]
 const _: () = assert!(core::mem::size_of::<TransferData>() == 148);
 
+#[cfg(not(feature = "rmman2"))]
 impl TransferData {
     const fn new() -> Self {
         Self {
@@ -183,27 +238,39 @@ impl TransferData {
     }
 }
 
-/// `struct RmData` (upstream, non-RMMAN2 layout).
+/// `struct RmData` (upstream layout; RMMAN2 drops the
+/// sio2/task fields).
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct RmData {
     ee_data: RmEeData,
+    #[cfg(not(feature = "rmman2"))]
     unused1: u32,
+    #[cfg(not(feature = "rmman2"))]
     in_buffer: [u8; 32],
     out_buffer: [u8; 32],
     state: u32,
     req_state: u32,
     frame: u32,
     ee_buffer: *mut u8,
+    #[cfg(not(feature = "rmman2"))]
     port: i32,
+    #[cfg(not(feature = "rmman2"))]
     slot: i32,
+    #[cfg(not(feature = "rmman2"))]
     current_task: u32,
+    #[cfg(not(feature = "rmman2"))]
     counter: u32,
+    #[cfg(not(feature = "rmman2"))]
     power_mode: u32,
+    #[cfg(not(feature = "rmman2"))]
     closed: u32,
     connected: u32,
+    #[cfg(not(feature = "rmman2"))]
     event_flag_id: i32,
+    #[cfg(not(feature = "rmman2"))]
     unused2: u32,
+    #[cfg(not(feature = "rmman2"))]
     sio2_data: TransferData,
 }
 
@@ -211,22 +278,33 @@ impl RmData {
     const fn new() -> Self {
         Self {
             ee_data: RmEeData::new(),
+            #[cfg(not(feature = "rmman2"))]
             unused1: 0,
+            #[cfg(not(feature = "rmman2"))]
             in_buffer: [0; 32],
             out_buffer: [0; 32],
             state: 0,
             req_state: 0,
             frame: 0,
             ee_buffer: core::ptr::null_mut(),
+            #[cfg(not(feature = "rmman2"))]
             port: 0,
+            #[cfg(not(feature = "rmman2"))]
             slot: 0,
+            #[cfg(not(feature = "rmman2"))]
             current_task: 0,
+            #[cfg(not(feature = "rmman2"))]
             counter: 0,
+            #[cfg(not(feature = "rmman2"))]
             power_mode: 0,
+            #[cfg(not(feature = "rmman2"))]
             closed: 0,
             connected: 0,
+            #[cfg(not(feature = "rmman2"))]
             event_flag_id: 0,
+            #[cfg(not(feature = "rmman2"))]
             unused2: 0,
+            #[cfg(not(feature = "rmman2"))]
             sio2_data: TransferData::new(),
         }
     }
@@ -396,26 +474,34 @@ pub extern "C" fn rmmanOpen(port: i32, slot: i32, buffer: *mut c_void) -> i32 {
         let status = *(*d).port_status.as_ptr().add(port as usize);
         if (status >> slot) & 1 == 0 {
             let p = rm_at(port as usize, slot as usize);
-            (*p).port = port;
-            (*p).slot = slot;
             (*p).state = STATE_EXECCMD;
             (*p).req_state = RSTATE_COMPLETE;
             (*p).ee_buffer = buffer as *mut u8;
-            (*p).current_task = TASK_QUERY;
-            (*p).counter = 0;
-            let ev = prussia_iop_kernel::eventflag::IopEvent {
-                attr: 2, // EA_MULTI
-                option: 0,
-                bits: 0,
-            };
-            let ef = CreateEventFlag(&ev as *const _ as *const c_void);
-            (*p).event_flag_id = ef;
-            if ef != 0 {
-                (*p).power_mode = 0;
+            #[cfg(not(feature = "rmman2"))]
+            {
+                (*p).port = port;
+                (*p).slot = slot;
+                (*p).current_task = TASK_QUERY;
+                (*p).counter = 0;
+                let ev = prussia_iop_kernel::eventflag::IopEvent {
+                    attr: 2, // EA_MULTI
+                    option: 0,
+                    bits: 0,
+                };
+                let ef = CreateEventFlag(&ev as *const _ as *const c_void);
+                (*p).event_flag_id = ef;
+                if ef != 0 {
+                    (*p).power_mode = 0;
+                    *(*d).port_status.as_mut_ptr().add(port as usize) |= 1 << slot;
+                    1
+                } else {
+                    0
+                }
+            }
+            #[cfg(feature = "rmman2")]
+            {
                 *(*d).port_status.as_mut_ptr().add(port as usize) |= 1 << slot;
                 1
-            } else {
-                0
             }
         } else {
             0
@@ -433,7 +519,14 @@ pub extern "C" fn rmmanClose(port: i32, slot: i32) -> i32 {
         let d = data();
         let status = *(*d).port_status.as_ptr().add(port as usize);
         if (status >> slot) & 1 != 0 {
+            #[cfg(feature = "rmman2")]
+            {
+                *(*d).port_status.as_mut_ptr().add(port as usize) ^= 1 << slot;
+                return 1;
+            }
+            #[cfg(not(feature = "rmman2"))]
             let p = rm_at(port as usize, slot as usize);
+            #[cfg(not(feature = "rmman2"))]
             if (*p).state != STATE_FINDRM {
                 SetEventFlag((*p).event_flag_id, EF_EXIT_THREAD);
                 let mut bits: u32 = 0;
@@ -523,16 +616,23 @@ extern "C" fn main_thread(_arg: *mut c_void) {
                     let status = *(*d).port_status.as_ptr().add(port);
                     if (status >> slot) & 1 != 0 {
                         let p = rm_at(port, slot);
-                        let mut pinfo = EventInfo::new();
-                        ReferEventFlagStatus(
-                            (*p).event_flag_id,
-                            &mut pinfo as *mut EventInfo as *mut c_void,
-                        );
-                        if pinfo.curr_bits == EF_CLOSE_PORT {
-                            (*p).power_mode = 3;
-                            (*p).closed = if init_remote(p) != 0 { 1 } else { 0 };
-                            SetEventFlag((*p).event_flag_id, EF_CLOSE_PORT_DONE);
-                        } else {
+                        #[cfg(not(feature = "rmman2"))]
+                        {
+                            let mut pinfo = EventInfo::new();
+                            ReferEventFlagStatus(
+                                (*p).event_flag_id,
+                                &mut pinfo as *mut EventInfo as *mut c_void,
+                            );
+                            if pinfo.curr_bits == EF_CLOSE_PORT {
+                                (*p).power_mode = 3;
+                                (*p).closed = if init_remote(p) != 0 { 1 } else { 0 };
+                                SetEventFlag((*p).event_flag_id, EF_CLOSE_PORT_DONE);
+                            } else {
+                                handle_tasks(p);
+                            }
+                        }
+                        #[cfg(feature = "rmman2")]
+                        {
                             handle_tasks(p);
                         }
                     }
@@ -544,6 +644,15 @@ extern "C" fn main_thread(_arg: *mut c_void) {
     }
 }
 
+#[cfg(feature = "rmman2")]
+unsafe fn handle_tasks(p: *mut RmData) -> i32 {
+    // RMMAN2: no task machine, just poll + DMA (upstream).
+    (*p).connected = poll_remote(p) as u32;
+    dma_send_ee(p);
+    1
+}
+
+#[cfg(not(feature = "rmman2"))]
 unsafe fn handle_tasks(p: *mut RmData) -> i32 {
     match (*p).current_task {
         TASK_QUERY => {
@@ -583,6 +692,7 @@ unsafe fn handle_tasks(p: *mut RmData) -> i32 {
     1
 }
 
+#[cfg(not(feature = "rmman2"))]
 unsafe fn find_remote(p: *mut RmData) -> i32 {
     init_find_rm_cmd(p);
     if rm_execute(p) != 0 {
@@ -606,6 +716,7 @@ unsafe fn find_remote(p: *mut RmData) -> i32 {
     }
 }
 
+#[cfg(not(feature = "rmman2"))]
 unsafe fn init_find_rm_cmd(p: *mut RmData) -> i32 {
     let port = (*p).port as usize;
     let td = core::ptr::addr_of_mut!((*p).sio2_data);
@@ -633,11 +744,32 @@ unsafe fn init_find_rm_cmd(p: *mut RmData) -> i32 {
     1
 }
 
+#[cfg(feature = "rmman2")]
+unsafe fn poll_remote(p: *mut RmData) -> i32 {
+    // RMMAN2 upstream: Mechacon SCMD 0x1E poll.
+    let mut rmbuf = [0u8; 16];
+    if sceCdApplySCmd(0x1E, core::ptr::null(), 0, rmbuf.as_mut_ptr() as *mut c_void) == 0
+        || rmbuf[0] & 0x80 != 0
+    {
+        (*p).state = STATE_DISCONN;
+        return 0;
+    }
+    let mut i = 0usize;
+    while i < 4 {
+        *(*p).out_buffer.as_mut_ptr().add(i) = rmbuf[1 + i];
+        i += 1;
+    }
+    (*p).state = STATE_STABLE;
+    1
+}
+
+#[cfg(not(feature = "rmman2"))]
 unsafe fn poll_remote(p: *mut RmData) -> i32 {
     init_poll_rm_cmd(p);
     (rm_execute(p) > 0) as i32
 }
 
+#[cfg(not(feature = "rmman2"))]
 unsafe fn init_poll_rm_cmd(p: *mut RmData) -> i32 {
     *(*p).in_buffer.as_mut_ptr() = 0x61;
     *(*p).in_buffer.as_mut_ptr().add(1) = 0x04;
@@ -649,6 +781,7 @@ unsafe fn init_poll_rm_cmd(p: *mut RmData) -> i32 {
     1
 }
 
+#[cfg(not(feature = "rmman2"))]
 unsafe fn rm_execute(p: *mut RmData) -> i32 {
     let td = core::ptr::addr_of_mut!((*p).sio2_data);
     prussia_iop_rt::imports::sio2_rm_transfer_init();
@@ -663,6 +796,7 @@ unsafe fn rm_execute(p: *mut RmData) -> i32 {
     }
 }
 
+#[cfg(not(feature = "rmman2"))]
 unsafe fn handle_rm_task_failed(p: *mut RmData) -> i32 {
     if (*p).counter + 1 < 10 {
         (*p).counter += 1;
@@ -701,11 +835,13 @@ unsafe fn dma_send_ee(p: *mut RmData) -> i32 {
     (id > 0) as i32
 }
 
+#[cfg(not(feature = "rmman2"))]
 unsafe fn init_remote(p: *mut RmData) -> i32 {
     init_init_rm_cmd(p);
     (rm_execute(p) > 0) as i32
 }
 
+#[cfg(not(feature = "rmman2"))]
 unsafe fn init_init_rm_cmd(p: *mut RmData) -> i32 {
     *(*p).in_buffer.as_mut_ptr() = 0x61;
     *(*p).in_buffer.as_mut_ptr().add(1) = 0x06;
@@ -720,18 +856,88 @@ unsafe fn init_init_rm_cmd(p: *mut RmData) -> i32 {
 
 // ---- RPC server ----
 
+/// Result word of the packet: offset 12 in the v1 packet
+/// (`cmd1.result`), offset 4 in the RMMAN2 packet
+/// (`cmd2.result`, our `port` field position).
+#[inline(never)]
+unsafe fn pkt_result(p: *mut RmRpcPacket) -> *mut i32 {
+    #[cfg(feature = "rmman2")]
+    {
+        core::ptr::addr_of_mut!((*p).port)
+    }
+    #[cfg(not(feature = "rmman2"))]
+    {
+        core::ptr::addr_of_mut!((*p).result)
+    }
+}
+
+/// Data pointer of the packet: offset 16 (v1 `cmd1.data`)
+/// or offset 8 (RMMAN2 `cmd2.data`).
+#[inline(never)]
+unsafe fn pkt_data(p: *mut RmRpcPacket) -> *mut c_void {
+    #[cfg(feature = "rmman2")]
+    {
+        *((p as *const u8).add(8) as *const *mut c_void)
+    }
+    #[cfg(not(feature = "rmman2"))]
+    {
+        (*p).data
+    }
+}
+
+#[cfg(feature = "rmman2")]
+#[inline(never)]
+fn rmman_remote2_6(res: *mut u8) -> i32 {
+    let mut scmdbuf = [0u8; 16];
+    if unsafe {
+        sceCdApplySCmd(
+            0x20,
+            core::ptr::null(),
+            0,
+            scmdbuf.as_mut_ptr() as *mut c_void,
+        )
+    } != 0
+        && scmdbuf[0] & 0x80 == 0
+    {
+        unsafe { *res = scmdbuf[1] };
+        return 1;
+    }
+    0
+}
+
 extern "C" fn rpc_handler(_fno: i32, buffer: *mut c_void, _len: i32) -> *mut c_void {
     unsafe {
         let packet = buffer as *mut RmRpcPacket;
         match (*packet).command {
-            RPCFUNC_END => (*packet).result = rmmanEnd(),
-            RPCFUNC_INIT => (*packet).result = rmmanInit(),
-            RPCFUNC_CLOSE => (*packet).result = rmmanClose((*packet).port, (*packet).slot),
-            RPCFUNC_OPEN => {
-                (*packet).result =
-                    rmmanOpen((*packet).port, (*packet).slot, (*packet).data)
+            RPCFUNC_END => *pkt_result(packet) = rmmanEnd(),
+            RPCFUNC_INIT => *pkt_result(packet) = rmmanInit(),
+            RPCFUNC_CLOSE => {
+                #[cfg(feature = "rmman2")]
+                {
+                    *pkt_result(packet) = rmmanClose(0, 0);
+                }
+                #[cfg(not(feature = "rmman2"))]
+                {
+                    *pkt_result(packet) = rmmanClose((*packet).port, (*packet).slot);
+                }
             }
-            RPCFUNC_VERSION => (*packet).result = rmman_version(),
+            RPCFUNC_OPEN => {
+                #[cfg(feature = "rmman2")]
+                {
+                    *pkt_result(packet) = rmmanOpen(0, 0, pkt_data(packet));
+                }
+                #[cfg(not(feature = "rmman2"))]
+                {
+                    *pkt_result(packet) =
+                        rmmanOpen((*packet).port, (*packet).slot, pkt_data(packet));
+                }
+            }
+            RPCFUNC_VERSION => *pkt_result(packet) = rmman_version(),
+            #[cfg(feature = "rmman2")]
+            RPCFUNC_REMOTE2_6 => {
+                let res = (packet as *mut u8).add(8);
+                *pkt_result(packet) = rmman_remote2_6(res);
+            }
             _ => {}
         }
         buffer
@@ -791,7 +997,30 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
     }
 }
 
-// rmman v1.1 export table (upstream exports.tab).
+// rmman v1.1 export table (upstream exports.tab). The
+// rmman2 flavor only renames the table.
+#[cfg(feature = "rmman2")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_rmman\n",
+    "_exp_rmman:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"rmman2\\0\\0\"\n",
+    ".word _start\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word rmmanInit\n",
+    ".word rmmanOpen\n",
+    ".word rmmanClose\n",
+    ".word rmmanEnd\n",
+    ".word 0\n",
+);
+#[cfg(not(feature = "rmman2"))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",

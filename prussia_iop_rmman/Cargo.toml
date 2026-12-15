@@ -8,8 +8,17 @@ edition = "2018"
 description = "Rust IOP remote-control manager (rmman v1.16 over rsio2man, ps2sdk iop/input/rmman port)"
 license = "MIT OR Apache-2.0"
 
+[features]
+# Default flavor: original rmman v1.16 over rsio2man.
+default = ["rsio2"]
+rsio2 = ["prussia_iop_rt/sio2-imports"]
+# rmman2 flavor (BUILDING_RMMAN2, DVD Player 3.10 base): CDVD
+# SCMD backend instead of sio2 transfers. Build with
+# `--no-default-features --features rmman2`.
+rmman2 = ["prussia_iop_rt/cdvdman-imports"]
+
 [dependencies]
-prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports"] }
+prussia_iop_rt = { path = "../prussia_iop_rt" }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
 panic-halt = "0.2"
 

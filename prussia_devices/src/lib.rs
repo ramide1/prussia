@@ -19,6 +19,8 @@ pub mod mc_rpc;
 pub mod keyboard;
 /// Multitap client (libmtap over the mtapman RPC servers).
 pub mod multitap;
+/// Remote-control client for the rmman2 flavor (librm type-2).
+pub mod remote2;
 /// Remote-control client (librm over the rmman RPC).
 pub mod remote;
 /// USB mouse client (libmouse over the PS2Mouse LDD server).
