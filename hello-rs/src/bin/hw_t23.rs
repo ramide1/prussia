@@ -126,7 +126,7 @@ fn main() -> ! {
     };
 
     // Phase 1: full Display::init (upstream vu1 dims) + GIF fill GREEN.
-    let display = Display::init(fb, VideoMode::Ntsc);
+    let display = Display::init(fb, VideoMode::NTSC);
     mark("p1 init done");
     display.clear_finish_flag();
     let mut packet = Packet::new();

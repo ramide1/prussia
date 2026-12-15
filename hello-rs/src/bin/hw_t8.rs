@@ -64,7 +64,7 @@ fn main() -> ! {
         }
     };
     mark(&io, "fc-open");
-    let mut mode = VideoMode::Ntsc;
+    let mut mode = VideoMode::NTSC;
     match io2.open("rom0:ROMVER", O_RDONLY) {
         Ok(mut f) => {
             mark(&io, "fc-open ok");
@@ -74,7 +74,7 @@ fn main() -> ! {
                 Ok(n) => {
                     let _ = writeln!(prussia_debug::EEOut, "[hw_t8] romver n={} b={:?}", n, buf);
                     if n == 8 && buf[4] == b'E' {
-                        mode = VideoMode::Pal;
+                        mode = VideoMode::PAL;
                     }
                 }
                 Err(_) => say("romver read err"),

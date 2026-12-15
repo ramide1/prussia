@@ -131,10 +131,7 @@ impl Screen {
         me.say(title);
         me.sayf(format_args!(
             "VIDEO MODE {} (AUTO)",
-            match video_mode {
-                VideoMode::Pal => "PAL",
-                VideoMode::Ntsc => "NTSC",
-            }
+            if video_mode == VideoMode::PAL { "PAL" } else { "NTSC" }
         ));
         me
     }

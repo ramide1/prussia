@@ -153,7 +153,7 @@ fn main() -> ! {
     delay_ms(2000);
 
     // Phase C: full reset path (control).
-    let _display = Display::init(fb, VideoMode::Ntsc);
+    let _display = Display::init(fb, VideoMode::NTSC);
     mark("reset-init");
     env_and_green(&mut sender, &fb);
     mark(if wait_finish_bounded() { "reset finish ok" } else { "reset finish TIMEOUT" });

@@ -173,7 +173,7 @@ fn main() -> ! {
     };
 
     // Phase 1: PAL init + GREEN fill.
-    let display = Display::init(fb, VideoMode::Pal);
+    let display = Display::init(fb, VideoMode::PAL);
     log_regs("after PAL init:");
     display.clear_finish_flag();
     let mut packet = Packet::new();
@@ -188,7 +188,7 @@ fn main() -> ! {
     delay_ms(5000);
 
     // Phase 2: NTSC init + BLUE fill.
-    let display = Display::init(fb, VideoMode::Ntsc);
+    let display = Display::init(fb, VideoMode::NTSC);
     log_regs("after NTSC init:");
     display.clear_finish_flag();
     let mut packet = Packet::new();

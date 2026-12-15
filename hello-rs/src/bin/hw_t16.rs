@@ -116,7 +116,7 @@ fn main() -> ! {
         },
         None => prussia_kernel::exit(3),
     };
-    let display = Display::init(fb, VideoMode::Ntsc);
+    let display = Display::init(fb, VideoMode::NTSC);
     mark("post-displayinit");
 
     mark("pre-green");

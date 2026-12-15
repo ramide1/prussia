@@ -135,7 +135,7 @@ fn main() -> ! {
         },
         None => prussia_kernel::exit(3),
     };
-    let _display = Display::init(fb, VideoMode::Ntsc);
+    let _display = Display::init(fb, VideoMode::NTSC);
     mark("post-displayinit");
     snap_regs("init");
 

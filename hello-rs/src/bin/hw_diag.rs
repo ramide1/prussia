@@ -154,10 +154,7 @@ fn main() -> ! {
                 let _ = write!(
                     s,
                     "S7 VIDEO MODE {}",
-                    match mode {
-                        VideoMode::Pal => "PAL",
-                        VideoMode::Ntsc => "NTSC",
-                    }
+                    if mode == VideoMode::PAL { "PAL" } else { "NTSC" }
                 );
                 stage(s.as_str());
             }

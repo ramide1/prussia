@@ -7,16 +7,125 @@ use prussia_kernel::handlers::{
 };
 use prussia_kernel::Result as KernelResult;
 
-/// TV system for `SetGsCrt` (graph_mode table mode codes 2=NTSC, 3=PAL).
+/// GS video mode: one row of ps2sdk's `graph_mode` table
+/// (`{x, y, width, height, mode}`), where `mode` is the `SetGsCrt`
+/// mode code. NTSC/PAL are the domestic defaults; the HDTV and VGA
+/// rows are programmed exactly as upstream (kernel mode tables),
+/// but need a display/encoder path that accepts them (component
+/// or VGA-capable output) — composite AV will not lock to them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum VideoMode {
-    /// NTSC interlaced (mode code 2).
-    Ntsc,
-    /// PAL interlaced (mode code 3).
-    Pal,
+pub struct VideoMode {
+    x: u64,
+    y: u64,
+    width: u64,
+    height: u64,
+    crt_code: i16,
 }
 
 impl VideoMode {
+    /// NTSC (mode code 0x02).
+    pub const NTSC: Self = Self { x: 652, y: 26, width: 2560, height: 224, crt_code: 0x02 };
+    /// PAL (mode code 0x03).
+    pub const PAL: Self = Self { x: 680, y: 37, width: 2560, height: 256, crt_code: 0x03 };
+    /// HDTV 480p (mode code 0x50).
+    pub const HDTV_480P: Self = Self { x: 232, y: 35, width: 1440, height: 480, crt_code: 0x50 };
+    /// HDTV 576p (mode code 0x53; needs kernel/BIOS >= 2.20, see
+    /// [`Display::init_with`]).
+    pub const HDTV_576P: Self = Self { x: 320, y: 64, width: 1312, height: 576, crt_code: 0x53 };
+    /// HDTV 720p (mode code 0x52).
+    pub const HDTV_720P: Self = Self { x: 420, y: 40, width: 1280, height: 720, crt_code: 0x52 };
+    /// HDTV 1080i (mode code 0x51; always interlaced).
+    pub const HDTV_1080I: Self = Self { x: 300, y: 120, width: 1920, height: 540, crt_code: 0x51 };
+    /// VGA 640x480@60 (mode code 0x1a).
+    pub const VGA_640_60: Self = Self { x: 280, y: 18, width: 1280, height: 480, crt_code: 0x1a };
+    /// VGA 640x480@72 (mode code 0x1b).
+    pub const VGA_640_72: Self = Self { x: 330, y: 18, width: 1280, height: 480, crt_code: 0x1b };
+    /// VGA 640x480@75 (mode code 0x1c).
+    pub const VGA_640_75: Self = Self { x: 360, y: 18, width: 1280, height: 480, crt_code: 0x1c };
+    /// VGA 640x480@85 (mode code 0x1d).
+    pub const VGA_640_85: Self = Self { x: 260, y: 18, width: 1280, height: 480, crt_code: 0x1d };
+    /// VGA 800x600@56 (mode code 0x2a).
+    pub const VGA_800_56: Self = Self { x: 450, y: 25, width: 1600, height: 600, crt_code: 0x2a };
+    /// VGA 800x600@60 (mode code 0x2b).
+    pub const VGA_800_60: Self = Self { x: 465, y: 25, width: 1600, height: 600, crt_code: 0x2b };
+    /// VGA 800x600@72 (mode code 0x2c).
+    pub const VGA_800_72: Self = Self { x: 465, y: 25, width: 1600, height: 600, crt_code: 0x2c };
+    /// VGA 800x600@75 (mode code 0x2d).
+    pub const VGA_800_75: Self = Self { x: 510, y: 25, width: 1600, height: 600, crt_code: 0x2d };
+    /// VGA 800x600@85 (mode code 0x2e).
+    pub const VGA_800_85: Self = Self { x: 500, y: 25, width: 1600, height: 600, crt_code: 0x2e };
+    /// VGA 1024x768@60 (mode code 0x3b).
+    pub const VGA_1024_60: Self = Self { x: 580, y: 30, width: 2048, height: 768, crt_code: 0x3b };
+    /// VGA 1024x768@72 (mode code 0x3c).
+    pub const VGA_1024_72: Self = Self { x: 266, y: 30, width: 1024, height: 768, crt_code: 0x3c };
+    /// VGA 1024x768@75 (mode code 0x3d).
+    pub const VGA_1024_75: Self = Self { x: 330, y: 30, width: 1024, height: 768, crt_code: 0x3d };
+    /// VGA 1024x768@85 (mode code 0x3e).
+    pub const VGA_1024_85: Self = Self { x: 290, y: 30, width: 1024, height: 768, crt_code: 0x3e };
+    /// VGA 1280x1024@60 (mode code 0x4a).
+    pub const VGA_1280_60: Self = Self { x: 350, y: 40, width: 1280, height: 1024, crt_code: 0x4a };
+    /// VGA 1280x1024@75 (mode code 0x4b).
+    pub const VGA_1280_75: Self = Self { x: 350, y: 40, width: 1280, height: 1024, crt_code: 0x4b };
+
+    /// Custom mode row (same fields as the table entries).
+    pub const fn new(x: u64, y: u64, width: u64, height: u64, crt_code: i16) -> Self {
+        Self { x, y, width, height, crt_code }
+    }
+
+    /// Mode by `SetGsCrt` code (0x02 NTSC, 0x03 PAL, 0x50-0x53 HDTV,
+    /// 0x1a-0x4b VGA); `None` for unknown codes.
+    pub fn from_crt_code(code: i16) -> Option<Self> {
+        Some(match code {
+            0x02 => Self::NTSC,
+            0x03 => Self::PAL,
+            0x50 => Self::HDTV_480P,
+            0x53 => Self::HDTV_576P,
+            0x52 => Self::HDTV_720P,
+            0x51 => Self::HDTV_1080I,
+            0x1a => Self::VGA_640_60,
+            0x1b => Self::VGA_640_72,
+            0x1c => Self::VGA_640_75,
+            0x1d => Self::VGA_640_85,
+            0x2a => Self::VGA_800_56,
+            0x2b => Self::VGA_800_60,
+            0x2c => Self::VGA_800_72,
+            0x2d => Self::VGA_800_75,
+            0x2e => Self::VGA_800_85,
+            0x3b => Self::VGA_1024_60,
+            0x3c => Self::VGA_1024_72,
+            0x3d => Self::VGA_1024_75,
+            0x3e => Self::VGA_1024_85,
+            0x4a => Self::VGA_1280_60,
+            0x4b => Self::VGA_1280_75,
+            _ => return None,
+        })
+    }
+
+    /// X offset from the mode table.
+    pub const fn x(self) -> u64 {
+        self.x
+    }
+
+    /// Y offset from the mode table (non-interlaced basis).
+    pub const fn y(self) -> u64 {
+        self.y
+    }
+
+    /// Mode width in GS units (2559 max display width basis).
+    pub const fn width(self) -> u64 {
+        self.width
+    }
+
+    /// Mode height (non-interlaced basis).
+    pub const fn height(self) -> u64 {
+        self.height
+    }
+
+    /// `SetGsCrt` mode code (second syscall argument).
+    pub const fn crt_code(self) -> i16 {
+        self.crt_code
+    }
+
     /// Console region video mode (ps2sdk `graph_get_region`
     /// equivalent): reads `rom0:ROMVER` and returns PAL when the
     /// region byte (index 4) is `'E'`, NTSC otherwise (including
@@ -24,29 +133,15 @@ impl VideoMode {
     /// leaves the TV without sync (black screen) on real hardware.
     pub fn for_console() -> Self {
         let Ok(io) = prussia_fileio::FileIo::init() else {
-            return VideoMode::Ntsc;
+            return Self::NTSC;
         };
         let Ok(mut f) = io.open("rom0:ROMVER", prussia_fileio::O_RDONLY) else {
-            return VideoMode::Ntsc;
+            return Self::NTSC;
         };
         let mut buf = [0u8; 8];
         match f.read(&mut buf) {
-            Ok(8) if buf[4] == b'E' => VideoMode::Pal,
-            _ => VideoMode::Ntsc,
-        }
-    }
-
-    fn crt_code(self) -> i16 {
-        match self {
-            VideoMode::Ntsc => 2,
-            VideoMode::Pal => 3,
-        }
-    }
-    // graph_mode table entries: {x, y, width, height}
-    fn table(self) -> (u64, u64, u64, u64) {
-        match self {
-            VideoMode::Ntsc => (652, 26, 2560, 224),
-            VideoMode::Pal => (680, 37, 2560, 256),
+            Ok(8) if buf[4] == b'E' => Self::PAL,
+            _ => Self::NTSC,
         }
     }
 }
@@ -155,11 +250,41 @@ fn sync_p() {
     }
 }
 
+/// Whether the BIOS/kernel version (`rom0:ROMVER` leading number,
+/// upstream `strtol`) predates 2.20; 576p is downgraded to PAL then,
+/// exactly as in `graph_set_mode`.
+fn bios_before_220() -> bool {
+    let Ok(io) = prussia_fileio::FileIo::init() else {
+        return false;
+    };
+    let Ok(mut f) = io.open("rom0:ROMVER", prussia_fileio::O_RDONLY) else {
+        return false;
+    };
+    let mut buf = [0u8; 16];
+    let Ok(n) = f.read(&mut buf) else {
+        return false;
+    };
+    let mut ver: u32 = 0;
+    let mut any = false;
+    for &b in &buf[..n] {
+        if b.is_ascii_digit() {
+            ver = ver * 10 + (b - b'0') as u32;
+            any = true;
+        } else {
+            break;
+        }
+    }
+    any && ver < 220
+}
+
 /// GS display state (single output configuration, flicker filter on,
 /// like `graph_initialize`).
 pub struct Display {
     framebuffer: Framebuffer,
     filter: bool,
+    mode: VideoMode,
+    interlace: bool,
+    frame_mode: bool,
 }
 
 impl Display {
@@ -167,37 +292,61 @@ impl Display {
     /// interlaced FIELD, screen geometry, black bgcolor, framebuffer
     /// (filtered), output enabled.
     pub fn init(framebuffer: Framebuffer, mode: VideoMode) -> Self {
-        let (dx0, dy0, dw, dh_mode) = mode.table();
+        Self::init_with(framebuffer, mode, true, false)
+    }
+
+    /// Full `graph_set_mode` equivalent: like [`Display::init`] but
+    /// with explicit interlace/frame selection (upstream ffmd:
+    /// 0 = FIELD, 1 = FRAME). Upstream rules mirrored: 1080i is
+    /// forced interlaced; the flicker filter is disabled for
+    /// non-interlaced modes; 576p downgrades to PAL when the BIOS
+    /// predates 2.20 (checked via `rom0:ROMVER`, like upstream).
+    /// Passing FRAME (1) while geometry assumes FIELD doubling (or
+    /// vice versa) loses TV sync on real hardware (black screen;
+    /// PCSX2 tolerates both).
+    pub fn init_with(framebuffer: Framebuffer, mode: VideoMode, interlace: bool, frame_mode: bool) -> Self {
+        let mut mode = mode;
+        let mut interlace = interlace;
+        if mode.crt_code() == 0x53 && bios_before_220() {
+            mode = VideoMode::PAL;
+        }
+        if mode.crt_code() == 0x51 {
+            interlace = true;
+        }
         // Reset GS.
         regs::write_reg(regs::REG_CSR, 1 << 9);
         regs::write_reg(regs::REG_CSR, regs::set_csr_zero());
         prussia_kernel::gs_put_imr(0x7700);
         sync_p();
         unsafe { core::arch::asm!("nop", options(nostack, nomem)) };
-        // interlace=1, ffmd=0 (GRAPH_MODE_FIELD; FRAME is 1),
-        // flicker filter on (graph_initialize). Passing FRAME (1)
-        // here while set_screen uses FIELD geometry doubling loses
-        // TV sync on real hardware (black screen; PCSX2 tolerates).
-        prussia_kernel::set_gs_crt(1, mode.crt_code(), 0);
+        prussia_kernel::set_gs_crt(interlace as i16, mode.crt_code(), frame_mode as i16);
         let display = Self {
             framebuffer,
-            filter: true,
+            filter: interlace,
+            mode,
+            interlace,
+            frame_mode,
         };
-        display.set_screen(0, 0, mode, dx0, dy0, dw, dh_mode);
+        display.set_screen(0, 0);
         display.set_bgcolor(0, 0, 0);
         display.set_framebuffer_filtered(&framebuffer);
         display.enable_output();
         display
     }
 
-    fn set_screen(&self, x: u32, y: u32, _mode: VideoMode, dx0: u64, dy0: u64, dw: u64, dh_mode: u64) {
+    fn set_screen(&self, x: u32, y: u32) {
         let fb = self.framebuffer;
+        let (mut dy, mut dh) = (self.mode.y(), self.mode.height());
+        let dw = self.mode.width();
         // Interlaced + FIELD: double Y offset (minus 1) and mode height.
-        let dy = (dy0 - 1) * 2 + y as u64;
-        let dh = dh_mode * 2;
+        if self.interlace && !self.frame_mode {
+            dy = (dy - 1) * 2;
+            dh *= 2;
+        }
+        dy += y as u64;
         let magh = core::cmp::max(1, dw / fb.width as u64);
         let magv = core::cmp::max(1, dh / fb.height as u64);
-        let dx = dx0 + x as u64;
+        let dx = self.mode.x() + x as u64;
         let d1 = regs::set_display(
             dx,
             dy,

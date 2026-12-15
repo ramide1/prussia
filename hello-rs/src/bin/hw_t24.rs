@@ -100,7 +100,7 @@ fn main() -> ! {
     };
 
     // Phase 1: Display::init first, sender after.
-    let display = Display::init(fb, VideoMode::Ntsc);
+    let display = Display::init(fb, VideoMode::NTSC);
     mark("p1 init done");
     let mut sender = match GifSender::new() {
         Some(s) => s,
