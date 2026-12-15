@@ -64,6 +64,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - http-rs.irx        : Rust-built IOP ps2http (prussia_iop_http, read-only HTTP/1.0 filesystem over the ps2ip socket exports; static handle pool instead of AllocSysMemory - see crate docs)
 - mx4sio_bd-rs.irx   : Rust-built IOP mx4sio_bd (prussia_iop_mx4sio_bd, SD-over-SIO2 BDM driver via sio2man hook; runtime CRC7 instead of ROM table, CSD decoded by byte offsets - see crate docs)
 - mx4sio_bd_mini-rs.irx: Rust-built IOP mx4sio_bd, mini flavor (prussia_iop_mx4sio_bd --features mini: diagnostics compiled out, upstream MINI_DRIVER)
+- usbmload-rs.irx    : Rust-built IOP usbmload (prussia_iop_usbmload, USB module autoloader LDD + sceUsbml* exports; argv packing deviation documented in crate docs)
 - mcserv-rs.irx      : Rust-built IOP mcserv (prussia_iop_mcserv, XMCSERV RPC layer over the mcman library imports)
 - mcman-rs.irx       : Rust-built IOP mcman (prussia_iop_mcman, XMCMAN exports + mcsio2 layer + PS1/PS2 filesystem layers + cluster cache + mc0:/mc1: ioman devices)
 - usbd-rs.irx       : Rust-built IOP usbd (prussia_iop_usbd, OHCI USB host controller + hub/device enumeration + sceUsbd API; srxfixup black_box callback helpers, see crate docs)

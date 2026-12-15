@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "prussia_iop_usbmload"
+version = "0.1.0"
+authors = ["Dan Ravensson <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP usbmload (USB module autoloader LDD, ps2sdk iop/usb/usbmload port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["usbd-imports"] }
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false

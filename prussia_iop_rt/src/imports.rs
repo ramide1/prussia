@@ -1225,7 +1225,45 @@ core::arch::global_asm!(
 /// so report its card port/slot.
 pub type CheckKelfPathCallback = extern "C" fn(*const u8, *mut i32, *mut i32) -> i32;
 
+/// `ModuleStatus` (xmodload.h): module status snapshot.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ModuleStatus {
+    /// Module name.
+    pub name: [u8; 56],
+    /// Version word.
+    pub version: u16,
+    /// Flags word.
+    pub flags: u16,
+    /// Module id.
+    pub id: i32,
+    /// Entry address.
+    pub entry_addr: u32,
+    /// GP value.
+    pub gp_value: u32,
+    /// Text address.
+    pub text_addr: u32,
+    /// Text size.
+    pub text_size: u32,
+    /// Data size.
+    pub data_size: u32,
+    /// BSS size.
+    pub bss_size: u32,
+    /// Reserved words.
+    pub lreserve: [u32; 2],
+}
+
 extern "C" {
+    /// Load and start a module (`LoadStartModule`, modload
+    /// ordinal 7).
+    pub fn LoadStartModule(name: *const u8, arglen: i32, args: *const u8, result: *mut i32) -> i32;
+    /// Query module status (`ReferModuleStatus`, xmodload
+    /// ordinal 17).
+    pub fn ReferModuleStatus(modid: i32, status: *mut ModuleStatus) -> i32;
+    /// Stop a module (`StopModule`, ordinal 20).
+    pub fn StopModule(modid: i32, arglen: i32, args: *const u8, result: *mut i32) -> i32;
+    /// Unload a module (`UnloadModule`, ordinal 21).
+    pub fn UnloadModule(modid: i32) -> i32;
     /// Register the kelf path callback (`SetCheckKelfPathCallback`,
     /// modload ordinal 13).
     pub fn SetCheckKelfPathCallback(callback: Option<CheckKelfPathCallback>) -> ();
@@ -1250,6 +1288,22 @@ core::arch::global_asm!(
     ".short 0x0101\n",
     ".short 0\n",
     ".ascii \"modload\\0\"\n",
+    ".globl LoadStartModule\n",
+    "LoadStartModule:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl ReferModuleStatus\n",
+    "ReferModuleStatus:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".globl StopModule\n",
+    "StopModule:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000014\n",
+    ".globl UnloadModule\n",
+    "UnloadModule:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000015\n",
     ".globl SetCheckKelfPathCallback\n",
     "SetCheckKelfPathCallback:\n",
     ".word 0x03e00008\n",
