@@ -11,6 +11,11 @@ license = "MIT OR Apache-2.0"
 # sio2man provider crate itself (which defines those symbols as
 # exports) can link this runtime without duplicate symbols.
 sio2-imports = []
+# The xsio2man v1.2 import table (SDK 1.4-era ordinals) for
+# consumers built against the old SIO2MAN (mtapman-1400
+# flavor). Mutually exclusive with `sio2-imports` in
+# practice: enable only one table per binary.
+sio2-imports-v1 = []
 # The mcman v2.3 import table (Mc* library functions) for
 # consumers such as mcserv. Off by default so the mcman
 # provider crate itself can link without duplicate symbols.

@@ -69,6 +69,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - ps2snd-rs.irx     : Rust-built IOP ps2snd server (prussia_iop_ps2snd, ps2snd v0.1: libsd proxy RPC 0x80068000 cmds 4-27/99 + ADPCM file streaming sndStream*, no export table - see crate docs)
 - dongleman-rs.irx  : Rust-built IOP mcman dongleman flavor (prussia_iop_mcman --features dongleman: BUILDING_DONGLEMAN delta only - module name dongleman + mcman_getcnum=0xF - see tasks/mc-extras-audit-v312.md)
 - xfromserv-rs.irx  : Rust-built IOP mcserv xfromserv flavor (prussia_iop_mcserv --features xfromserv: SID 0x80000480, xfrmserv v3.1, xfromsrv export table - see tasks/mc-extras-audit-v312.md)
+- mtapman1400-rs.irx: Rust-built IOP multitap manager 1400 flavor (prussia_iop_mtapman --no-default-features --features mtapman1400: identical code, xsio2man v1.2 import table sio2-imports-v1)
 - secrman-rs.irx    : Rust-built IOP security core (prussia_iop_secrman, secrman_special v1.4: card auth/decrypt via registered mcman handlers + Mechacon SCMD 0x80-0x98, KELF boot/download exports 4-19, modload callbacks - see tasks/security-secr-audit-v313.md)
 - secrsif-rs.irx    : Rust-built IOP secr transport (prussia_iop_secrsif, secrsif v1.2: 7 RPC servers 0x80000A01-07 wrapping secrman exports, dummy export table)
 - sec_checker-rs.irx: Rust-built IOP Sec_Checker daemon (prussia_iop_sec_checker, periodic McDetectCard2 loop thread, no exports)

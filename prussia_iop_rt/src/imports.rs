@@ -654,6 +654,121 @@ core::arch::global_asm!(
     ".word 0, 0\n",
 );
 
+#[cfg(feature = "sio2-imports-v1")]
+extern "C" {
+    /// `sio2_stat70_get2` (xsio2man v1.2 ordinal 34).
+    pub fn sio2_stat70_get2() -> u32;
+    /// `sio2_pad_transfer_init2` (xsio2man v1.2 ordinal 46).
+    pub fn sio2_pad_transfer_init2() -> ();
+    /// `sio2_mc_transfer_init2` (xsio2man v1.2 ordinal 47).
+    pub fn sio2_mc_transfer_init2() -> ();
+    /// `sio2_mtap_transfer_init` (xsio2man v1.2 ordinal 48).
+    pub fn sio2_mtap_transfer_init() -> ();
+    /// `sio2_transfer2` (xsio2man v1.2 ordinal 49); argument
+    /// is an opaque `sio2_transfer_data_t`.
+    pub fn sio2_transfer2(td: *mut c_void) -> i32;
+    /// `sio2_transfer_reset2` (xsio2man v1.2 ordinal 50).
+    pub fn sio2_transfer_reset2() -> ();
+    /// Register the multitap change-slot callback
+    /// (`sio2_mtap_change_slot_set`, xsio2man v1.2 ordinal 51).
+    pub fn sio2_mtap_change_slot_set(cb: Option<MtapChangeSlotCb>) -> ();
+    /// Register the multitap slot-max callback
+    /// (`sio2_mtap_get_slot_max_set`, xsio2man v1.2 ordinal 52).
+    pub fn sio2_mtap_get_slot_max_set(cb: Option<MtapGetSlotMaxCb>) -> ();
+    /// Register the second multitap slot-max callback
+    /// (`sio2_mtap_get_slot_max2_set`, xsio2man v1.2 ordinal 53).
+    pub fn sio2_mtap_get_slot_max2_set(cb: Option<MtapGetSlotMaxCb>) -> ();
+    /// Register the multitap slot-update callback
+    /// (`sio2_mtap_update_slots_set`, xsio2man v1.2 ordinal 54).
+    pub fn sio2_mtap_update_slots_set(cb: Option<MtapUpdateSlotsCb>) -> ();
+    /// `sio2_mtap_change_slot` (xsio2man v1.2 ordinal 55).
+    pub fn sio2_mtap_change_slot(arg: *mut i32) -> i32;
+    /// `sio2_mtap_get_slot_max` (xsio2man v1.2 ordinal 56).
+    pub fn sio2_mtap_get_slot_max(port: i32) -> i32;
+    /// `sio2_mtap_get_slot_max2` (xsio2man v1.2 ordinal 57).
+    pub fn sio2_mtap_get_slot_max2(port: i32) -> i32;
+    /// `sio2_mtap_update_slots` (xsio2man v1.2 ordinal 58).
+    pub fn sio2_mtap_update_slots() -> ();
+}
+
+// xsio2man import table (version 1.2, SDK 1.4): stat70_get2=34,
+// pad_transfer_init2=46, mc_transfer_init2=47,
+// mtap_transfer_init=48, transfer2=49, reset2=50,
+// change_slot_set=51, get_slot_max_set=52, get_slot_max2_set=53,
+// update_slots_set=54, change_slot=55, get_slot_max=56,
+// get_slot_max2=57, update_slots=58. Ordinals are the v1.2 export
+// indices (`I_*` in xsio2man.h); consumed by the mtapman-1400
+// flavor (built without SIO2MAN_V2).
+#[cfg(feature = "sio2-imports-v1")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_sio2man\n",
+    "_imp_sio2man:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0102\n",
+    ".short 0\n",
+    ".ascii \"sio2man\\0\\0\"\n",
+    ".globl sio2_stat70_get2\n",
+    "sio2_stat70_get2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000022\n",
+    ".globl sio2_pad_transfer_init2\n",
+    "sio2_pad_transfer_init2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400002e\n",
+    ".globl sio2_mc_transfer_init2\n",
+    "sio2_mc_transfer_init2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400002f\n",
+    ".globl sio2_mtap_transfer_init\n",
+    "sio2_mtap_transfer_init:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000030\n",
+    ".globl sio2_transfer2\n",
+    "sio2_transfer2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000031\n",
+    ".globl sio2_transfer_reset2\n",
+    "sio2_transfer_reset2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000032\n",
+    ".globl sio2_mtap_change_slot_set\n",
+    "sio2_mtap_change_slot_set:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000033\n",
+    ".globl sio2_mtap_get_slot_max_set\n",
+    "sio2_mtap_get_slot_max_set:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000034\n",
+    ".globl sio2_mtap_get_slot_max2_set\n",
+    "sio2_mtap_get_slot_max2_set:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000035\n",
+    ".globl sio2_mtap_update_slots_set\n",
+    "sio2_mtap_update_slots_set:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000036\n",
+    ".globl sio2_mtap_change_slot\n",
+    "sio2_mtap_change_slot:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000037\n",
+    ".globl sio2_mtap_get_slot_max\n",
+    "sio2_mtap_get_slot_max:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000038\n",
+    ".globl sio2_mtap_get_slot_max2\n",
+    "sio2_mtap_get_slot_max2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000039\n",
+    ".globl sio2_mtap_update_slots\n",
+    "sio2_mtap_update_slots:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400003a\n",
+    ".word 0, 0\n",
+);
+
 /// Memory-card command handler signature registered with secrman
 /// (`McCommandHandler_t` in ps2sdk `secrman.h`); the transfer
 /// argument is an opaque `sio2_transfer_data_t`.

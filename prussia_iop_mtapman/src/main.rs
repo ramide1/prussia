@@ -16,6 +16,13 @@
 //! `mtapPortOpen` (4), `mtapPortClose` (5),
 //! `mtapGetSlotNumber` (6), `mtapChangeSlot` (7).
 //!
+//! The `mtapman1400` cargo feature builds the upstream
+//! `mtapman-1400` flavor (`MTAPMAN_BUILDING_XMTAPMAN_V2=0`):
+//! identical code, but the sio2 imports resolve through
+//! the xsio2man v1.2 table (feature `sio2-imports-v1` in
+//! `prussia_iop_rt`). Build it with
+//! `--no-default-features --features mtapman1400`.
+//!
 //! Faithfully preserved upstream quirks (documented):
 //! - `mtapChangeSlot` checks the *requested* slot word
 //!   `data[port] < 0` (not the result word `data[port+4]`),
