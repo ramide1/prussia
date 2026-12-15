@@ -647,6 +647,10 @@ extern "C" {
     pub fn sceCdStandby() -> i32;
     /// `sceCdRead` (cdvdman ordinal 6).
     pub fn sceCdRead(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32;
+    /// `sceCdReadDVDV` (cdvdman ordinal 20). Upstream ps2sdk's
+    /// exports.tab leaves slot 20 as `_retzero`, so this resolves
+    /// to a zero return against ps2sdk-derived cdvdman builds.
+    pub fn sceCdReadDVDV(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32;
     /// `sceCdSeek` (cdvdman ordinal 7).
     pub fn sceCdSeek(lbn: u32) -> i32;
     /// `sceCdGetError` (cdvdman ordinal 8).
@@ -855,6 +859,10 @@ core::arch::global_asm!(
     "sceCdIntToPos:\n",
     ".word 0x03e00008\n",
     ".word 0x24000011\n",
+    ".globl sceCdReadDVDV\n",
+    "sceCdReadDVDV:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000014\n",
     ".globl sceCdRI\n",
     "sceCdRI:\n",
     ".word 0x03e00008\n",
