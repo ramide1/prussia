@@ -25,6 +25,13 @@
 //! go straight to disc), read-retry accounting and decryption
 //! (`sceCdDecSet` is a no-op in the non-DNAS build upstream too),
 //! and `sceCdReadChain`'s chained DMA (sequential reads).
+//! Streaming (`sceCdSt*`) runs internally over Read0 instead of
+//! upstream's `cdvdstm` backend module (devctl `cdrom_stm:`),
+//! so `cdvdstm.irx` itself is not ported (documented V3.6
+//! deviation; the EE-visible streaming service is the same).
+//! The registered power-off callback is stored, queryable via
+//! `sceCdSC(-26)` and invoked from the interrupt handler,
+//! upstream-faithfully (consumed by `poffsim`).
 //! The `CDVD_VARIANT_DNAS` ID/GUID paths (`sceCdReadGUID`,
 //! `sceCdReadModelID`, `sceCdReadDiskID`,
 //! `sceCdDoesUniqueKeyExist`, DNAS `sceCdDecSet`) are implemented
@@ -305,6 +312,10 @@ struct Inner {
     ee_rpc_fno: i32,
     dec_state: bool,
     dec_shift: u8,
+    /// Registered power-off callback (`g_cdvdman_power_off_callback`,
+    /// as raw address; 0 = none) and its userdata.
+    poff_cb: u32,
+    poff_userdata: u32,
     st_bufmax: u32,
     st_bankmax: u32,
     st_lsn: u32,
@@ -379,6 +390,8 @@ static mut DATA: Inner = Inner {
     ee_rpc_fno: 0,
     dec_state: false,
     dec_shift: 0,
+    poff_cb: 0,
+    poff_userdata: 0,
     st_bufmax: 0,
     st_bankmax: 0,
     st_lsn: 0,
@@ -569,9 +582,16 @@ extern "C" fn intrh_cdrom(_userdata: *mut c_void) -> i32 {
         }
         if reason & 0x04 != 0 {
             wr8(REG_PWOFF, 0x04);
-            // power-off-ready event (upstream intrh_cdrom sets
-            // evfid bit 4; cdvdfsv's poffloop waits on it).
+            // power-off interrupt (upstream intrh_cdrom): set
+            // evfid bits 4+0x10 (cdvdfsv's poffloop waits on
+            // them) and invoke the registered callback.
             let _ = iSetEventFlag((*d).intr_evfid, 0x04);
+            let _ = iSetEventFlag((*d).intr_evfid, 0x10);
+            if (*d).poff_cb != 0 {
+                let cb: extern "C" fn(*mut c_void) =
+                    core::mem::transmute::<u32, extern "C" fn(*mut c_void)>((*d).poff_cb);
+                cb((*d).poff_userdata as *mut c_void);
+            }
         }
         if reason & 0x08 != 0 {
             wr8(REG_PWOFF, 0x08);
@@ -2016,6 +2036,15 @@ pub extern "C" fn sceCdSC(code: i32, param: *mut i32) -> i32 {
                 }
                 (*d).stream_flag
             }
+            -26 => {
+                // poffsim query: *param = callback, return userdata (upstream 0xFFFFFFE6)
+                let mut state: i32 = 0;
+                CpuSuspendIntr(&mut state);
+                *param = (*d).poff_cb as i32;
+                let ud = (*d).poff_userdata as i32;
+                CpuResumeIntr(state);
+                ud
+            }
             _ => 0,
         }
     }
@@ -2334,8 +2363,17 @@ pub extern "C" fn sceCdPOffCallback(
     userdata: *mut c_void,
 ) -> *mut c_void {
     unsafe {
-        let _ = func;
-        userdata
+        let d = data();
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        let old_cb = (*d).poff_cb;
+        (*d).poff_cb = match func {
+            Some(f) => f as usize as u32,
+            None => 0,
+        };
+        (*d).poff_userdata = userdata as u32;
+        CpuResumeIntr(state);
+        old_cb as *mut c_void
     }
 }
 
