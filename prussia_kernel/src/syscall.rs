@@ -141,7 +141,10 @@ pub(crate) const NR_DELETE_EVENT_FLAG: i32 = 0x51;
 /// `SetEventFlag`
 pub(crate) const NR_SET_EVENT_FLAG: i32 = 0x52;
 /// `iSetEventFlag`
-pub(crate) const NR_I_SET_EVENT_FLAG: i32 = -0x53;
+// ps2sdk's syscallnr.h defines __NR_iSetEventFlag as positive 0x53
+// (unlike other i-variants); the EE kernel dispatches it as the
+// interrupt-context variant, so match the header value exactly.
+pub(crate) const NR_I_SET_EVENT_FLAG: i32 = 0x53;
 /// `SetOsdConfigParam`
 pub(crate) const NR_SET_OSD_CONFIG_PARAM: i32 = 0x4a;
 /// `GetOsdConfigParam`
