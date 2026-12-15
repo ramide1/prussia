@@ -275,15 +275,16 @@ impl Display {
 
     /// Wait for the next vertical sync (CSR VSINT poll, as graph_wait_vsync).
     pub fn wait_vsync(&self) {
-        let csr = regs::read_reg(regs::REG_CSR);
-        regs::write_reg(regs::REG_CSR, csr | (csr & 8));
+        // Write only the VSINT clear bit (1-to-clear): a full CSR
+        // read-back write — as in same-purpose ps2sdk helpers —
+        // would also clear a FINISH flag that landed meanwhile.
+        regs::write_reg(regs::REG_CSR, 8);
         while regs::read_reg(regs::REG_CSR) & 8 == 0 {}
     }
 
     /// Wait for the next horizontal sync (CSR HSINT poll).
     pub fn wait_hsync(&self) {
-        let csr = regs::read_reg(regs::REG_CSR);
-        regs::write_reg(regs::REG_CSR, csr | (csr & 4));
+        regs::write_reg(regs::REG_CSR, 4);
         while regs::read_reg(regs::REG_CSR) & 4 == 0 {}
     }
 
@@ -296,8 +297,8 @@ impl Display {
     ///
     /// [`Display::wait_finish_flag`]: Display::wait_finish_flag
     pub fn clear_finish_flag(&self) {
-        let csr = regs::read_reg(regs::REG_CSR);
-        regs::write_reg(regs::REG_CSR, csr | (csr & 2));
+        // Single-bit write (see wait_vsync): never clear other flags.
+        regs::write_reg(regs::REG_CSR, 2);
     }
 
     /// Wait until the CSR FINISH flag is set (a FINISH register

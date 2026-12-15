@@ -15,10 +15,11 @@
 //! primitive stream and GS state are identical). The black
 //! clear uses the proven `fill_rect` sprite convention
 //! under XYOFFSET=2048 (restored right after), as in
-//! `gs_cube_sample`. Upstream `init_gs` increments its
-//! framebuffer pointer before `graph_initialize` (screen
-//! starts on the second buffer); not replicated — first
-//! frame draws into the initially shown buffer here.
+//! `gs_cube_sample`. Like upstream `init_gs`, the screen
+//! starts on the second buffer (`fb_b`) so the first frame
+//! draws into the hidden buffer; the flip sequence matches
+//! upstream order (vsync, wait finish, DISPFB filtered,
+//! FRAME packet for the next buffer, wait finish).
 
 #![no_std]
 #![no_main]
@@ -113,12 +114,14 @@ fn main() -> ! {
         "[gs-teapot] fb_a=0x{:x} fb_b=0x{:x} zb=0x{:x}",
         fb_a.address, fb_b.address, zb_addr
     );
-    let mut display = Display::init(fb_a, VideoMode::for_console());
+    // Screen starts on fb_b (upstream increments its framebuffer
+    // pointer before graph_initialize); first draw targets fb_a.
+    let mut display = Display::init(fb_b, VideoMode::for_console());
 
-    // init_drawing_environment (context 0 = fb_a) + XYOFFSET.
+    // init_drawing_environment (context 0 = fb_b) + XYOFFSET.
     display.clear_finish_flag();
     let mut packet = Packet::new();
-    packet.setup_environment_z(&fb_a, zb_addr, 0, ZTEST_GREATER_EQUAL);
+    packet.setup_environment_z(&fb_b, zb_addr, 0, ZTEST_GREATER_EQUAL);
     packet.set_xyoffset1(2048 - 320, 2048 - 256);
     packet.finish();
     sender.send(&mut packet);
@@ -224,16 +227,19 @@ fn main() -> ! {
             }
         }
 
-        display.wait_finish_flag();
+        // Upstream order: graph_wait_vsync, draw_wait_finish,
+        // graph_set_framebuffer_filtered(drawn), switch context,
+        // flip_buffers(next) with its own finish wait.
         display.wait_vsync();
-        // graph_set_framebuffer_filtered(drawn) then flip the
-        // drawing context to the other buffer for next frame.
+        display.wait_finish_flag();
         display.flip_to(draw_fb);
         core::mem::swap(&mut draw_fb, &mut idle_fb);
+        display.clear_finish_flag();
         let mut packet = Packet::new();
         packet.set_framebuffer(&draw_fb);
         packet.finish();
         sender.send(&mut packet);
+        display.wait_finish_flag();
 
         if frame % 30 == 0 {
             let _ = writeln!(out, "[gs-teapot] frame {}", frame);
