@@ -6,6 +6,12 @@ edition = "2018"
 description = "IOP (MIPS R3000) runtime for Rust PS2 IOP modules: _start entry, IOP linkfile, IRX import tables"
 license = "MIT OR Apache-2.0"
 
+[features]
+# The rsio2man import table + externs. Off by default so the
+# sio2man provider crate itself (which defines those symbols as
+# exports) can link this runtime without duplicate symbols.
+sio2-imports = []
+
 [dependencies]
 panic-halt = "0.2"
 

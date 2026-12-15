@@ -423,6 +423,7 @@ pub struct IrxExportTable {
 // FlushDcache); RegisterLibraryEntries/ReleaseLibraryEntries are
 // declared there to avoid a duplicate `_imp_loadcore` table.
 
+#[cfg(feature = "sio2-imports")]
 extern "C" {
     /// Start a memory-card SIO2 transfer (`sio2_mc_transfer_init`,
     /// sio2man ordinal 24).
@@ -439,6 +440,7 @@ extern "C" {
     pub fn sio2_mtap_change_slot(arg: *mut i32) -> i32;
 }
 
+#[cfg(feature = "sio2-imports")]
 // rsio2man import table (version 2.3): sio2_mc_transfer_init=24,
 // sio2_transfer=25, sio2_transfer_reset=26, sio2_mtap_change_slot=57.
 // Ordinals are the sio2man v2.7 export indices (see xsio2man.h /
@@ -469,5 +471,99 @@ core::arch::global_asm!(
     "sio2_mtap_change_slot:\n",
     ".word 0x03e00008\n",
     ".word 0x24000039\n",
+    ".word 0, 0\n",
+);
+
+/// Memory-card command handler signature registered with secrman
+/// (`McCommandHandler_t` in ps2sdk `secrman.h`); the transfer
+/// argument is an opaque `sio2_transfer_data_t`.
+pub type McCommandHandler = extern "C" fn(i32, i32, *mut c_void) -> i32;
+
+/// Memory-card device-id handler (`McDevIDHandler_t`).
+pub type McDevIdHandler = extern "C" fn(i32, i32) -> i32;
+
+extern "C" {
+    /// Register the card command handler (`SecrSetMcCommandHandler`,
+    /// secrman ordinal 4).
+    pub fn SecrSetMcCommandHandler(handler: Option<McCommandHandler>) -> ();
+    /// Register the card device-id handler (`SecrSetMcDevIDHandler`,
+    /// secrman ordinal 5).
+    pub fn SecrSetMcDevIdHandler(handler: Option<McDevIdHandler>) -> ();
+    /// Authenticate a memory card (`SecrAuthCard`, secrman
+    /// ordinal 6); nonzero on success.
+    pub fn SecrAuthCard(port: i32, slot: i32, cnum: i32) -> i32;
+}
+
+// secrman import table (version 1.4): SecrSetMcCommandHandler=4,
+// SecrSetMcDevIDHandler=5, SecrAuthCard=6.
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_secrman\n",
+    "_imp_secrman:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0104\n",
+    ".short 0\n",
+    ".ascii \"secrman\\0\"\n",
+    ".globl SecrSetMcCommandHandler\n",
+    "SecrSetMcCommandHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl SecrSetMcDevIdHandler\n",
+    "SecrSetMcDevIdHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl SecrAuthCard\n",
+    "SecrAuthCard:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".word 0, 0\n",
+);
+
+/// CDVD real-time clock (`sceCdCLOCK` in libcdvd-common.h), 8 bytes
+/// in packed BCD.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct CdClock {
+    /// Status flags.
+    pub stat: u8,
+    /// Second (BCD).
+    pub second: u8,
+    /// Minute (BCD).
+    pub minute: u8,
+    /// Hour (BCD).
+    pub hour: u8,
+    /// Padding.
+    pub pad: u8,
+    /// Day (BCD).
+    pub day: u8,
+    /// Month (BCD).
+    pub month: u8,
+    /// Year since 2000 (BCD).
+    pub year: u8,
+}
+
+extern "C" {
+    /// Read the CDVD clock without updating the cached copy
+    /// (`sceCdRC`, cdvdman ordinal 51).
+    pub fn sceCdRC(clock: *mut CdClock) -> i32;
+}
+
+// cdvdman import table (version 1.1): sceCdRC=51.
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_cdvdman\n",
+    "_imp_cdvdman:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"cdvdman\\0\"\n",
+    ".globl sceCdRC\n",
+    "sceCdRC:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000033\n",
     ".word 0, 0\n",
 );
