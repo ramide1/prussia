@@ -1163,3 +1163,232 @@ core::arch::global_asm!(
     ".word 0x24000009\n",
     ".word 0, 0\n",
 );
+
+/// `iox_stat_t` (iox_stat.h), 64 bytes, 64-aligned.
+#[repr(C, align(64))]
+#[derive(Clone, Copy, Default)]
+pub struct IoxStat {
+    /// Mode bits.
+    pub mode: u32,
+    /// Attributes.
+    pub attr: u32,
+    /// Size (low).
+    pub size: u32,
+    /// Creation time bytes.
+    pub ctime: [u8; 8],
+    /// Access time bytes.
+    pub atime: [u8; 8],
+    /// Modification time bytes.
+    pub mtime: [u8; 8],
+    /// Size (high).
+    pub hisize: u32,
+    /// Private words.
+    pub private: [u32; 6],
+}
+
+const _: () = assert!(core::mem::size_of::<IoxStat>() == 64);
+
+/// `iox_dirent_t` (iox_stat.h): stat + name[256] + privdata.
+#[repr(C)]
+pub struct IoxDirent {
+    /// Entry stat.
+    pub stat: IoxStat,
+    /// Entry name.
+    pub name: [u8; 256],
+    /// Driver-private pointer.
+    pub privdata: *mut c_void,
+}
+
+/// Opaque iomanX device (`iomanX_iop_device_t`); layout mirrors
+/// `iop_device_t` (name/type/version/desc/ops pointers).
+pub type IoxDevice = c_void;
+
+extern "C" {
+    /// `iomanX_GetDeviceList` (iomanx ordinal 3): null-terminated
+    /// device pointer array.
+    pub fn iomanX_GetDeviceList() -> *mut *mut IoxDevice;
+    /// `iomanX_open` (4). Variadic upstream; mode passed here.
+    pub fn iomanX_open(name: *const u8, flags: i32, mode: i32) -> i32;
+    /// `iomanX_close` (5).
+    pub fn iomanX_close(fd: i32) -> i32;
+    /// `iomanX_read` (6).
+    pub fn iomanX_read(fd: i32, ptr: *mut c_void, size: i32) -> i32;
+    /// `iomanX_write` (7).
+    pub fn iomanX_write(fd: i32, ptr: *const c_void, size: i32) -> i32;
+    /// `iomanX_lseek` (8).
+    pub fn iomanX_lseek(fd: i32, offset: i32, mode: i32) -> i32;
+    /// `iomanX_ioctl` (9).
+    pub fn iomanX_ioctl(fd: i32, cmd: i32, param: *mut c_void) -> i32;
+    /// `iomanX_remove` (10).
+    pub fn iomanX_remove(name: *const u8) -> i32;
+    /// `iomanX_mkdir` (11).
+    pub fn iomanX_mkdir(path: *const u8, mode: i32) -> i32;
+    /// `iomanX_rmdir` (12).
+    pub fn iomanX_rmdir(path: *const u8) -> i32;
+    /// `iomanX_dopen` (13).
+    pub fn iomanX_dopen(path: *const u8) -> i32;
+    /// `iomanX_dclose` (14).
+    pub fn iomanX_dclose(fd: i32) -> i32;
+    /// `iomanX_dread` (15); buffer is an `IoxDirent`.
+    pub fn iomanX_dread(fd: i32, buf: *mut IoxDirent) -> i32;
+    /// `iomanX_getstat` (16); buffer is an `IoxStat`.
+    pub fn iomanX_getstat(name: *const u8, stat: *mut IoxStat) -> i32;
+    /// `iomanX_chstat` (17).
+    pub fn iomanX_chstat(name: *const u8, stat: *const IoxStat, mask: u32) -> i32;
+    /// `iomanX_format` (18).
+    pub fn iomanX_format(dev: *const u8, blockdev: *const u8, arg: *mut c_void, arglen: i32) -> i32;
+    /// `iomanX_AddDrv` (20).
+    pub fn iomanX_AddDrv(device: *const c_void) -> i32;
+    /// `iomanX_DelDrv` (21).
+    pub fn iomanX_DelDrv(name: *const u8) -> i32;
+    /// `iomanX_rename` (25).
+    pub fn iomanX_rename(old: *const u8, new_: *const u8) -> i32;
+    /// `iomanX_chdir` (26).
+    pub fn iomanX_chdir(name: *const u8) -> i32;
+    /// `iomanX_sync` (27).
+    pub fn iomanX_sync(dev: *const u8, flag: i32) -> i32;
+    /// `iomanX_mount` (28).
+    pub fn iomanX_mount(fsname: *const u8, devname: *const u8, flag: i32, arg: *mut c_void, arglen: i32) -> i32;
+    /// `iomanX_umount` (29).
+    pub fn iomanX_umount(fsname: *const u8) -> i32;
+    /// `iomanX_lseek64` (30).
+    pub fn iomanX_lseek64(fd: i32, offset: i64, whence: i32) -> i64;
+    /// `iomanX_devctl` (31).
+    pub fn iomanX_devctl(name: *const u8, cmd: i32, arg: *mut c_void, arglen: u32, buf: *mut c_void, buflen: u32) -> i32;
+    /// `iomanX_symlink` (32).
+    pub fn iomanX_symlink(old: *const u8, new_: *const u8) -> i32;
+    /// `iomanX_readlink` (33).
+    pub fn iomanX_readlink(path: *const u8, buf: *mut u8, buflen: u32) -> i32;
+    /// `iomanX_ioctl2` (34).
+    pub fn iomanX_ioctl2(fd: i32, cmd: i32, arg: *mut c_void, arglen: u32, buf: *mut c_void, buflen: u32) -> i32;
+}
+
+// iomanx import table (version 1.1): GetDeviceList=3, open=4, close=5,
+// read=6, write=7, lseek=8, ioctl=9, remove=10, mkdir=11, rmdir=12,
+// dopen=13, dclose=14, dread=15, getstat=16, chstat=17, format=18,
+// AddDrv=20, DelDrv=21, rename=25, chdir=26, sync=27, mount=28,
+// umount=29, lseek64=30, devctl=31, symlink=32, readlink=33, ioctl2=34.
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_iomanx\n",
+    "_imp_iomanx:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"iomanx\\0\\0\"\n",
+    ".globl iomanX_GetDeviceList\n",
+    "iomanX_GetDeviceList:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000003\n",
+    ".globl iomanX_open\n",
+    "iomanX_open:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl iomanX_close\n",
+    "iomanX_close:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl iomanX_read\n",
+    "iomanX_read:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl iomanX_write\n",
+    "iomanX_write:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl iomanX_lseek\n",
+    "iomanX_lseek:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl iomanX_ioctl\n",
+    "iomanX_ioctl:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl iomanX_remove\n",
+    "iomanX_remove:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl iomanX_mkdir\n",
+    "iomanX_mkdir:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl iomanX_rmdir\n",
+    "iomanX_rmdir:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl iomanX_dopen\n",
+    "iomanX_dopen:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".globl iomanX_dclose\n",
+    "iomanX_dclose:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl iomanX_dread\n",
+    "iomanX_dread:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".globl iomanX_getstat\n",
+    "iomanX_getstat:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".globl iomanX_chstat\n",
+    "iomanX_chstat:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".globl iomanX_format\n",
+    "iomanX_format:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000012\n",
+    ".globl iomanX_AddDrv\n",
+    "iomanX_AddDrv:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000014\n",
+    ".globl iomanX_DelDrv\n",
+    "iomanX_DelDrv:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000015\n",
+    ".globl iomanX_rename\n",
+    "iomanX_rename:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000019\n",
+    ".globl iomanX_chdir\n",
+    "iomanX_chdir:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001a\n",
+    ".globl iomanX_sync\n",
+    "iomanX_sync:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001b\n",
+    ".globl iomanX_mount\n",
+    "iomanX_mount:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001c\n",
+    ".globl iomanX_umount\n",
+    "iomanX_umount:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001d\n",
+    ".globl iomanX_lseek64\n",
+    "iomanX_lseek64:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001e\n",
+    ".globl iomanX_devctl\n",
+    "iomanX_devctl:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001f\n",
+    ".globl iomanX_symlink\n",
+    "iomanX_symlink:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000020\n",
+    ".globl iomanX_readlink\n",
+    "iomanX_readlink:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000021\n",
+    ".globl iomanX_ioctl2\n",
+    "iomanX_ioctl2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000022\n",
+    ".word 0, 0\n",
+);
