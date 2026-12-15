@@ -697,11 +697,29 @@ impl Packet {
     /// `convert_xyz` outputs). `rgbaqs` and `xyzs` must have the
     /// same length.
     pub fn prim_triangles_rgbxyz(&mut self, color: u64, rgbaqs: &[u64], xyzs: &[u64]) {
-        debug_assert_eq!(rgbaqs.len(), xyzs.len());
-        self.push(gif_set_tag(2, 0, 0, 0, 0, 1), gifreg::AD);
         // TRIANGLE=3, IIP=1, TME=0, FGE=0, ABE=0, AA1=1, FST=0,
         // CTXT=0, FIX=0 (cube.c prim setup).
-        self.push(gif_set_prim(3, 1, 0, 0, 0, 1, 0, 0, 0), gifreg::PRIM);
+        self.prim_triangles_rgbxyz_prim(
+            gif_set_prim(3, 1, 0, 0, 0, 1, 0, 0, 0),
+            color,
+            rgbaqs,
+            xyzs,
+        );
+    }
+
+    /// [`Packet::prim_triangles_rgbxyz`] with a caller-computed
+    /// PRIM word (e.g. teapot.c's blended, non-antialiased
+    /// triangle prim: `gif_set_prim(3, 1, 0, 0, 1, 0, 0, 0, 0)`).
+    pub fn prim_triangles_rgbxyz_prim(
+        &mut self,
+        prim: u64,
+        color: u64,
+        rgbaqs: &[u64],
+        xyzs: &[u64],
+    ) {
+        debug_assert_eq!(rgbaqs.len(), xyzs.len());
+        self.push(gif_set_tag(2, 0, 0, 0, 0, 1), gifreg::AD);
+        self.push(prim, gifreg::PRIM);
         self.push(color, gifreg::RGBAQ);
         // REGLIST tag: loops = vertex count, EOP=1, nreg=2,
         // registers RGBAQ(1), XYZ2(5) -> 0x51.
