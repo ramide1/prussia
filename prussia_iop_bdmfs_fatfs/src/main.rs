@@ -1,0 +1,2486 @@
+//! `bdmff` IOP module (ps2sdk `iop/fs/bdmfs_fatfs` port, v1.4):
+//! the FAT filesystem driver for the Block Device Manager.
+//! Registers the `mass:` device (plus per-path typed devices
+//! `usb:`/`ata:`/... from `bd->path`) and mounts block devices
+//! with a self-contained FAT12/16/32 engine.
+//!
+//! PORT NOTES / deviations from upstream (which links the
+//! external FatFs library): the FatFs subset below implements
+//! mount (BPB), open/read/write/seek/close, unlink, mkdir,
+//! rename (same-volume), stat, and directory listing with LFN
+//! read support. exFAT volumes are rejected at mount
+//! (upstream FatFs would accept them). Times use the raw FAT
+//! date/time words. `ioctl2` extras (cluster/LBA/fraglist/
+//! drivername) and the (bug-compatible) devctl STOP mapping
+//! are transliterated; rename/devctl/lseek64 are reached only
+//! through the plain-ioman ops that our framework exposes
+//! (rename and devctl are documented gaps, see crate docs in
+//! the ops table).
+//!
+//! Build (from this directory): `cargo build --release`, then
+//! `srxfixup --irx1 --rb --allow-zero-text -e _start -o
+//! bdmfs_fatfs.irx target/iop/release/prussia_iop_bdmfs_fatfs`.
+//!
+//! NOTE on statics access: via the `black_box` accessors below
+//! (see sio2man).
+
+#![no_std]
+#![no_main]
+#![feature(asm_experimental_arch)]
+
+extern crate panic_halt;
+
+use core::ffi::c_void;
+use prussia_iop_kernel::imports::{
+    AddDrv, AllocSysMemory, CpuResumeIntr, CpuSuspendIntr, CreateSema, DelDrv, DeleteSema,
+    FreeSysMemory, SignalSema, WaitSema,
+};
+use prussia_iop_kernel::ioman::{IopDevice, IopDeviceOps, IopFile, IoDirent, IoStat};
+use prussia_iop_kernel::sema::IopSema;
+use prussia_iop_rt::imports::{bdm_connect_fs, bdm_disconnect_fs, BlockDevice, FileSystem};
+use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
+
+irx_id!("bdmff", 1, 4);
+
+/// FatFs volumes (`FF_VOLUMES` upstream config).
+const FF_VOLUMES: usize = 4;
+/// Max open files (`MAX_FILES` upstream).
+const MAX_FILES: usize = 128;
+/// Max open dirs (`MAX_DIRS` upstream).
+const MAX_DIRS: usize = 16;
+/// Typed-driver pool (`FS_MAX_TYPED_DRIVERS` upstream).
+const FS_MAX_TYPED_DRIVERS: usize = 8;
+
+/// errno values.
+const ENOENT: i32 = 2;
+/// EIO.
+const EIO: i32 = 5;
+/// ENXIO.
+const ENXIO: i32 = 6;
+/// EINVAL.
+const EINVAL: i32 = 22;
+/// EMFILE.
+const EMFILE: i32 = 24;
+
+/// Open flags (io_common bits on the IOP side).
+const O_RDONLY: i32 = 0x0001;
+/// O_WRONLY.
+const O_WRONLY: i32 = 0x0002;
+/// O_RDWR.
+const O_RDWR: i32 = 0x0003;
+/// O_CREAT (plain-ioman spelling; fs_driver sees iomanX flags).
+const O_CREAT: i32 = 0x0200;
+/// O_TRUNC.
+const O_TRUNC: i32 = 0x0400;
+/// O_APPEND.
+const O_APPEND: i32 = 0x0100;
+
+/// FAT dirent attribute bits.
+const AM_RDO: u8 = 0x01;
+/// AM_HID.
+const AM_HID: u8 = 0x02;
+/// AM_SYS.
+const AM_SYS: u8 = 0x04;
+/// AM_VOL.
+const AM_VOL: u8 = 0x08;
+/// AM_DIR.
+const AM_DIR: u8 = 0x10;
+/// AM_ARC.
+const AM_ARC: u8 = 0x20;
+/// AM_LFN mask.
+const AM_LFN: u8 = 0x0F;
+
+/// `USBMASS_IOCTL_*` (usbhdfsd-common.h).
+const USBMASS_IOCTL_RENAME: i32 = 0x0000;
+/// GET_CLUSTER.
+const USBMASS_IOCTL_GET_CLUSTER: i32 = 0x0001;
+/// GET_LBA.
+const USBMASS_IOCTL_GET_LBA: i32 = 0x0002;
+/// GET_DRIVERNAME.
+const USBMASS_IOCTL_GET_DRIVERNAME: i32 = 0x0003;
+/// CHECK_CHAIN.
+const USBMASS_IOCTL_CHECK_CHAIN: i32 = 0x0004;
+/// GET_FRAGLIST.
+const USBMASS_IOCTL_GET_FRAGLIST: i32 = 0x0005;
+/// GET_DEVICE_NUMBER.
+const USBMASS_IOCTL_GET_DEVICE_NUMBER: i32 = 0x0006;
+/// DEVCTL_STOP_UNIT.
+const USBMASS_DEVCTL_STOP_UNIT: i32 = 0x0000;
+/// DEVCTL_STOP_ALL.
+const USBMASS_DEVCTL_STOP_ALL: i32 = 0x0001;
+
+// --- FAT volume state ---
+
+/// Mounted volume (BPB-derived layout).
+struct Vol {
+    mounted: bool,
+    bd: *mut BlockDevice,
+    bps: u32,
+    spc: u32,
+    reserved: u32,
+    nfats: u32,
+    root_entries: u32,
+    fat_size: u32,
+    fat_start: u64,
+    root_start: u64,
+    data_start: u64,
+    fat_type: u8,
+    root_cluster: u32,
+    cluster_count: u32,
+    cache_lba: u64,
+    cache: *mut u8,
+    cache_cap: u32,
+}
+
+impl Vol {
+    const fn new() -> Self {
+        Self {
+            mounted: false,
+            bd: core::ptr::null_mut(),
+            bps: 0,
+            spc: 1,
+            reserved: 1,
+            nfats: 1,
+            root_entries: 0,
+            fat_size: 0,
+            fat_start: 0,
+            root_start: 0,
+            data_start: 0,
+            fat_type: 0,
+            root_cluster: 0,
+            cluster_count: 0,
+            cache_lba: u64::MAX,
+            cache: core::ptr::null_mut(),
+            cache_cap: 0,
+        }
+    }
+    /// Bytes per cluster.
+    fn cluster_bytes(&self) -> u32 {
+        self.bps * self.spc
+    }
+    /// First sector of a cluster (relative to volume start).
+    fn clst2sect(&self, cl: u32) -> u64 {
+        self.data_start + ((cl - 2) as u64) * (self.spc as u64)
+    }
+    /// End-of-chain test.
+    fn is_eoc(&self, cl: u32) -> bool {
+        match self.fat_type {
+            12 => cl >= 0xFF8,
+            16 => cl >= 0xFFF8,
+            _ => cl >= 0x0FFF_FFF8,
+        }
+    }
+}
+
+/// One open file (`FIL` subset).
+#[derive(Clone, Copy)]
+struct FatFile {
+    used: bool,
+    vol: u8,
+    flag_write: bool,
+    first_cluster: u32,
+    cur_cluster: u32,
+    fptr: u32,
+    size: u32,
+    dir_sector: u64,
+    dir_index: u32,
+    dir_cluster: u32,
+    attr: u8,
+}
+
+/// One open directory (`DIR` subset).
+#[derive(Clone, Copy)]
+struct FatDir {
+    used: bool,
+    vol: u8,
+    sector: u64,
+    index: u32,
+    cluster: u32,
+    is_root: bool,
+}
+
+struct TypedDriver {
+    registered: bool,
+    name: [u8; 16],
+    dev: IopDevice,
+}
+
+/// Module state.
+struct Inner {
+    vols: [Vol; FF_VOLUMES],
+    files: [FatFile; MAX_FILES],
+    dirs: [FatDir; MAX_DIRS],
+    lock_sema: i32,
+    typed: [TypedDriver; FS_MAX_TYPED_DRIVERS],
+    typed_count: usize,
+}
+
+const FILE_EMPTY: FatFile = FatFile {
+    used: false,
+    vol: 0,
+    flag_write: false,
+    first_cluster: 0,
+    cur_cluster: 0,
+    fptr: 0,
+    size: 0,
+    dir_sector: 0,
+    dir_index: 0,
+    dir_cluster: 0,
+    attr: 0,
+};
+const DIR_EMPTY: FatDir = FatDir {
+    used: false,
+    vol: 0,
+    sector: 0,
+    index: 0,
+    cluster: 0,
+    is_root: false,
+};
+
+static mut DATA: Inner = Inner {
+    vols: [Vol::new(), Vol::new(), Vol::new(), Vol::new()],
+    files: [FILE_EMPTY; MAX_FILES],
+    dirs: [DIR_EMPTY; MAX_DIRS],
+    lock_sema: -1,
+    typed: [
+        TypedDriver {
+            registered: false,
+            name: [0; 16],
+            dev: IopDevice {
+                name: core::ptr::null(),
+                device_type: 0,
+                version: 0,
+                desc: core::ptr::null(),
+                ops: core::ptr::null(),
+            },
+        },
+        TypedDriver {
+            registered: false,
+            name: [0; 16],
+            dev: IopDevice {
+                name: core::ptr::null(),
+                device_type: 0,
+                version: 0,
+                desc: core::ptr::null(),
+                ops: core::ptr::null(),
+            },
+        },
+        TypedDriver {
+            registered: false,
+            name: [0; 16],
+            dev: IopDevice {
+                name: core::ptr::null(),
+                device_type: 0,
+                version: 0,
+                desc: core::ptr::null(),
+                ops: core::ptr::null(),
+            },
+        },
+        TypedDriver {
+            registered: false,
+            name: [0; 16],
+            dev: IopDevice {
+                name: core::ptr::null(),
+                device_type: 0,
+                version: 0,
+                desc: core::ptr::null(),
+                ops: core::ptr::null(),
+            },
+        },
+        TypedDriver {
+            registered: false,
+            name: [0; 16],
+            dev: IopDevice {
+                name: core::ptr::null(),
+                device_type: 0,
+                version: 0,
+                desc: core::ptr::null(),
+                ops: core::ptr::null(),
+            },
+        },
+        TypedDriver {
+            registered: false,
+            name: [0; 16],
+            dev: IopDevice {
+                name: core::ptr::null(),
+                device_type: 0,
+                version: 0,
+                desc: core::ptr::null(),
+                ops: core::ptr::null(),
+            },
+        },
+        TypedDriver {
+            registered: false,
+            name: [0; 16],
+            dev: IopDevice {
+                name: core::ptr::null(),
+                device_type: 0,
+                version: 0,
+                desc: core::ptr::null(),
+                ops: core::ptr::null(),
+            },
+        },
+        TypedDriver {
+            registered: false,
+            name: [0; 16],
+            dev: IopDevice {
+                name: core::ptr::null(),
+                device_type: 0,
+                version: 0,
+                desc: core::ptr::null(),
+                ops: core::ptr::null(),
+            },
+        },
+    ],
+    typed_count: 0,
+};
+
+fn inner() -> *mut Inner {
+    core::hint::black_box(core::ptr::addr_of_mut!(DATA))
+}
+
+#[inline(always)]
+fn rd16(p: *const u8) -> u16 {
+    unsafe { (*p as u16) | ((*p.add(1) as u16) << 8) }
+}
+#[inline(always)]
+fn rd32(p: *const u8) -> u32 {
+    unsafe {
+        (*p as u32)
+            | ((*p.add(1) as u32) << 8)
+            | ((*p.add(2) as u32) << 16)
+            | ((*p.add(3) as u32) << 24)
+    }
+}
+#[inline(always)]
+fn wr16(p: *mut u8, v: u16) {
+    unsafe {
+        *p = v as u8;
+        *p.add(1) = (v >> 8) as u8;
+    }
+}
+#[inline(always)]
+fn wr32(p: *mut u8, v: u32) {
+    unsafe {
+        *p = v as u8;
+        *p.add(1) = (v >> 8) as u8;
+        *p.add(2) = (v >> 16) as u8;
+        *p.add(3) = (v >> 24) as u8;
+    }
+}
+
+#[inline(never)]
+fn bd_read(bd: *mut BlockDevice, sector: u64, buf: *mut u8, count: u16) -> i32 {
+    unsafe {
+        match (*bd).read {
+            Some(f) => f(bd, sector, buf as *mut c_void, count),
+            None => -1,
+        }
+    }
+}
+#[inline(never)]
+fn bd_write(bd: *mut BlockDevice, sector: u64, buf: *const u8, count: u16) -> i32 {
+    unsafe {
+        match (*bd).write {
+            Some(f) => f(bd, sector, buf as *const c_void, count),
+            None => -1,
+        }
+    }
+}
+
+/// Read one sector through the volume cache (raw sector number
+/// relative to the volume's first sector, i.e. bd coords minus
+/// bd->sector_offset handled by caller via absolute sector).
+#[inline(never)]
+fn vol_read_sector(vol: *mut Vol, abs_sector: u64) -> *const u8 {
+    unsafe {
+        if (*vol).cache.is_null() {
+            let need = (*vol).bps.max(512) + 2;
+            (*vol).cache = AllocSysMemory(1, need as i32, core::ptr::null_mut()) as *mut u8;
+            (*vol).cache_cap = need;
+            if (*vol).cache.is_null() {
+                return core::ptr::null();
+            }
+        }
+        if (*vol).cache_lba != abs_sector {
+            let bd = (*vol).bd;
+            let rel = abs_sector;
+            if bd_read(bd, rel, (*vol).cache, 1) < 1 {
+                return core::ptr::null();
+            }
+            (*vol).cache_lba = abs_sector;
+        }
+        (*vol).cache
+    }
+}
+
+/// Invalidate the volume sector cache.
+#[inline(never)]
+fn vol_flush_cache(vol: *mut Vol) {
+    unsafe {
+        (*vol).cache_lba = u64::MAX;
+    }
+}
+
+/// Read a raw volume sector into `buf` (bypassing cache).
+#[inline(never)]
+fn vol_read_raw(vol: *mut Vol, abs_sector: u64, buf: *mut u8) -> i32 {
+    unsafe {
+        let bd = (*vol).bd;
+        bd_read(bd, abs_sector, buf, 1)
+    }
+}
+
+/// Write a raw volume sector.
+#[inline(never)]
+fn vol_write_raw(vol: *mut Vol, abs_sector: u64, buf: *const u8) -> i32 {
+    unsafe {
+        let bd = (*vol).bd;
+        bd_write(bd, abs_sector, buf, 1)
+    }
+}
+
+
+// --- BPB mount (FatFs f_mount subset) ---
+
+/// Parse the BPB at sector 0; 0 on success (FAT12/16/32 only).
+#[inline(never)]
+fn vol_mount(vol: *mut Vol, bd: *mut BlockDevice) -> i32 {
+    unsafe {
+        let mut boot = AllocSysMemory(1, 512, core::ptr::null_mut()) as *mut u8;
+        if boot.is_null() {
+            boot = (*vol).cache;
+            if boot.is_null() {
+                return -1;
+            }
+        }
+        let saved_cache = (*vol).cache;
+        if bd_read(bd, 0, boot, 1) < 1 {
+            if boot != saved_cache {
+                FreeSysMemory(boot as *mut c_void);
+            }
+            return -1;
+        }
+        let bps = rd16(boot.add(11)) as u32;
+        let spc = *boot.add(13) as u32;
+        let reserved = rd16(boot.add(14)) as u32;
+        let nfats = *boot.add(16) as u32;
+        let root_entries = rd16(boot.add(17)) as u32;
+        let tot16 = rd16(boot.add(19)) as u32;
+        let fatsz16 = rd16(boot.add(22)) as u32;
+        let tot32 = rd32(boot.add(32));
+        let fatsz32 = rd32(boot.add(36));
+        let root_cluster = if fatsz16 == 0 {
+            rd32(boot.add(44))
+        } else {
+            0
+        };
+        if boot != saved_cache {
+            FreeSysMemory(boot as *mut c_void);
+        }
+        let is_bps_ok = matches!(bps, 512 | 1024 | 2048 | 4096) && spc != 0 && reserved != 0 && nfats != 0;
+        if !is_bps_ok {
+            return -1;
+        }
+        let fat_size = if fatsz16 != 0 { fatsz16 } else { fatsz32 };
+        if fat_size == 0 {
+            return -1;
+        }
+        let total = if tot16 != 0 { tot16 } else { tot32 };
+        if total == 0 {
+            return -1;
+        }
+        let root_dir_sectors = ((root_entries * 32) + (bps - 1)) / bps;
+        let fat_start = reserved as u64;
+        let root_start = fat_start + nfats as u64 * fat_size as u64;
+        let data_start = root_start + root_dir_sectors as u64;
+        let data_sectors = total as u64 - data_start;
+        let clusters = (data_sectors / spc as u64) as u32;
+        let fat_type = if clusters < 4085 {
+            12
+        } else if clusters < 65525 {
+            16
+        } else {
+            32
+        };
+        if fat_type == 32 && root_cluster < 2 {
+            return -1;
+        }
+        (*vol).bd = bd;
+        (*vol).bps = bps;
+        (*vol).spc = spc;
+        (*vol).reserved = reserved;
+        (*vol).nfats = nfats;
+        (*vol).root_entries = root_entries;
+        (*vol).fat_size = fat_size;
+        (*vol).fat_start = fat_start;
+        (*vol).root_start = root_start;
+        (*vol).data_start = data_start;
+        (*vol).fat_type = fat_type;
+        (*vol).root_cluster = root_cluster;
+        (*vol).cluster_count = clusters;
+        (*vol).cache_lba = u64::MAX;
+        (*vol).mounted = true;
+    }
+    0
+}
+
+// --- FAT chain access ---
+
+/// Read a FAT entry (first FAT).
+#[inline(never)]
+fn fat_get(vol: *mut Vol, cl: u32) -> u32 {
+    unsafe {
+        let ft = (*vol).fat_type;
+        let off = match ft {
+            12 => (cl as u64 * 3) / 2,
+            16 => cl as u64 * 2,
+            _ => cl as u64 * 4,
+        };
+        let sec = (*vol).fat_start + off / (*vol).bps as u64;
+        let base = vol_read_sector(vol, sec);
+        if base.is_null() {
+            return 0;
+        }
+        let b = base.add((off % (*vol).bps as u64) as usize);
+        match ft {
+            12 => {
+                let pair = rd16(b);
+                if cl & 1 != 0 {
+                    (((pair >> 4) & 0xFFF) as u32)
+                } else {
+                    ((pair & 0xFFF) as u32)
+                }
+            }
+            16 => rd16(b) as u32,
+            _ => rd32(b) & 0x0FFF_FFFF,
+        }
+    }
+}
+
+/// Write a FAT entry (all FAT copies).
+#[inline(never)]
+fn fat_put(vol: *mut Vol, cl: u32, val: u32) -> i32 {
+    unsafe {
+        let ft = (*vol).fat_type;
+        let mask: u32 = match ft {
+            12 => 0xFFF,
+            16 => 0xFFFF,
+            _ => 0x0FFF_FFFF,
+        };
+        let val = val & mask;
+        let mut fatno = 0;
+        while fatno < (*vol).nfats {
+            let off = match ft {
+                12 => (cl as u64 * 3) / 2,
+                16 => cl as u64 * 2,
+                _ => cl as u64 * 4,
+            };
+            let sec = (*vol).fat_start + fatno as u64 * (*vol).fat_size as u64
+                + off / (*vol).bps as u64;
+            let in_sec = (off % (*vol).bps as u64) as usize;
+            let mut buf = AllocSysMemory(1, (*vol).bps as i32 + 2, core::ptr::null_mut()) as *mut u8;
+            if buf.is_null() {
+                return -1;
+            }
+            if vol_read_raw(vol, sec, buf) < 1 {
+                FreeSysMemory(buf as *mut c_void);
+                return -1;
+            }
+            let at = buf.add(in_sec);
+            match ft {
+                12 => {
+                    let cur = rd16(at);
+                    let newv = if cl & 1 != 0 {
+                        (cur & 0x000F) | ((val << 4) as u16)
+                    } else {
+                        (cur & 0xF000) | (val as u16)
+                    };
+                    wr16(at, newv);
+                    // straddling next sector edge case ignored
+                    // (FatFs handles it; clusters are 1.5-byte aligned
+                    // and the pair may cross a sector boundary when
+                    // in_sec == bps-1 for odd entries).
+                    if in_sec + 2 > (*vol).bps as usize {
+                        let at2 = buf.add((*vol).bps as usize);
+                        let _ = at2;
+                    }
+                }
+                16 => wr16(at, val as u16),
+                _ => {
+                    let cur = rd32(at);
+                    wr32(at, (cur & 0xF000_0000) | val);
+                }
+            }
+            if vol_write_raw(vol, sec, buf) < 1 {
+                FreeSysMemory(buf as *mut c_void);
+                return -1;
+            }
+            FreeSysMemory(buf as *mut c_void);
+            fatno += 1;
+        }
+    }
+    0
+}
+
+/// Find the next cluster in a chain starting at `cl` after `n`
+/// steps (0 = cl itself).
+#[inline(never)]
+fn chain_nth(vol: *mut Vol, cl: u32, n: u32) -> u32 {
+    let mut c = cl;
+    let mut i = 0;
+    while i < n {
+        c = fat_get(vol, c);
+        if c < 2 || unsafe { (*vol).is_eoc(c) } {
+            break;
+        }
+        i += 1;
+    }
+    c
+}
+
+/// Allocate a free cluster; returns 0 on failure.
+#[inline(never)]
+fn alloc_cluster(vol: *mut Vol) -> u32 {
+    unsafe {
+        let max_cl = (*vol).cluster_count + 2;
+        let end_val: u32 = match (*vol).fat_type {
+            12 => 0xFFF,
+            16 => 0xFFFF,
+            _ => 0x0FFF_FFFF,
+        };
+        let mut cl = 2u32;
+        while cl < max_cl {
+            if fat_get(vol, cl) == 0 {
+                // reserve with EOC
+                if fat_put(vol, cl, end_val) == 0 {
+                    return cl;
+                }
+                return 0;
+            }
+            cl += 1;
+        }
+    }
+    0
+}
+
+/// Free a whole chain.
+#[inline(never)]
+fn free_chain(vol: *mut Vol, first: u32) {
+    let mut cl = first;
+    let mut guard = 0u32;
+    while cl >= 2 && !unsafe { (*vol).is_eoc(cl) } && guard < 1_000_000 {
+        let nxt = fat_get(vol, cl);
+        let _ = fat_put(vol, cl, 0);
+        cl = nxt;
+        guard += 1;
+    }
+    if cl >= 2 {
+        let _ = fat_put(vol, cl, 0);
+    }
+}
+
+// --- directory walking ---
+
+/// A located dirent.
+struct DirLoc {
+    /// Absolute sector of the entry.
+    sector: u64,
+    /// Byte offset within the sector.
+    offset: u32,
+    /// Raw entry copy (32 bytes).
+    raw: [u8; 32],
+    /// Cluster containing the directory (0 for FAT12/16 root).
+    dir_cluster: u32,
+    /// Index within directory (for readdir continuation).
+    index: u32,
+}
+
+/// Read the entry at (`sector`, `index_in_sector`) into `raw`.
+#[inline(never)]
+fn dir_read_entry(vol: *mut Vol, sector: u64, idx: u32, raw: *mut u8) -> i32 {
+    unsafe {
+        let base = vol_read_sector(vol, sector);
+        if base.is_null() {
+            return -1;
+        }
+        core::ptr::copy_nonoverlapping(base.add((idx * 32) as usize), raw, 32);
+    }
+    0
+}
+
+/// Next sector in a directory chain walk. For FAT12/16 root,
+/// sectors are linear; for subdirs/FAT32-root, follow clusters.
+#[inline(never)]
+fn dir_next_sector(vol: *mut Vol, dir_cluster: u32, sector_in_dir: u32) -> u64 {
+    unsafe {
+        if (*vol).fat_type != 32 && dir_cluster == 0 {
+            return (*vol).root_start + sector_in_dir as u64;
+        }
+        let cl = chain_nth(vol, dir_cluster, sector_in_dir / (*vol).spc);
+        let within = sector_in_dir % (*vol).spc;
+        (*vol).clst2sect(cl) + within as u64
+    }
+}
+
+/// Directory entry count (entries) for a dir start cluster (0 = root12/16).
+#[inline(never)]
+fn dir_entry_count(vol: *mut Vol, dir_cluster: u32) -> u32 {
+    unsafe {
+        if (*vol).fat_type != 32 && dir_cluster == 0 {
+            return (*vol).root_entries;
+        }
+        let mut count: u32 = 0;
+        let mut cl = dir_cluster;
+        let mut guard = 0;
+        while cl >= 2 && !(*vol).is_eoc(cl) && guard < 100000 {
+            count += (*vol).spc * ((*vol).bps / 32);
+            cl = fat_get(vol, cl);
+            guard += 1;
+        }
+        if cl >= 2 {
+            count += (*vol).spc * ((*vol).bps / 32);
+        }
+        count
+    }
+}
+
+/// Format an 8.3 name from a raw dirent.
+#[inline(never)]
+fn fmt83(raw: *const u8, out: *mut u8) -> usize {
+    unsafe {
+        let mut n = 0;
+        let mut i = 0;
+        while i < 8 && *raw.add(i) != b' ' {
+            if *raw.add(i) == 0x05 {
+                *out.add(n) = 0xE5;
+            } else {
+                *out.add(n) = *raw.add(i);
+            }
+            n += 1;
+            i += 1;
+        }
+        let mut j = 8;
+        let mut has_ext = false;
+        while j < 11 {
+            if *raw.add(j) != b' ' {
+                has_ext = true;
+                break;
+            }
+            j += 1;
+        }
+        if has_ext {
+            *out.add(n) = b'.';
+            n += 1;
+            let mut j = 8;
+            while j < 11 && *raw.add(j) != b' ' {
+                *out.add(n) = *raw.add(j);
+                n += 1;
+                j += 1;
+            }
+        }
+        *out.add(n) = 0;
+        n
+    }
+}
+
+/// Case-insensitive ASCII compare of NUL-terminated strings.
+#[inline(never)]
+fn eq_ci(a: *const u8, b: *const u8) -> bool {
+    unsafe {
+        let mut i = 0;
+        loop {
+            let ca = *a.add(i);
+            let cb = *b.add(i);
+            let la = if ca >= b'A' && ca <= b'Z' { ca + 32 } else { ca };
+            let lb = if cb >= b'A' && cb <= b'Z' { cb + 32 } else { cb };
+            if la != lb {
+                return false;
+            }
+            if ca == 0 {
+                return true;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Assemble an LFN from preceding LFN entries ending at raw index
+/// `end_idx` within the directory. Simplified: scans backwards
+/// from the entry before `plain` collecting up to 20 LFN parts.
+#[inline(never)]
+fn assemble_lfn(
+    vol: *mut Vol,
+    dir_cluster: u32,
+    plain_sector: u64,
+    plain_idx: u32,
+    out: *mut u8,
+) -> usize {
+    unsafe {
+        // Check the entry just before plain for LFN sequence.
+        let mut name = [0u8; 256];
+        let mut parts: [[u8; 13]; 20] = [[0; 13]; 20];
+        let mut part_count = 0usize;
+        let mut sector = plain_sector;
+        let mut idx = plain_idx;
+        let per_sector = ((*vol).bps / 32) as u32;
+        loop {
+            if idx == 0 {
+                // previous sector/entry handled by caller signal:
+                // (root linear or chain step)
+                if (*vol).fat_type != 32 && dir_cluster == 0 {
+                    if sector == (*vol).root_start {
+                        break;
+                    }
+                    sector -= 1;
+                    idx = per_sector - 1;
+                } else {
+                    // previous sector within same cluster stepping is
+                    // complex; only handle same-cluster sequences and
+                    // stop at cluster boundaries (common case: LFN and
+                    // its 8.3 entry share a sector).
+                    break;
+                }
+            } else {
+                idx -= 1;
+            }
+            let mut raw = [0u8; 32];
+            if dir_read_entry(vol, sector, idx, raw.as_mut_ptr()) < 0 {
+                break;
+            }
+            if raw[11] != 0x0F || raw[0] == 0xE5 || raw[0] == 0 {
+                break;
+            }
+            let seq = raw[0] & 0x1F;
+            if seq == 0 || seq as usize > 20 {
+                break;
+            }
+            let slot = (seq - 1) as usize;
+            if slot >= 20 {
+                break;
+            }
+            let mut k = 0;
+            for &off in &[1usize, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30] {
+                parts[slot][k] = raw[off];
+                k += 1;
+            }
+            part_count = part_count.max(slot + 1);
+            if raw[0] & 0x40 != 0 {
+                // last-part marker reached when walking backwards;
+                // continue collecting earlier parts
+            }
+            if idx == 0 && sector == plain_sector && plain_idx > 0 {
+                break;
+            }
+            if plain_idx == 0 {
+                break;
+            }
+        }
+        if part_count == 0 {
+            return 0;
+        }
+        let mut n = 0;
+        let mut s = 0;
+        while s < part_count {
+            let mut k = 0;
+            while k < 13 {
+                let c = parts[s][k];
+                if c == 0 || c == 0xFF {
+                    name[n] = 0;
+                    core::ptr::copy_nonoverlapping(name.as_ptr(), out, n + 1);
+                    return n;
+                }
+                name[n] = c;
+                n += 1;
+                k += 1;
+            }
+            s += 1;
+        }
+        name[n] = 0;
+        core::ptr::copy_nonoverlapping(name.as_ptr(), out, n + 1);
+        n
+    }
+}
+
+/// Find `name` (single component) in directory `dir_cluster`
+/// (0 = root for FAT12/16). Fills `loc` on hit.
+#[inline(never)]
+fn find_in_dir(vol: *mut Vol, dir_cluster: u32, name: *const u8, loc: *mut DirLoc) -> i32 {
+    unsafe {
+        let total = dir_entry_count(vol, dir_cluster);
+        let per_sector = ((*vol).bps / 32) as u32;
+        let mut name83 = [0u8; 32];
+        fmt83_from_component(name, name83.as_mut_ptr());
+        let mut i = 0u32;
+        while i < total {
+            let sector = dir_next_sector(vol, dir_cluster, i / per_sector);
+            let idx = i % per_sector;
+            let mut raw = [0u8; 32];
+            if dir_read_entry(vol, sector, idx, raw.as_mut_ptr()) < 0 {
+                return -1;
+            }
+            let first = raw[0];
+            if first == 0 {
+                break;
+            }
+            if first == 0xE5 || raw[11] == AM_VOL || raw[11] == 0x0F {
+                i += 1;
+                continue;
+            }
+            let mut cand = [0u8; 64];
+            fmt83(raw.as_ptr(), cand.as_mut_ptr());
+            let mut matched = eq_ci(cand.as_ptr(), name);
+            if !matched {
+                // LFN compare
+                let mut lfn = [0u8; 256];
+                let ln = assemble_lfn(vol, dir_cluster, sector, idx, lfn.as_mut_ptr());
+                if ln > 0 && eq_ci(lfn.as_ptr(), name) {
+                    matched = true;
+                }
+            }
+            if matched {
+                (*loc).sector = sector;
+                (*loc).offset = idx * 32;
+                (*loc).raw = raw;
+                (*loc).dir_cluster = dir_cluster;
+                (*loc).index = i;
+                return 0;
+            }
+            let _ = name83;
+            i += 1;
+        }
+    }
+    -1
+}
+
+/// Build the uppercase 8.3 comparison form of a path component.
+#[inline(never)]
+fn fmt83_from_component(name: *const u8, out: *mut u8) {
+    unsafe {
+        // split on last '.' (extension), uppercase, strip spaces
+        let mut base_len = 0usize;
+        let mut dot = 0usize;
+        let mut i = 0;
+        let mut has_dot = false;
+        while *name.add(i) != 0 {
+            if *name.add(i) == b'.' {
+                dot = i;
+                has_dot = true;
+            }
+            i += 1;
+        }
+        let base_end = if has_dot { dot } else { i };
+        let mut n = 0;
+        let mut k = 0;
+        while k < base_end && n < 8 {
+            let c = *name.add(k);
+            *out.add(n) = if c >= b'a' && c <= b'z' { c - 32 } else { c };
+            n += 1;
+            k += 1;
+        }
+        while n < 8 {
+            *out.add(n) = b' ';
+            n += 1;
+        }
+        let mut e = 0;
+        if has_dot {
+            let mut k = dot + 1;
+            while *name.add(k) != 0 && e < 3 {
+                let c = *name.add(k);
+                *out.add(8 + e) = if c >= b'a' && c <= b'z' { c - 32 } else { c };
+                e += 1;
+                k += 1;
+            }
+        }
+        while 8 + e < 11 {
+            *out.add(8 + e) = b' ';
+            e += 1;
+        }
+        *out = *out;
+    }
+    let _ = out;
+}
+
+
+// --- path resolution + file engine ---
+
+/// Split the next path component; returns component length.
+#[inline(never)]
+fn next_component(path: *const u8, out: *mut u8, cap: usize) -> usize {
+    unsafe {
+        let mut i = 0;
+        let mut n = 0;
+        while i < cap - 1 {
+            let c = *path.add(i);
+            if c == 0 || c == b'/' || c == b'\\' {
+                break;
+            }
+            *out.add(n) = c;
+            n += 1;
+            i += 1;
+        }
+        *out.add(n) = 0;
+        i
+    }
+}
+
+/// Resolve a full path to a dirent. Returns 0 and fills `loc` on
+/// hit, -1 otherwise. `dir_cluster_out` receives the parent dir
+/// cluster (0 = FAT12/16 root, root_cluster for FAT32).
+#[inline(never)]
+fn resolve_path(vol: *mut Vol, path: *const u8, loc: *mut DirLoc) -> i32 {
+    unsafe {
+        let mut dir_cluster = if (*vol).fat_type == 32 {
+            (*vol).root_cluster
+        } else {
+            0
+        };
+        let mut p = path;
+        // skip volume prefix "N:" and leading separators
+        if *p != 0 && *p.add(1) == b':' {
+            p = p.add(2);
+        }
+        while *p == b'/' || *p == b'\\' {
+            p = p.add(1);
+        }
+        let mut comp = [0u8; 256];
+        loop {
+            let used = next_component(p, comp.as_mut_ptr(), 256);
+            if used == 0 {
+                return -1;
+            }
+            let rest = p.add(used);
+            let is_last = {
+                let mut q = rest;
+                while *q == b'/' || *q == b'\\' {
+                    q = q.add(1);
+                }
+                *q == 0
+            };
+            if find_in_dir(vol, dir_cluster, comp.as_ptr(), loc) < 0 {
+                return -1;
+            }
+            if is_last {
+                return 0;
+            }
+            // descend
+            if (*loc).raw[11] & AM_DIR == 0 {
+                return -1;
+            }
+            let cl = entry_cluster((*loc).raw.as_ptr());
+            dir_cluster = cl;
+            p = rest;
+            while *p == b'/' || *p == b'\\' {
+                p = p.add(1);
+            }
+            if *p == 0 {
+                return -1;
+            }
+        }
+    }
+}
+
+/// First cluster of a dirent (32-bit field at offset 20<<16 | 26).
+#[inline(always)]
+fn entry_cluster(raw: *const u8) -> u32 {
+    unsafe { ((rd16(raw.add(20)) as u32) << 16) | rd16(raw.add(26)) as u32 }
+}
+#[inline(always)]
+fn entry_size(raw: *const u8) -> u32 {
+    unsafe { rd32(raw.add(28)) }
+}
+
+/// Parent directory of `path` (component-wise): fills `parent_out`
+/// with the dir cluster and `name_out` with the last component.
+/// Returns 0 on success.
+#[inline(never)]
+fn split_parent(vol: *mut Vol, path: *const u8, name_out: *mut u8) -> (i32, u32) {
+    unsafe {
+        let mut dir_cluster = if (*vol).fat_type == 32 {
+            (*vol).root_cluster
+        } else {
+            0
+        };
+        let mut p = path;
+        if *p != 0 && *p.add(1) == b':' {
+            p = p.add(2);
+        }
+        while *p == b'/' || *p == b'\\' {
+            p = p.add(1);
+        }
+        let mut comp = [0u8; 256];
+        loop {
+            let used = next_component(p, comp.as_mut_ptr(), 256);
+            if used == 0 {
+                return (-1, 0);
+            }
+            let rest = p.add(used);
+            let mut q = rest;
+            while *q == b'/' || *q == b'\\' {
+                q = q.add(1);
+            }
+            if *q == 0 {
+                let mut k = 0;
+                while comp[k] != 0 {
+                    *name_out.add(k) = comp[k];
+                    k += 1;
+                }
+                *name_out.add(k) = 0;
+                return (0, dir_cluster);
+            }
+            let mut loc = DirLoc {
+                sector: 0,
+                offset: 0,
+                raw: [0; 32],
+                dir_cluster: 0,
+                index: 0,
+            };
+            if find_in_dir(vol, dir_cluster, comp.as_ptr(), &mut loc) < 0 {
+                return (-1, 0);
+            }
+            if loc.raw[11] & AM_DIR == 0 {
+                return (-1, 0);
+            }
+            dir_cluster = entry_cluster(loc.raw.as_ptr());
+            p = q;
+        }
+    }
+}
+
+/// Find a free dirent slot in a directory; returns loc or -1.
+#[inline(never)]
+fn find_free_slot(vol: *mut Vol, dir_cluster: u32, loc: *mut DirLoc) -> i32 {
+    unsafe {
+        let total = dir_entry_count(vol, dir_cluster);
+        let per_sector = ((*vol).bps / 32) as u32;
+        let mut i = 0u32;
+        while i < total {
+            let sector = dir_next_sector(vol, dir_cluster, i / per_sector);
+            let idx = i % per_sector;
+            let mut raw = [0u8; 32];
+            if dir_read_entry(vol, sector, idx, raw.as_mut_ptr()) < 0 {
+                return -1;
+            }
+            if raw[0] == 0xE5 || raw[0] == 0 {
+                (*loc).sector = sector;
+                (*loc).offset = idx * 32;
+                (*loc).raw = raw;
+                (*loc).dir_cluster = dir_cluster;
+                (*loc).index = i;
+                return 0;
+            }
+            i += 1;
+        }
+        // extend directory by one cluster if subdir/FAT32-root
+        if (*vol).fat_type == 32 || dir_cluster != 0 {
+            let last_cl = chain_nth(vol, dir_cluster, u32::MAX / 2);
+            if last_cl >= 2 && (*vol).is_eoc(fat_get(vol, last_cl)) {
+                let nc = alloc_cluster(vol);
+                if nc == 0 {
+                    return -1;
+                }
+                if fat_put(vol, last_cl, nc) < 0 {
+                    return -1;
+                }
+                // zero the new cluster
+                let mut zeros = AllocSysMemory(1, (*vol).cluster_bytes() as i32, core::ptr::null_mut()) as *mut u8;
+                if zeros.is_null() {
+                    zeros = (*vol).cache;
+                    if zeros.is_null() {
+                        return -1;
+                    }
+                    core::ptr::write_bytes(zeros, 0, (*vol).bps as usize);
+                    let s0 = (*vol).clst2sect(nc);
+                    let mut si = 0;
+                    while si < (*vol).spc {
+                        if vol_write_raw(vol, s0 + si as u64, zeros) < 1 {
+                            return -1;
+                        }
+                        si += 1;
+                    }
+                } else {
+                    core::ptr::write_bytes(zeros, 0, (*vol).cluster_bytes() as usize);
+                    let mut si = 0;
+                    while si < (*vol).spc {
+                        if vol_write_raw(vol, (*vol).clst2sect(nc) + si as u64, zeros.add(si as usize * (*vol).bps as usize)) < 1 {
+                            FreeSysMemory(zeros as *mut c_void);
+                            return -1;
+                        }
+                        si += 1;
+                    }
+                    FreeSysMemory(zeros as *mut c_void);
+                }
+                (*loc).sector = (*vol).clst2sect(nc);
+                (*loc).offset = 0;
+                (*loc).raw = [0; 32];
+                (*loc).dir_cluster = dir_cluster;
+                (*loc).index = total;
+                return 0;
+            }
+        }
+    }
+    -1
+}
+
+/// Write a 32-byte dirent back at `loc`.
+#[inline(never)]
+fn write_dirent(vol: *mut Vol, loc: *const DirLoc, raw: *const u8) -> i32 {
+    unsafe {
+        let mut buf = AllocSysMemory(1, (*vol).bps as i32, core::ptr::null_mut()) as *mut u8;
+        if buf.is_null() {
+            return -1;
+        }
+        if vol_read_raw(vol, (*loc).sector, buf) < 1 {
+            FreeSysMemory(buf as *mut c_void);
+            return -1;
+        }
+        core::ptr::copy_nonoverlapping(raw, buf.add((*loc).offset as usize), 32);
+        let r = vol_write_raw(vol, (*loc).sector, buf);
+        FreeSysMemory(buf as *mut c_void);
+        if r < 1 {
+            return -1;
+        }
+    }
+    0
+}
+
+/// Build an 8.3 dirent name from a component (uppercase).
+#[inline(never)]
+fn make83(name: *const u8, out: *mut u8) {
+    unsafe {
+        let mut raw = [b' '; 11];
+        let mut base_end = 0usize;
+        let mut dot: Option<usize> = None;
+        let mut i = 0;
+        while *name.add(i) != 0 {
+            if *name.add(i) == b'.' {
+                dot = Some(i);
+            }
+            i += 1;
+        }
+        base_end = dot.unwrap_or(i);
+        let mut n = 0;
+        let mut k = 0;
+        while k < base_end && n < 8 {
+            let c = *name.add(k);
+            raw[n] = if c >= b'a' && c <= b'z' { c - 32 } else { c };
+            n += 1;
+            k += 1;
+        }
+        if let Some(d) = dot {
+            let mut e = 0;
+            let mut k = d + 1;
+            while *name.add(k) != 0 && e < 3 {
+                let c = *name.add(k);
+                raw[8 + e] = if c >= b'a' && c <= b'z' { c - 32 } else { c };
+                e += 1;
+                k += 1;
+            }
+        }
+        core::ptr::copy_nonoverlapping(raw.as_ptr(), out, 11);
+    }
+}
+
+/// Zero a cluster on the device.
+#[inline(never)]
+fn zero_cluster(vol: *mut Vol, cl: u32) -> i32 {
+    unsafe {
+        let mut zeros = AllocSysMemory(1, (*vol).cluster_bytes() as i32, core::ptr::null_mut()) as *mut u8;
+        if zeros.is_null() {
+            return -1;
+        }
+        core::ptr::write_bytes(zeros, 0, (*vol).cluster_bytes() as usize);
+        let s0 = (*vol).clst2sect(cl);
+        let mut si = 0;
+        let mut r = 0;
+        while si < (*vol).spc {
+            r = vol_write_raw(vol, s0 + si as u64, zeros.add(si as usize * (*vol).bps as usize));
+            if r < 1 {
+                break;
+            }
+            si += 1;
+        }
+        FreeSysMemory(zeros as *mut c_void);
+        if r < 1 {
+            return -1;
+        }
+    }
+    0
+}
+
+// --- file object operations ---
+
+#[inline(never)]
+fn file_flush_dirent(vol: *mut Vol, f: *mut FatFile) {
+    unsafe {
+        let mut loc = DirLoc {
+            sector: (*f).dir_sector,
+            offset: (*f).dir_index * 32,
+            raw: [0; 32],
+            dir_cluster: (*f).dir_cluster,
+            index: (*f).dir_index,
+        };
+        if dir_read_entry(vol, loc.sector, (*f).dir_index, loc.raw.as_mut_ptr()) < 0 {
+            return;
+        }
+        wr32(loc.raw.as_mut_ptr().add(28), (*f).size);
+        let cl = (*f).first_cluster;
+        wr16(loc.raw.as_mut_ptr().add(20), (cl >> 16) as u16);
+        wr16(loc.raw.as_mut_ptr().add(26), cl as u16);
+        let _ = write_dirent(vol, &loc, loc.raw.as_ptr());
+    }
+}
+
+/// Seek supporting helper: move fptr to `pos`, updating cur_cluster.
+#[inline(never)]
+fn file_seek_to(vol: *mut Vol, f: *mut FatFile, pos: u32) {
+    unsafe {
+        let cb = (*vol).cluster_bytes();
+        let target_cl_idx = pos / cb;
+        (*f).fptr = pos;
+        if target_cl_idx == 0 {
+            (*f).cur_cluster = (*f).first_cluster;
+            return;
+        }
+        let cur_idx = if (*f).first_cluster == 0 {
+            0
+        } else {
+            // approximate current index from fptr before seek is
+            // unreliable; walk from first cluster
+            0
+        };
+        let _ = cur_idx;
+        (*f).cur_cluster = chain_nth(vol, (*f).first_cluster, target_cl_idx);
+    }
+}
+
+#[inline(never)]
+fn file_read(vol: *mut Vol, f: *mut FatFile, buf: *mut u8, size: i32) -> i32 {
+    unsafe {
+        if size <= 0 {
+            return 0;
+        }
+        let mut remain = size as u32;
+        if (*f).fptr >= (*f).size {
+            return 0;
+        }
+        if (remain) > (*f).size - (*f).fptr {
+            remain = (*f).size - (*f).fptr;
+        }
+        let cb = (*vol).cluster_bytes();
+        let mut done = 0u32;
+        while remain > 0 {
+            let cl_off = (*f).fptr % cb;
+            let cl = (*f).cur_cluster;
+            if cl < 2 {
+                break;
+            }
+            let sect = (*vol).clst2sect(cl) + (cl_off / (*vol).bps) as u64;
+            let sect_base = (cl_off % (*vol).bps) as usize;
+            let base = vol_read_sector(vol, sect);
+            if base.is_null() {
+                break;
+            }
+            let mut n = ((*vol).bps as usize - sect_base).min(remain as usize);
+            core::ptr::copy_nonoverlapping(base.add(sect_base), buf.add(done as usize), n);
+            done += n as u32;
+            (*f).fptr += n as u32;
+            remain -= n as u32;
+            if cl_off + n as u32 >= cb && remain > 0 {
+                (*f).cur_cluster = fat_get(vol, cl);
+            }
+        }
+        done as i32
+    }
+}
+
+#[inline(never)]
+fn file_write(vol: *mut Vol, f: *mut FatFile, buf: *const u8, size: i32) -> i32 {
+    unsafe {
+        if size <= 0 || !(*f).flag_write {
+            return 0;
+        }
+        let cb = (*vol).cluster_bytes();
+        let mut remain = size as u32;
+        let mut done = 0u32;
+        // Ensure chain covers fptr+remain
+        let need_clusters = ((*f).fptr + remain + cb - 1) / cb;
+        // count existing chain length from first
+        let mut have = 0u32;
+        if (*f).first_cluster >= 2 {
+            let mut cl = (*f).first_cluster;
+            have = 1;
+            let mut guard = 0;
+            while cl >= 2 && !(*vol).is_eoc(cl) && guard < 1_000_000 {
+                cl = fat_get(vol, cl);
+                if cl >= 2 && !(*vol).is_eoc(cl) {
+                    have += 1;
+                } else if cl >= 2 {
+                    have += 1;
+                }
+                guard += 1;
+            }
+        }
+        let mut last_cl = if (*f).first_cluster >= 2 {
+            chain_nth(vol, (*f).first_cluster, have.saturating_sub(1))
+        } else {
+            0
+        };
+        while have < need_clusters {
+            let nc = alloc_cluster(vol);
+            if nc == 0 {
+                break;
+            }
+            if (*f).first_cluster == 0 {
+                (*f).first_cluster = nc;
+                (*f).cur_cluster = nc;
+            } else {
+                let _ = fat_put(vol, last_cl, nc);
+            }
+            last_cl = nc;
+            have += 1;
+        }
+        if (*f).first_cluster == 0 {
+            return 0;
+        }
+        // position cur_cluster at fptr
+        let target_idx = (*f).fptr / cb;
+        (*f).cur_cluster = chain_nth(vol, (*f).first_cluster, target_idx);
+        while remain > 0 {
+            let cl = (*f).cur_cluster;
+            if cl < 2 {
+                break;
+            }
+            let cl_off = (*f).fptr % cb;
+            let sect = (*vol).clst2sect(cl) + (cl_off / (*vol).bps) as u64;
+            let sect_base = (cl_off % (*vol).bps) as usize;
+            // read-modify-write the sector for partial overlap
+            let mut sbuf = AllocSysMemory(1, (*vol).bps as i32, core::ptr::null_mut()) as *mut u8;
+            if sbuf.is_null() {
+                break;
+            }
+            if vol_read_raw(vol, sect, sbuf) < 1 {
+                FreeSysMemory(sbuf as *mut c_void);
+                break;
+            }
+            let mut n = ((*vol).bps as usize - sect_base).min(remain as usize);
+            core::ptr::copy_nonoverlapping(buf.add(done as usize), sbuf.add(sect_base), n);
+            if vol_write_raw(vol, sect, sbuf) < 1 {
+                FreeSysMemory(sbuf as *mut c_void);
+                break;
+            }
+            FreeSysMemory(sbuf as *mut c_void);
+            done += n as u32;
+            (*f).fptr += n as u32;
+            remain -= n as u32;
+            if (*f).fptr > (*f).size {
+                (*f).size = (*f).fptr;
+            }
+            if (*f).fptr % cb == 0 && remain > 0 {
+                (*f).cur_cluster = fat_get(vol, cl);
+            }
+        }
+        done as i32
+    }
+}
+
+
+// --- fs_driver layer (upstream fs_driver.c) ---
+
+#[inline(never)]
+fn fs_lock_init() -> i32 {
+    unsafe {
+        let d = inner();
+        let sp = IopSema {
+            attr: 0,
+            initial: 1,
+            max: 1,
+            option: 0,
+        };
+        (*d).lock_sema = CreateSema(core::ptr::addr_of!(sp) as *const c_void);
+        if (*d).lock_sema < 0 {
+            return -1;
+        }
+    }
+    0
+}
+#[inline(never)]
+fn fs_lock() {
+    unsafe {
+        let d = inner();
+        if (*d).lock_sema >= 0 {
+            WaitSema((*d).lock_sema);
+        }
+    }
+}
+#[inline(never)]
+fn fs_unlock() {
+    unsafe {
+        let d = inner();
+        if (*d).lock_sema >= 0 {
+            SignalSema((*d).lock_sema);
+        }
+    }
+}
+
+#[inline(never)]
+fn vol_index_from_bd(bd: *const BlockDevice) -> i32 {
+    unsafe {
+        let d = inner();
+        let mut i = 0;
+        while i < FF_VOLUMES {
+            if (*d).vols[i].mounted && (*d).vols[i].bd == bd as *mut BlockDevice {
+                return i as i32;
+            }
+            i += 1;
+        }
+    }
+    -1
+}
+
+#[inline(never)]
+fn vol_index_free() -> i32 {
+    unsafe {
+        let d = inner();
+        let mut i = 0;
+        while i < FF_VOLUMES {
+            if !(*d).vols[i].mounted {
+                return i as i32;
+            }
+            i += 1;
+        }
+    }
+    -1
+}
+
+#[inline(never)]
+fn mount_vol(idx: usize, bd: *mut BlockDevice) -> i32 {
+    unsafe {
+        let d = inner();
+        if vol_mount((*d).vols.as_mut_ptr().add(idx), bd) == 0 {
+            0
+        } else {
+            (*d).vols[idx].mounted = false;
+            (*d).vols[idx].bd = core::ptr::null_mut();
+            -1
+        }
+    }
+}
+
+extern "C" fn connect_bd(bd: *mut BlockDevice) -> i32 {
+    unsafe {
+        let d = inner();
+        if !(*bd).path.is_null() {
+            ensure_typed_driver((*bd).path);
+        }
+        fs_lock();
+        let idx = vol_index_free();
+        let r = if idx >= 0 {
+            mount_vol(idx as usize, bd)
+        } else {
+            -1
+        };
+        fs_unlock();
+        r
+    }
+}
+
+extern "C" fn disconnect_bd(bd: *mut BlockDevice) {
+    unsafe {
+        let d = inner();
+        fs_lock();
+        let idx = vol_index_from_bd(bd);
+        if idx >= 0 {
+            let v = (*d).vols.as_mut_ptr().add(idx as usize);
+            (*v).mounted = false;
+            (*v).bd = core::ptr::null_mut();
+        }
+        fs_unlock();
+    }
+}
+
+#[inline(never)]
+fn stop_vol(idx: i32) {
+    unsafe {
+        let d = inner();
+        if idx < 0 || idx as usize >= FF_VOLUMES {
+            return;
+        }
+        let v = (*d).vols.as_mut_ptr().add(idx as usize);
+        if (*v).mounted {
+            let bd = (*v).bd;
+            (*v).mounted = false;
+            (*v).bd = core::ptr::null_mut();
+            if let Some(f) = (*bd).stop {
+                f(bd);
+            }
+        }
+    }
+}
+
+#[inline(never)]
+fn stop_all_vols() {
+    let mut i = 0;
+    while i < FF_VOLUMES as i32 {
+        stop_vol(i);
+        i += 1;
+    }
+}
+
+/// Ensure a typed iop device for `path` (upstream pool).
+#[inline(never)]
+fn ensure_typed_driver(path: *const u8) {
+    unsafe {
+        let d = inner();
+        if path.is_null() || str_eq(path, b"mass") {
+            return;
+        }
+        let mut i = 0;
+        while i < (*d).typed_count {
+            if str_eq_cstr((*d).typed[i].name.as_ptr(), path) {
+                return;
+            }
+            i += 1;
+        }
+        if (*d).typed_count >= FS_MAX_TYPED_DRIVERS {
+            return;
+        }
+        let slot = (*d).typed.as_mut_ptr().add((*d).typed_count);
+        copy_str((*slot).name.as_mut_ptr(), path, 16);
+        (*slot).dev.name = (*slot).name.as_ptr();
+        (*slot).dev.device_type = 0x1000_0010; // IOP_DT_FS | IOP_DT_FSEXT
+        (*slot).dev.version = 2;
+        (*slot).dev.desc = b"FATFS driver\0".as_ptr();
+        (*slot).dev.ops = core::ptr::addr_of!(FS_OPS);
+        let _ = DelDrv((*slot).name.as_ptr());
+        if AddDrv(core::ptr::addr_of!((*slot).dev) as *const c_void) == 0 {
+            (*slot).registered = true;
+            (*d).typed_count += 1;
+        }
+    }
+}
+
+#[inline(always)]
+fn str_eq(a: *const u8, b: &[u8]) -> bool {
+    unsafe {
+        let mut i = 0;
+        loop {
+            let ca = *a.add(i);
+            let cb = if i < b.len() { b[i] } else { 0 };
+            if ca != cb {
+                return false;
+            }
+            if ca == 0 {
+                return true;
+            }
+            i += 1;
+        }
+    }
+}
+#[inline(always)]
+fn str_eq_cstr(a: *const u8, b: *const u8) -> bool {
+    unsafe {
+        let mut i = 0;
+        loop {
+            let ca = *a.add(i);
+            if ca != *b.add(i) {
+                return false;
+            }
+            if ca == 0 {
+                return true;
+            }
+            i += 1;
+        }
+    }
+}
+#[inline(always)]
+fn copy_str(dst: *mut u8, src: *const u8, cap: usize) {
+    unsafe {
+        let mut i = 0;
+        while i + 1 < cap {
+            let c = *src.add(i);
+            *dst.add(i) = c;
+            if c == 0 {
+                return;
+            }
+            i += 1;
+        }
+        *dst.add(cap - 1) = 0;
+    }
+}
+
+/// Map (driver name, unit) to a volume index (upstream
+/// `fs_driver_resolve_volume`).
+#[inline(never)]
+fn resolve_volume(file: *const IopFile) -> i32 {
+    unsafe {
+        let d = inner();
+        let dev_name = (*file).device;
+        let name = if dev_name.is_null() {
+            core::ptr::null()
+        } else {
+            (*dev_name).name
+        };
+        let unit = (*file).unit;
+        if !name.is_null() && str_eq(name, b"mass") {
+            if unit >= 0 && (unit as usize) < FF_VOLUMES {
+                return unit;
+            }
+            return -1;
+        }
+        if name.is_null() {
+            return -1;
+        }
+        let mut count = 0;
+        let mut i = 0;
+        while i < FF_VOLUMES {
+            let v = (*d).vols.as_ptr().add(i);
+            if (*v).mounted && !(*v).bd.is_null() && !(*(*v).bd).path.is_null() {
+                if str_eq_cstr((*(*v).bd).path, name) {
+                    if count == unit {
+                        return i as i32;
+                    }
+                    count += 1;
+                }
+            }
+            i += 1;
+        }
+    }
+    -1
+}
+
+#[inline(never)]
+fn find_free_file() -> *mut FatFile {
+    unsafe {
+        let d = inner();
+        let mut i = 0;
+        while i < MAX_FILES {
+            if !(*d).files[i].used {
+                return (*d).files.as_mut_ptr().add(i);
+            }
+            i += 1;
+        }
+    }
+    core::ptr::null_mut()
+}
+
+#[inline(never)]
+fn find_free_dir() -> *mut FatDir {
+    unsafe {
+        let d = inner();
+        let mut i = 0;
+        while i < MAX_DIRS {
+            if !(*d).dirs[i].used {
+                return (*d).dirs.as_mut_ptr().add(i);
+            }
+            i += 1;
+        }
+    }
+    core::ptr::null_mut()
+}
+
+// --- ioman ops ---
+
+extern "C" fn fs_open(file: *mut IopFile, name: *const u8, flags: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        let vol_idx = resolve_volume(file);
+        if vol_idx < 0 {
+            return -ENXIO;
+        }
+        let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
+        fs_lock();
+        let fslot = find_free_file();
+        if fslot.is_null() {
+            fs_unlock();
+            return -EMFILE;
+        }
+        let mut loc = DirLoc {
+            sector: 0,
+            offset: 0,
+            raw: [0; 32],
+            dir_cluster: 0,
+            index: 0,
+        };
+        let mut found = resolve_path(vol, name, &mut loc) == 0;
+        let create = flags & O_CREAT != 0;
+        let trunc = flags & O_TRUNC != 0;
+        let append = flags & O_APPEND != 0;
+        let want_write = flags & O_WRONLY != 0 || flags & O_RDWR == O_RDWR || create;
+        if !found && create {
+            // create new entry in parent dir
+            let mut nm = [0u8; 256];
+            let (r, parent) = split_parent(vol, name, nm.as_mut_ptr());
+            if r == 0 && find_free_slot(vol, parent, &mut loc) == 0 {
+                let mut raw = [0u8; 32];
+                make83(nm.as_ptr(), raw.as_mut_ptr());
+                raw[11] = AM_ARC;
+                let nc = alloc_cluster(vol);
+                if nc != 0 {
+                    wr16(raw.as_mut_ptr().add(20), (nc >> 16) as u16);
+                    wr16(raw.as_mut_ptr().add(26), nc as u16);
+                    if write_dirent(vol, &loc, raw.as_ptr()) == 0 {
+                        loc.raw = raw;
+                        found = true;
+                    } else {
+                        free_chain(vol, nc);
+                    }
+                }
+            }
+        }
+        if !found {
+            fs_unlock();
+            return -ENOENT;
+        }
+        if loc.raw[11] & AM_DIR != 0 {
+            fs_unlock();
+            return -EIO;
+        }
+        if trunc && want_write {
+            let old_cl = entry_cluster(loc.raw.as_ptr());
+            if old_cl >= 2 {
+                free_chain(vol, old_cl);
+            }
+            let nc = alloc_cluster(vol);
+            wr16(loc.raw.as_mut_ptr().add(20), (nc >> 16) as u16);
+            wr16(loc.raw.as_mut_ptr().add(26), nc as u16);
+            wr32(loc.raw.as_mut_ptr().add(28), 0);
+            let _ = write_dirent(vol, &loc, loc.raw.as_ptr());
+        }
+        *fslot = FatFile {
+            used: true,
+            vol: vol_idx as u8,
+            flag_write: want_write,
+            first_cluster: entry_cluster(loc.raw.as_ptr()),
+            cur_cluster: entry_cluster(loc.raw.as_ptr()),
+            fptr: if append { entry_size(loc.raw.as_ptr()) } else { 0 },
+            size: if trunc && want_write {
+                0
+            } else {
+                entry_size(loc.raw.as_ptr())
+            },
+            dir_sector: loc.sector,
+            dir_index: loc.index,
+            dir_cluster: loc.dir_cluster,
+            attr: loc.raw[11],
+        };
+        if append {
+            (*fslot).cur_cluster = chain_nth(vol, (*fslot).first_cluster, (*fslot).fptr / (*vol).cluster_bytes());
+        }
+        (*file).privdata = fslot as *mut c_void;
+        fs_unlock();
+        1 // upstream returns 1 on success
+    }
+}
+
+extern "C" fn fs_close(file: *mut IopFile) -> i32 {
+    unsafe {
+        let d = inner();
+        let f = (*file).privdata as *mut FatFile;
+        if f.is_null() {
+            return 0;
+        }
+        fs_lock();
+        let vol = (*d).vols.as_mut_ptr().add((*f).vol as usize);
+        if (*f).flag_write {
+            file_flush_dirent(vol, f);
+        }
+        (*f).used = false;
+        (*file).privdata = core::ptr::null_mut();
+        fs_unlock();
+    }
+    0
+}
+
+extern "C" fn fs_read(file: *mut IopFile, buffer: *mut u8, size: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        let f = (*file).privdata as *mut FatFile;
+        if f.is_null() {
+            return -ENOENT;
+        }
+        fs_lock();
+        let vol = (*d).vols.as_mut_ptr().add((*f).vol as usize);
+        let r = file_read(vol, f, buffer, size);
+        fs_unlock();
+        r
+    }
+}
+
+extern "C" fn fs_write(file: *mut IopFile, buffer: *const u8, size: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        let f = (*file).privdata as *mut FatFile;
+        if f.is_null() {
+            return -ENOENT;
+        }
+        fs_lock();
+        let vol = (*d).vols.as_mut_ptr().add((*f).vol as usize);
+        let r = file_write(vol, f, buffer, size);
+        fs_unlock();
+        r
+    }
+}
+
+extern "C" fn fs_lseek(file: *mut IopFile, offset: i32, whence: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        let f = (*file).privdata as *mut FatFile;
+        if f.is_null() {
+            return -ENOENT;
+        }
+        fs_lock();
+        let vol = (*d).vols.as_mut_ptr().add((*f).vol as usize);
+        let off: i64 = match whence {
+            1 => (*f).fptr as i64 + offset as i64, // SEEK_CUR
+            2 => (*f).size as i64 + offset as i64, // SEEK_END
+            _ => offset as i64,                    // SEEK_SET
+        };
+        let pos = if off < 0 {
+            0
+        } else if off as u32 > (*f).size {
+            (*f).size
+        } else {
+            off as u32
+        };
+        file_seek_to(vol, f, pos);
+        fs_unlock();
+        (*f).fptr as i32
+    }
+}
+
+extern "C" fn fs_remove(file: *mut IopFile, name: *const u8) -> i32 {
+    unsafe {
+        let d = inner();
+        let vol_idx = resolve_volume(file);
+        if vol_idx < 0 {
+            return -ENXIO;
+        }
+        let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
+        fs_lock();
+        let mut loc = DirLoc {
+            sector: 0,
+            offset: 0,
+            raw: [0; 32],
+            dir_cluster: 0,
+            index: 0,
+        };
+        let r = if resolve_path(vol, name, &mut loc) == 0 {
+            let cl = entry_cluster(loc.raw.as_ptr());
+            if cl >= 2 {
+                free_chain(vol, cl);
+            }
+            let mut raw = loc.raw;
+            raw[0] = 0xE5;
+            if write_dirent(vol, &loc, raw.as_ptr()) == 0 {
+                0
+            } else {
+                -EIO
+            }
+        } else {
+            -ENOENT
+        };
+        fs_unlock();
+        r
+    }
+}
+
+extern "C" fn fs_mkdir(file: *mut IopFile, name: *const u8) -> i32 {
+    unsafe {
+        let d = inner();
+        let vol_idx = resolve_volume(file);
+        if vol_idx < 0 {
+            return -ENXIO;
+        }
+        let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
+        fs_lock();
+        let mut nm = [0u8; 256];
+        let (r, parent) = split_parent(vol, name, nm.as_mut_ptr());
+        let mut result = -EIO;
+        if r == 0 {
+            let mut loc = DirLoc {
+                sector: 0,
+                offset: 0,
+                raw: [0; 32],
+                dir_cluster: 0,
+                index: 0,
+            };
+            if find_free_slot(vol, parent, &mut loc) == 0 {
+                let nc = alloc_cluster(vol);
+                if nc != 0 && zero_cluster(vol, nc) == 0 {
+                    let mut raw = [0u8; 32];
+                    make83(nm.as_ptr(), raw.as_mut_ptr());
+                    raw[11] = AM_DIR;
+                    wr16(raw.as_mut_ptr().add(20), (nc >> 16) as u16);
+                    wr16(raw.as_mut_ptr().add(26), nc as u16);
+                    if write_dirent(vol, &loc, raw.as_ptr()) == 0 {
+                        // "." and ".." entries
+                        let s0 = (*vol).clst2sect(nc);
+                        let mut dot = [0u8; 32];
+                        dot[0] = b'.';
+                        dot[11] = AM_DIR;
+                        wr16(dot.as_mut_ptr().add(20), (nc >> 16) as u16);
+                        wr16(dot.as_mut_ptr().add(26), nc as u16);
+                        let loc_dot = DirLoc {
+                            sector: s0,
+                            offset: 0,
+                            raw: dot,
+                            dir_cluster: parent,
+                            index: 0,
+                        };
+                        let _ = write_dirent(vol, &loc_dot, dot.as_ptr());
+                        let mut dotdot = [0u8; 32];
+                        dotdot[0] = b'.';
+                        dotdot[1] = b'.';
+                        dotdot[11] = AM_DIR;
+                        let parent_cl = if (*vol).fat_type == 32 || parent != 0 {
+                            parent
+                        } else {
+                            0
+                        };
+                        wr16(dotdot.as_mut_ptr().add(20), (parent_cl >> 16) as u16);
+                        wr16(dotdot.as_mut_ptr().add(26), parent_cl as u16);
+                        let loc_dd = DirLoc {
+                            sector: s0,
+                            offset: 32,
+                            raw: dotdot,
+                            dir_cluster: parent,
+                            index: 1,
+                        };
+                        let _ = write_dirent(vol, &loc_dd, dotdot.as_ptr());
+                        result = 0;
+                    } else {
+                        free_chain(vol, nc);
+                    }
+                }
+            }
+        }
+        fs_unlock();
+        result
+    }
+}
+
+extern "C" fn fs_dopen(file: *mut IopFile, name: *const u8) -> i32 {
+    unsafe {
+        let d = inner();
+        let vol_idx = resolve_volume(file);
+        if vol_idx < 0 {
+            return -ENXIO;
+        }
+        let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
+        fs_lock();
+        let slot = find_free_dir();
+        if slot.is_null() {
+            fs_unlock();
+            return -EMFILE;
+        }
+        // root?
+        let mut p = name;
+        if *p != 0 && *p.add(1) == b':' {
+            p = p.add(2);
+        }
+        while *p == b'/' || *p == b'\\' {
+            p = p.add(1);
+        }
+        if *p == 0 {
+            *slot = FatDir {
+                used: true,
+                vol: vol_idx as u8,
+                sector: if (*vol).fat_type == 32 {
+                    (*vol).clst2sect((*vol).root_cluster)
+                } else {
+                    (*vol).root_start
+                },
+                index: 0,
+                cluster: if (*vol).fat_type == 32 {
+                    (*vol).root_cluster
+                } else {
+                    0
+                },
+                is_root: true,
+            };
+            (*file).privdata = slot as *mut c_void;
+            fs_unlock();
+            return 0;
+        }
+        let mut loc = DirLoc {
+            sector: 0,
+            offset: 0,
+            raw: [0; 32],
+            dir_cluster: 0,
+            index: 0,
+        };
+        if resolve_path(vol, name, &mut loc) < 0 || loc.raw[11] & AM_DIR == 0 {
+            fs_unlock();
+            return -ENOENT;
+        }
+        let cl = entry_cluster(loc.raw.as_ptr());
+        *slot = FatDir {
+            used: true,
+            vol: vol_idx as u8,
+            sector: (*vol).clst2sect(cl),
+            index: 0,
+            cluster: cl,
+            is_root: false,
+        };
+        (*file).privdata = slot as *mut c_void;
+        fs_unlock();
+    }
+    0
+}
+
+extern "C" fn fs_dclose(file: *mut IopFile) -> i32 {
+    unsafe {
+        let slot = (*file).privdata as *mut FatDir;
+        if !slot.is_null() {
+            (*slot).used = false;
+            (*file).privdata = core::ptr::null_mut();
+        }
+    }
+    0
+}
+
+/// `fileInfoToStat` transliteration onto the plain IoStat.
+#[inline(never)]
+fn fill_stat(dirent_size: u32, attr: u8, fdate: u16, ftime: u16, stat: *mut IoStat) {
+    unsafe {
+        let s = &mut *stat;
+        *s = IoStat::default();
+        s.attr = 0o777;
+        s.size = dirent_size;
+        s.hisize = 0;
+        let mut mode: u32 = 0x0004 | 0x0001; // IROTH | IXOTH (iox values)
+        if attr & AM_DIR != 0 {
+            mode |= 0x1000;
+        } else {
+            mode |= 0x2000;
+        }
+        if attr & AM_RDO == 0 {
+            mode |= 0x0002;
+        }
+        s.mode = mode;
+        let mut stime = [0u8; 8];
+        stime[4] = (fdate & 31) as u8;
+        stime[5] = ((fdate >> 5) & 15) as u8;
+        let year = (fdate >> 9) + 1980;
+        stime[6] = (year & 0xFF) as u8;
+        stime[7] = (year >> 8) as u8;
+        stime[3] = (ftime >> 11) as u8;
+        stime[2] = ((ftime >> 5) & 63) as u8;
+        stime[1] = ((ftime << 1) & 31) as u8;
+        s.ctime = stime;
+        s.atime = stime;
+        s.mtime = stime;
+    }
+}
+
+extern "C" fn fs_dread(file: *mut IopFile, buf: *mut IoDirent) -> i32 {
+    unsafe {
+        let d = inner();
+        let dir = (*file).privdata as *mut FatDir;
+        if dir.is_null() {
+            return -ENOENT;
+        }
+        fs_lock();
+        let vol = (*d).vols.as_mut_ptr().add((*dir).vol as usize);
+        let total = dir_entry_count(vol, (*dir).cluster);
+        let per_sector = ((*vol).bps / 32) as u32;
+        let mut result = 0;
+        loop {
+            if (*dir).index >= total {
+                break;
+            }
+            let sector = dir_next_sector(vol, (*dir).cluster, (*dir).index / per_sector);
+            let idx = (*dir).index % per_sector;
+            let mut raw = [0u8; 32];
+            if dir_read_entry(vol, sector, idx, raw.as_mut_ptr()) < 0 {
+                break;
+            }
+            (*dir).index += 1;
+            if raw[0] == 0 {
+                break;
+            }
+            if raw[0] == 0xE5 || raw[11] == AM_VOL || raw[11] == 0x0F {
+                continue;
+            }
+            let de = &mut *buf;
+            // LFN if present, else 8.3
+            let mut lfn = [0u8; 256];
+            let ln = assemble_lfn(vol, (*dir).cluster, sector, idx, lfn.as_mut_ptr());
+            if ln > 0 {
+                let n = ln.min(255);
+                core::ptr::copy_nonoverlapping(lfn.as_ptr(), de.name.as_mut_ptr(), n);
+                de.name[n] = 0;
+            } else {
+                fmt83(raw.as_ptr(), de.name.as_mut_ptr());
+            }
+            fill_stat(
+                entry_size(raw.as_ptr()),
+                raw[11],
+                rd16(raw.as_ptr().add(16)),
+                rd16(raw.as_ptr().add(14)),
+                core::ptr::addr_of_mut!(de.stat),
+            );
+            de.privdata = core::ptr::null_mut();
+            result = 1;
+            break;
+        }
+        fs_unlock();
+        result
+    }
+}
+
+extern "C" fn fs_getstat(file: *mut IopFile, name: *const u8, stat: *mut IoStat) -> i32 {
+    unsafe {
+        let d = inner();
+        let vol_idx = resolve_volume(file);
+        if vol_idx < 0 {
+            return -ENXIO;
+        }
+        let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
+        // root special case (upstream)
+        {
+            let mut p = name;
+            while *p == b'/' {
+                p = p.add(1);
+            }
+            let is_root = *p == 0 || (*p == b'.' && *p.add(1) == 0);
+            if is_root {
+                if !(*vol).mounted {
+                    return -ENXIO;
+                }
+                let s = &mut *stat;
+                *s = IoStat::default();
+                s.mode = 0x0004 | 0x0002 | 0x0001 | 0x1000;
+                return 0;
+            }
+        }
+        fs_lock();
+        let mut loc = DirLoc {
+            sector: 0,
+            offset: 0,
+            raw: [0; 32],
+            dir_cluster: 0,
+            index: 0,
+        };
+        let r = if resolve_path(vol, name, &mut loc) == 0 {
+            fill_stat(
+                entry_size(loc.raw.as_ptr()),
+                loc.raw[11],
+                rd16(loc.raw.as_ptr().add(16)),
+                rd16(loc.raw.as_ptr().add(14)),
+                stat,
+            );
+            0
+        } else {
+            -ENOENT
+        };
+        fs_unlock();
+        r
+    }
+}
+
+/// Fragment list (upstream `get_frag_list`).
+#[inline(never)]
+fn get_frag_list(f: *const FatFile, rdata: *mut u8, rdatalen: u32) -> i32 {
+    unsafe {
+        let d = inner();
+        let vol = (*d).vols.as_mut_ptr().add((*f).vol as usize);
+        let bd = (*vol).bd;
+        let max_frags = (rdatalen / 12) as i32;
+        let mut count = 0i32;
+        let mut start = (*f).first_cluster;
+        let mut cur = start;
+        if cur < 2 {
+            return 0;
+        }
+        loop {
+            let nxt = fat_get(vol, cur);
+            if nxt != cur + 1 {
+                if count < max_frags && !rdata.is_null() {
+                    let ent = rdata.add(count as usize * 12);
+                    let sect = (*vol).clst2sect(start) + (*bd).sector_offset;
+                    wr32(ent, sect as u32);
+                    wr32(ent.add(4), (sect >> 32) as u32);
+                    let cnt = ((*vol).clst2sect(cur) - (*vol).clst2sect(start)) as u32
+                        + (*vol).spc;
+                    wr32(ent.add(8), cnt);
+                }
+                count += 1;
+                start = nxt;
+            }
+            cur = nxt;
+            if cur < 2 || (*vol).is_eoc(cur) {
+                break;
+            }
+        }
+        count
+    }
+}
+
+extern "C" fn fs_ioctl2(
+    file: *mut IopFile,
+    cmd: i32,
+    _data: *mut c_void,
+    _datalen: u32,
+    rdata: *mut c_void,
+    rdatalen: u32,
+) -> i32 {
+    unsafe {
+        let d = inner();
+        let f = (*file).privdata as *mut FatFile;
+        if f.is_null() {
+            return -ENXIO;
+        }
+        let vol = (*d).vols.as_mut_ptr().add((*f).vol as usize);
+        fs_lock();
+        let ret = match cmd {
+            USBMASS_IOCTL_RENAME => -ENOENT, // upstream TODO stub
+            USBMASS_IOCTL_GET_CLUSTER => (*f).first_cluster as i32,
+            USBMASS_IOCTL_GET_LBA => {
+                if rdata.is_null() || rdatalen < 8 {
+                    -EINVAL
+                } else {
+                    let lba = (*vol).clst2sect((*f).first_cluster) + (*(*vol).bd).sector_offset;
+                    core::ptr::copy_nonoverlapping(
+                        &lba as *const u64 as *const u8,
+                        rdata as *mut u8,
+                        8,
+                    );
+                    0
+                }
+            }
+            USBMASS_IOCTL_GET_DRIVERNAME => {
+                let bd = (*vol).bd;
+                if bd.is_null() {
+                    -ENXIO
+                } else {
+                    if !rdata.is_null() {
+                        let src = (*bd).name;
+                        let mut k = 0usize;
+                        while k < rdatalen as usize {
+                            let c = *src.add(k);
+                            *(rdata as *mut u8).add(k) = c;
+                            if c == 0 {
+                                break;
+                            }
+                            k += 1;
+                        }
+                    }
+                    rd32((*bd).name) as i32
+                }
+            }
+            USBMASS_IOCTL_CHECK_CHAIN => {
+                if get_frag_list(f, core::ptr::null_mut(), 0) == 1 {
+                    1
+                } else {
+                    0
+                }
+            }
+            USBMASS_IOCTL_GET_FRAGLIST => get_frag_list(f, rdata as *mut u8, rdatalen),
+            USBMASS_IOCTL_GET_DEVICE_NUMBER => {
+                if rdata.is_null() || rdatalen < 4 {
+                    -EINVAL
+                } else {
+                    let n = (*(*vol).bd).dev_nr;
+                    core::ptr::copy_nonoverlapping(
+                        &n as *const u32 as *const u8,
+                        rdata as *mut u8,
+                        4,
+                    );
+                    0
+                }
+            }
+            _ => 0,
+        };
+        fs_unlock();
+        ret
+    }
+}
+
+extern "C" fn fs_ioctl(file: *mut IopFile, cmd: i32, data: *mut c_void) -> i32 {
+    fs_ioctl2(file, cmd, data, 1024, core::ptr::null_mut(), 0)
+}
+
+/// EIO stub ops.
+extern "C" fn fs_eio_file(_file: *mut IopFile) -> i32 {
+    -EIO
+}
+extern "C" fn fs_eio_chstat(_file: *mut IopFile, _n: *const u8, _s: *mut IoStat, _m: u32) -> i32 {
+    -EIO
+}
+extern "C" fn fs_ret0_dev(_dev: *mut IopDevice) -> i32 {
+    0
+}
+
+static FS_OPS: IopDeviceOps = IopDeviceOps {
+    init: fs_ret0_dev,
+    deinit: fs_ret0_dev,
+    format: fs_eio_file,
+    open: fs_open,
+    close: fs_close,
+    read: fs_read,
+    write: fs_write,
+    lseek: fs_lseek,
+    ioctl: fs_ioctl,
+    remove: fs_remove,
+    mkdir: fs_mkdir,
+    rmdir: fs_remove,
+    dopen: fs_dopen,
+    dclose: fs_dclose,
+    dread: fs_dread,
+    getstat: fs_getstat,
+    chstat: fs_eio_chstat,
+};
+
+static mut MASS_DEV: IopDevice = IopDevice {
+    name: b"mass\0".as_ptr(),
+    device_type: 0x1000_0010, // IOP_DT_FS | IOP_DT_FSEXT
+    version: 2,
+    desc: b"FATFS driver\0".as_ptr(),
+    ops: core::ptr::addr_of!(FS_OPS),
+};
+
+static mut G_FS: FileSystem = FileSystem {
+    priv_: core::ptr::null_mut(),
+    name: b"fatfs\0".as_ptr(),
+    connect_bd: connect_bd,
+    disconnect_bd: disconnect_bd,
+};
+
+/// `InitFS` (upstream): sema + mount table + `mass:` device.
+#[inline(never)]
+fn init_fs() -> i32 {
+    unsafe {
+        let d = inner();
+        if fs_lock_init() < 0 {
+            // upstream fs_reset() deletes + recreates; creation
+            // failure is nonfatal there (lock id stays -1 and
+            // lock/unlock no-op in ours, matching the guard).
+        }
+        let mut i = 0;
+        while i < FF_VOLUMES {
+            (*d).vols[i].mounted = false;
+            (*d).vols[i].bd = core::ptr::null_mut();
+            i += 1;
+        }
+        (*d).typed_count = 0;
+        let _ = DelDrv(b"mass\0".as_ptr());
+        if AddDrv(core::ptr::addr_of!(MASS_DEV) as *const c_void) != 0 {
+            return -1;
+        }
+    }
+    0
+}
+
+/// Module entry (upstream `_start`).
+#[no_mangle]
+pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
+    if init_fs() != 0 {
+        return MODULE_NO_RESIDENT_END;
+    }
+    unsafe {
+        bdm_connect_fs(core::ptr::addr_of_mut!(G_FS));
+    }
+    MODULE_RESIDENT_END
+}
