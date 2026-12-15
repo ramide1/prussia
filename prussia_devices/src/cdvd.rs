@@ -13,6 +13,8 @@ const SERVER_NCMD: i32 = 0x8000_0595u32 as i32;
 const SERVER_SCMD: i32 = 0x8000_0593u32 as i32;
 /// `CD_NCMD_READ` (ncmd.c).
 const NCMD_READ: i32 = 0x01;
+/// `CD_SCMD_READCLOCK`.
+const SCMD_READ_CLOCK: i32 = 0x01;
 /// `CD_SCMD_GETDISKTYPE`.
 const SCMD_GET_DISK_TYPE: i32 = 0x03;
 /// `CD_SCMD_TRAYREQ`.
@@ -97,6 +99,40 @@ pub mod media {
     pub const CDDA: i32 = 0xFD;
     /// DVD Video (`SCECdDVDV`).
     pub const DVD_VIDEO: i32 = 0xFE;
+}
+
+/// Mechacon real-time clock value (`sceCdCLOCK`, decoded from BCD).
+///
+/// `year` is years since 2000 (e.g. 26 = 2026); `month` is 1..=12.
+/// `stat` carries the `CdlRTCStat*` flags from libcdvd-common.h
+/// (nonzero means the RTC hardware reported a problem; the fields
+/// may still hold a cached/fallback reading).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CdClock {
+    /// RTC status flags (`CdlRTCStat*`).
+    pub stat: u8,
+    /// Second (0..=59).
+    pub second: u8,
+    /// Minute (0..=59).
+    pub minute: u8,
+    /// Hour (0..=23).
+    pub hour: u8,
+    /// Day of month (1..=31).
+    pub day: u8,
+    /// Month (1..=12).
+    pub month: u8,
+    /// Years since 2000.
+    pub year: u8,
+}
+
+fn bcd_decode(v: u8) -> Option<u8> {
+    let hi = v >> 4;
+    let lo = v & 0x0f;
+    if hi > 9 || lo > 9 {
+        None
+    } else {
+        Some(hi * 10 + lo)
+    }
 }
 
 /// Drive ready result (`SCECdComplete`).
@@ -457,6 +493,42 @@ impl Cdvd {
         let result = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
         let traychk = u32::from_ne_bytes([raw[4], raw[5], raw[6], raw[7]]);
         Ok((result, traychk))
+    }
+
+    /// Read the Mechacon RTC (`sceCdReadClock`, SCMD 1). The IOP
+    /// packet is `{ i32 result, sceCdCLOCK bcd[8] }`; BCD fields are
+    /// decoded here. Errors when the call fails, the server reports
+    /// failure, or a BCD nibble is invalid.
+    pub fn read_clock(&mut self) -> Result<CdClock> {
+        static mut RECV16: Recv16Buf = Recv16Buf([0; 16]);
+        let recv = unsafe {
+            core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV16) as *mut u8, 16)
+        };
+        let client = Self::bind_client(&mut self.scmd_client, SERVER_SCMD)?;
+        client.call(SCMD_READ_CLOCK, &[], recv)?;
+        prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(16) });
+        let raw = unsafe { (*core::ptr::addr_of!(RECV16)).0 };
+        let result = i32::from_ne_bytes([raw[0], raw[1], raw[2], raw[3]]);
+        if result == 0 {
+            return Err(SifError(-5));
+        }
+        // sceCdCLOCK BCD bytes: stat, sec, min, hour, pad, day, month, year
+        let stat = raw[4];
+        let second = bcd_decode(raw[5]).ok_or(SifError(-5))?;
+        let minute = bcd_decode(raw[6]).ok_or(SifError(-5))?;
+        let hour = bcd_decode(raw[7]).ok_or(SifError(-5))?;
+        let day = bcd_decode(raw[9]).ok_or(SifError(-5))?;
+        let month = bcd_decode(raw[10] & 0x7f).ok_or(SifError(-5))?;
+        let year = bcd_decode(raw[11]).ok_or(SifError(-5))?;
+        Ok(CdClock {
+            stat,
+            second,
+            minute,
+            hour,
+            day,
+            month,
+            year,
+        })
     }
 
     /// Disc media type (`sceCdGetDiskType`, SCMD): one of `media::*`

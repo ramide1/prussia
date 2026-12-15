@@ -52,3 +52,9 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - mcman-rs.irx       : Rust-built IOP mcman (prussia_iop_mcman, XMCMAN exports + mcsio2 layer + PS1/PS2 filesystem layers + cluster cache + mc0:/mc1: ioman devices)
 - usbd-rs.irx       : Rust-built IOP usbd (prussia_iop_usbd, OHCI USB host controller + hub/device enumeration + sceUsbd API; srxfixup black_box callback helpers, see crate docs)
 - usbhdfsd-rs.irx   : Rust-built IOP usbmass_bd shipped as usbhdfsd (prussia_iop_usbhdfsd, USB mass-storage class driver registering BDM device path "usb"; upstream vfat-ioman variant replaced by BDM + bdmfs_fatfs, see crate docs)
+
+EE C-object test archives (built with the ps2dev Docker EE gcc, -mabi=32
+to match the GNU binutils o32 flags the EE linker expects; sources in
+prussia_libc/tests/):
+- libctest.a        : libc_mixed.c, mixed C/Rust smoke test against prussia_libc (stdio/buffering, pthread mutex/condvar/timedwait/TLS, time round-trip)
+- libpthreadtest.a  : upstream_pthread_sample.c, ps2sdk libpthreadglue pthread sample adapted (main renamed, 16 KiB stacks) compiled with real ps2dev headers against prussia_libc

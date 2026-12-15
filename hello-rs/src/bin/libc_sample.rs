@@ -1,7 +1,9 @@
 //! Mixed C/Rust libc smoke test: the C object in `assets/libctest.a`
 //! (source: `prussia_libc/tests/libc_mixed.c`) exercises prussia_libc
-//! stdio (fopen/fread/fprintf on rom0:ROMVER) and the pthread subset
-//! (mutex + create/join) through the C ABI.
+//! stdio (fopen/fread/fprintf/snprintf, buffered ftell/fseek on
+//! rom0:ROMVER), the pthread subset (mutex, condvar signal/
+//! broadcast/timedwait, TLS, attr stack sizes), and wall-clock time
+//! (time/gmtime/mktime/strftime) through the C ABI.
 
 #![no_std]
 #![no_main]
