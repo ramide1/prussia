@@ -8,8 +8,11 @@
 //! external FatFs library): the FatFs subset below implements
 //! mount (BPB), open/read/write/seek/close, unlink, mkdir,
 //! rename (same-volume), stat, and directory listing with LFN
-//! read support. exFAT volumes are rejected at mount
-//! (upstream FatFs would accept them). Times use the raw FAT
+//! read support. exFAT volumes mount read-only (since V3.3):
+//! directory listing/stat/open/read/seek work (named entries
+//! narrowed lossily to ASCII, non-ASCII chars become `?`), but
+//! every mutating op (create/write/remove/mkdir/rename) is
+//! rejected with `-EIO`. Times use the raw FAT
 //! date/time words. `ioctl2` extras (cluster/LBA/fraglist/
 //! drivername) and the (bug-compatible) devctl STOP mapping
 //! are transliterated.
@@ -121,9 +124,17 @@ const USBMASS_DEVCTL_STOP_ALL: i32 = 0x0001;
 
 // --- FAT volume state ---
 
+/// exFAT directory entry types (FatFs `ff.c`: ET_*).
+const ET_FILEDIR: u8 = 0x85;
+/// Stream extension entry.
+const ET_STREAM: u8 = 0xC0;
+/// File name entry.
+const ET_FILENAME: u8 = 0xC1;
+
 /// Mounted volume (BPB-derived layout).
 struct Vol {
     mounted: bool,
+    is_exfat: bool,
     bd: *mut BlockDevice,
     bps: u32,
     spc: u32,
@@ -146,6 +157,7 @@ impl Vol {
     const fn new() -> Self {
         Self {
             mounted: false,
+            is_exfat: false,
             bd: core::ptr::null_mut(),
             bps: 0,
             spc: 1,
@@ -188,6 +200,7 @@ struct FatFile {
     used: bool,
     vol: u8,
     flag_write: bool,
+    contiguous: bool,
     first_cluster: u32,
     cur_cluster: u32,
     fptr: u32,
@@ -229,6 +242,7 @@ const FILE_EMPTY: FatFile = FatFile {
     used: false,
     vol: 0,
     flag_write: false,
+    contiguous: false,
     first_cluster: 0,
     cur_cluster: 0,
     fptr: 0,
@@ -471,6 +485,58 @@ fn vol_mount(vol: *mut Vol, bd: *mut BlockDevice) -> i32 {
             }
             return -1;
         }
+        // exFAT branch (read-only; see crate docs): OEM name check,
+        // BPB fields per FatFs BPB_*Ex offsets. Reuses the FAT32
+        // machinery: 32-bit FAT entries, cluster-chained root dir.
+        let is_exfat = *boot.add(3) == b'E' && *boot.add(4) == b'X' && *boot.add(5) == b'F'
+            && *boot.add(6) == b'A' && *boot.add(7) == b'T' && *boot.add(8) == b' '
+            && *boot.add(9) == b' ' && *boot.add(10) == b' ';
+        if is_exfat {
+            let bps_shift = *boot.add(108) as u32;
+            let spc_shift = *boot.add(109) as u32;
+            let nfats_x = *boot.add(110) as u32;
+            let fat_off = rd32(boot.add(80));
+            let fat_len = rd32(boot.add(84));
+            let heap_off = rd32(boot.add(88));
+            let nclus = rd32(boot.add(92));
+            let root_clus = rd32(boot.add(96));
+            let bps_x = if bps_shift < 32 { 1u32 << bps_shift } else { 0 };
+            let spc_x = if spc_shift < 32 { 1u32 << spc_shift } else { 0 };
+            let clus_bytes = bps_x as u64 * spc_x as u64;
+            let ok = (9..=12).contains(&bps_shift)
+                && spc_shift <= 25
+                && (nfats_x == 1 || nfats_x == 2)
+                && fat_off != 0
+                && fat_len != 0
+                && nclus != 0
+                && nclus < 0x1000_0000
+                && root_clus >= 2
+                && clus_bytes != 0
+                && clus_bytes <= 32 * 1024 * 1024;
+            if boot != saved_cache {
+                FreeSysMemory(boot as *mut c_void);
+            }
+            if !ok {
+                return -1;
+            }
+            (*vol).bd = bd;
+            (*vol).bps = bps_x;
+            (*vol).spc = spc_x;
+            (*vol).reserved = fat_off;
+            (*vol).nfats = nfats_x;
+            (*vol).root_entries = 0;
+            (*vol).fat_size = fat_len;
+            (*vol).fat_start = fat_off as u64;
+            (*vol).root_start = heap_off as u64;
+            (*vol).data_start = heap_off as u64;
+            (*vol).fat_type = 32;
+            (*vol).root_cluster = root_clus;
+            (*vol).cluster_count = nclus;
+            (*vol).cache_lba = u64::MAX;
+            (*vol).is_exfat = true;
+            (*vol).mounted = true;
+            return 0;
+        }
         let bps = rd16(boot.add(11)) as u32;
         let spc = *boot.add(13) as u32;
         let reserved = rd16(boot.add(14)) as u32;
@@ -530,6 +596,7 @@ fn vol_mount(vol: *mut Vol, bd: *mut BlockDevice) -> i32 {
         (*vol).root_cluster = root_cluster;
         (*vol).cluster_count = clusters;
         (*vol).cache_lba = u64::MAX;
+        (*vol).is_exfat = false;
         (*vol).mounted = true;
     }
     0
@@ -912,11 +979,144 @@ fn assemble_lfn(
     }
 }
 
+/// Read the directory entry at flat `index` within a directory.
+#[inline(never)]
+fn read_dir_entry_at(vol: *mut Vol, dir_cluster: u32, index: u32, raw: *mut u8) -> i32 {
+    unsafe {
+        let per = ((*vol).bps / 32) as u32;
+        if per == 0 {
+            return -1;
+        }
+        let sector = dir_next_sector(vol, dir_cluster, index / per);
+        dir_read_entry(vol, sector, index % per, raw)
+    }
+}
+
+/// Gather an exFAT file name from the `ET_FILENAME` entries
+/// starting at `name_index`, narrowing UTF-16LE lossily to
+/// ASCII (non-ASCII codepoints become `?` — documented read
+/// deviation). Returns the character count; `out` is
+/// NUL-terminated (caller buffer is 256 bytes).
+#[inline(never)]
+fn exfat_gather_name(
+    vol: *mut Vol,
+    dir_cluster: u32,
+    name_index: u32,
+    num_name: u8,
+    out: *mut u8,
+) -> usize {
+    unsafe {
+        let mut n = 0usize;
+        let mut remaining = num_name as usize;
+        let mut idx = name_index;
+        while remaining > 0 {
+            let mut raw = [0u8; 32];
+            if read_dir_entry_at(vol, dir_cluster, idx, raw.as_mut_ptr()) < 0 || raw[0] != ET_FILENAME {
+                break;
+            }
+            idx += 1;
+            let mut k = 0;
+            while k < 15 && remaining > 0 && n < 255 {
+                let lo = raw[2 + k * 2];
+                let hi = raw[3 + k * 2];
+                if lo == 0 && hi == 0 {
+                    remaining = 0;
+                    break;
+                }
+                *out.add(n) = if hi == 0 && lo < 0x80 { lo } else { b'?' };
+                n += 1;
+                remaining -= 1;
+                k += 1;
+            }
+        }
+        *out.add(n) = 0;
+        n
+    }
+}
+
+/// Synthesize a FAT-style dirent (in `synth`) from an exFAT
+/// file+stream pair so the stat/open machinery works unchanged:
+/// attr byte at 11, first cluster at 20/26, size at 28, FAT
+/// date/time words at 16/14 (exFAT timestamp packs date in the
+/// high half). Byte 12 (FAT NTRes, unused by `fill_stat`)
+/// carries the stream GeneralSecondaryFlags for `fs_open`.
+#[inline(never)]
+fn exfat_synth_raw(file_raw: *const u8, stream_raw: *const u8, synth: *mut u8) {
+    unsafe {
+        core::ptr::write_bytes(synth, 0, 32);
+        *synth.add(11) = (rd16(file_raw.add(4)) & 0x37) as u8;
+        *synth.add(12) = *stream_raw.add(1);
+        let fc = rd32(stream_raw.add(20));
+        wr16(synth.add(20), (fc >> 16) as u16);
+        wr16(synth.add(26), fc as u16);
+        wr32(synth.add(28), rd32(stream_raw.add(24)));
+        let mtime = rd32(file_raw.add(12));
+        wr16(synth.add(14), mtime as u16);
+        wr16(synth.add(16), (mtime >> 16) as u16);
+    }
+}
+
+/// exFAT `find_in_dir`: walks entry sets (0x85 file primary +
+/// 0xC0 stream + 0xC1 name secondaries), skipping bitmap/
+/// upcase/label primaries and deleted entries. Fills `loc`
+/// with a synthesized FAT-style dirent on hit.
+#[inline(never)]
+fn exfat_find_in_dir(vol: *mut Vol, dir_cluster: u32, name: *const u8, loc: *mut DirLoc) -> i32 {
+    unsafe {
+        let total = dir_entry_count(vol, dir_cluster);
+        let per = ((*vol).bps / 32) as u32;
+        if per == 0 {
+            return -1;
+        }
+        let mut i = 0u32;
+        while i < total {
+            let mut raw = [0u8; 32];
+            if read_dir_entry_at(vol, dir_cluster, i, raw.as_mut_ptr()) < 0 {
+                return -1;
+            }
+            let t = raw[0];
+            if t == 0 {
+                break;
+            }
+            if t != ET_FILEDIR {
+                i += 1;
+                continue;
+            }
+            let numsec = raw[1] as u32;
+            if numsec < 2 || numsec > 18 {
+                i += 1;
+                continue;
+            }
+            let mut sraw = [0u8; 32];
+            if read_dir_entry_at(vol, dir_cluster, i + 1, sraw.as_mut_ptr()) < 0 || sraw[0] != ET_STREAM {
+                i += 1;
+                continue;
+            }
+            let mut namebuf = [0u8; 256];
+            exfat_gather_name(vol, dir_cluster, i + 2, sraw[3], namebuf.as_mut_ptr());
+            if eq_ci(namebuf.as_ptr(), name) {
+                let sector = dir_next_sector(vol, dir_cluster, i / per);
+                (*loc).sector = sector;
+                (*loc).offset = (i % per) * 32;
+                (*loc).index = i;
+                (*loc).dir_cluster = dir_cluster;
+                exfat_synth_raw(raw.as_ptr(), sraw.as_ptr(), (*loc).raw.as_mut_ptr());
+                return 0;
+            }
+            i += 1 + numsec;
+        }
+    }
+    -1
+}
+
 /// Find `name` (single component) in directory `dir_cluster`
 /// (0 = root for FAT12/16). Fills `loc` on hit.
 #[inline(never)]
 fn find_in_dir(vol: *mut Vol, dir_cluster: u32, name: *const u8, loc: *mut DirLoc) -> i32 {
     unsafe {
+        if (*vol).is_exfat {
+            return exfat_find_in_dir(vol, dir_cluster, name, loc);
+        }
         let total = dir_entry_count(vol, dir_cluster);
         let per_sector = ((*vol).bps / 32) as u32;
         let mut name83 = [0u8; 32];
@@ -1348,6 +1548,11 @@ fn file_seek_to(vol: *mut Vol, f: *mut FatFile, pos: u32) {
         let cb = (*vol).cluster_bytes();
         let target_cl_idx = pos / cb;
         (*f).fptr = pos;
+        if (*f).contiguous {
+            // exFAT NoFatChain: cluster = first + index, no FAT walk.
+            (*f).cur_cluster = (*f).first_cluster + target_cl_idx;
+            return;
+        }
         if target_cl_idx == 0 {
             (*f).cur_cluster = (*f).first_cluster;
             return;
@@ -1381,7 +1586,11 @@ fn file_read(vol: *mut Vol, f: *mut FatFile, buf: *mut u8, size: i32) -> i32 {
         let mut done = 0u32;
         while remain > 0 {
             let cl_off = (*f).fptr % cb;
-            let cl = (*f).cur_cluster;
+            let cl = if (*f).contiguous {
+                (*f).first_cluster + (*f).fptr / cb
+            } else {
+                (*f).cur_cluster
+            };
             if cl < 2 {
                 break;
             }
@@ -1396,7 +1605,7 @@ fn file_read(vol: *mut Vol, f: *mut FatFile, buf: *mut u8, size: i32) -> i32 {
             done += n as u32;
             (*f).fptr += n as u32;
             remain -= n as u32;
-            if cl_off + n as u32 >= cb && remain > 0 {
+            if !(*f).contiguous && cl_off + n as u32 >= cb && remain > 0 {
                 (*f).cur_cluster = fat_get(vol, cl);
             }
         }
@@ -1802,6 +2011,16 @@ extern "C" fn fs_open(file: *mut IopFile, name: *const u8, flags: i32) -> i32 {
         }
         let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
         fs_lock();
+        if (*vol).is_exfat
+            && (flags & O_WRONLY != 0
+                || flags & O_CREAT != 0
+                || flags & O_TRUNC != 0
+                || flags & O_APPEND != 0)
+        {
+            // exFAT is read-only in this port.
+            fs_unlock();
+            return -EIO;
+        }
         let fslot = find_free_file();
         if fslot.is_null() {
             fs_unlock();
@@ -1863,6 +2082,7 @@ extern "C" fn fs_open(file: *mut IopFile, name: *const u8, flags: i32) -> i32 {
             used: true,
             vol: vol_idx as u8,
             flag_write: want_write,
+            contiguous: (*vol).is_exfat && (loc.raw[12] & 2 != 0),
             first_cluster: entry_cluster(loc.raw.as_ptr()),
             cur_cluster: entry_cluster(loc.raw.as_ptr()),
             fptr: if append { entry_size(loc.raw.as_ptr()) } else { 0 },
@@ -1979,6 +2199,10 @@ extern "C" fn fs_remove(file: *mut IopFile, name: *const u8) -> i32 {
         }
         let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
         fs_lock();
+        if (*vol).is_exfat {
+            fs_unlock();
+            return -EIO;
+        }
         let mut loc = DirLoc {
             sector: 0,
             offset: 0,
@@ -2015,6 +2239,10 @@ extern "C" fn fs_mkdir(file: *mut IopFile, name: *const u8) -> i32 {
         }
         let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
         fs_lock();
+        if (*vol).is_exfat {
+            fs_unlock();
+            return -EIO;
+        }
         let mut nm = [0u8; 256];
         let (r, parent) = split_parent(vol, name, nm.as_mut_ptr());
         let mut result = -EIO;
@@ -2204,6 +2432,67 @@ extern "C" fn fs_dread(file: *mut IopFile, buf: *mut IoDirent) -> i32 {
         }
         fs_lock();
         let vol = (*d).vols.as_mut_ptr().add((*dir).vol as usize);
+        if (*vol).is_exfat {
+            // exFAT dread: walk entry sets, synthesize the stat
+            // exactly like find does; index advances past the set.
+            let total = dir_entry_count(vol, (*dir).cluster);
+            let mut result = 0;
+            loop {
+                let idx = (*dir).index;
+                if idx >= total {
+                    break;
+                }
+                let mut raw = [0u8; 32];
+                if read_dir_entry_at(vol, (*dir).cluster, idx, raw.as_mut_ptr()) < 0 {
+                    break;
+                }
+                if raw[0] == 0 {
+                    break;
+                }
+                if raw[0] != ET_FILEDIR {
+                    (*dir).index += 1;
+                    continue;
+                }
+                let numsec = raw[1] as u32;
+                if numsec < 2 || numsec > 18 {
+                    (*dir).index += 1;
+                    continue;
+                }
+                let mut sraw = [0u8; 32];
+                if read_dir_entry_at(vol, (*dir).cluster, idx + 1, sraw.as_mut_ptr()) < 0
+                    || sraw[0] != ET_STREAM
+                {
+                    (*dir).index += 1;
+                    continue;
+                }
+                let mut namebuf = [0u8; 256];
+                let nl = exfat_gather_name(
+                    vol,
+                    (*dir).cluster,
+                    idx + 2,
+                    sraw[3],
+                    namebuf.as_mut_ptr(),
+                );
+                let mut synth = [0u8; 32];
+                exfat_synth_raw(raw.as_ptr(), sraw.as_ptr(), synth.as_mut_ptr());
+                let de = &mut *buf;
+                let n = nl.min(255);
+                core::ptr::copy_nonoverlapping(namebuf.as_ptr(), de.name.as_mut_ptr(), n + 1);
+                fill_stat(
+                    entry_size(synth.as_ptr()),
+                    synth[11],
+                    rd16(synth.as_ptr().add(16)),
+                    rd16(synth.as_ptr().add(14)),
+                    core::ptr::addr_of_mut!(de.stat),
+                );
+                de.privdata = core::ptr::null_mut();
+                (*dir).index = idx + 1 + numsec;
+                result = 1;
+                break;
+            }
+            fs_unlock();
+            return result;
+        }
         let total = dir_entry_count(vol, (*dir).cluster);
         let per_sector = ((*vol).bps / 32) as u32;
         let mut result = 0;
@@ -2337,6 +2626,10 @@ extern "C" fn fs_rename(file: *mut IopFile, old_path: *const u8, new_path: *cons
         if !(*vol).mounted {
             fs_unlock();
             return -ENXIO;
+        }
+        if (*vol).is_exfat {
+            fs_unlock();
+            return -EIO;
         }
         let mut loc_old = DirLoc {
             sector: 0,
