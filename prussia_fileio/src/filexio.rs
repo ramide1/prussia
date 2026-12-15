@@ -34,6 +34,8 @@ const CMD_DEVCTL: i32 = 0x18;
 const CMD_IOCTL2: i32 = 0x1B;
 const CMD_MKDIR: i32 = 0x1D;
 const CMD_REMOVE: i32 = 0x1E;
+const CMD_RENAME: i32 = 0x15;
+const CMD_LSEEK64: i32 = 0x1C;
 
 const CTL_BUF_SIZE: usize = 2048;
 
@@ -122,6 +124,9 @@ static mut INTR_DATA: CtlReturnPkt = CtlReturnPkt {
 #[repr(C, align(16))]
 struct Recv4Buf([u8; 4]);
 static mut RECV4: Recv4Buf = Recv4Buf([0; 4]);
+#[repr(C, align(16))]
+struct Recv8Buf([u8; 8]);
+static mut RECV8: Recv8Buf = Recv8Buf([0; 8]);
 
 /// `fxio_ctl_intr`: copy the returned buffer to its destination
 /// (uncached accesses, as upstream), from interrupt context.
@@ -524,6 +529,72 @@ impl FileXio {
     /// `fileXioRemove(path)`.
     pub fn remove(&mut self, path: &str) -> Result<i32> {
         self.pathssel(CMD_REMOVE, path)
+    }
+
+    /// `fileXioRename(source, dest)`: 512-byte source/dest packet.
+    pub fn rename(&mut self, source: &str, dest: &str) -> Result<i32> {
+        #[repr(C, align(16))]
+        struct RenamePkt {
+            source: [u8; 512],
+            dest: [u8; 512],
+        }
+        static mut PKT: RenamePkt = RenamePkt {
+            source: [0; 512],
+            dest: [0; 512],
+        };
+        unsafe {
+            let pkt = &mut *core::ptr::addr_of_mut!(PKT);
+            pkt.source = [0; 512];
+            let n = core::cmp::min(source.len(), 511);
+            pkt.source[..n].copy_from_slice(&source.as_bytes()[..n]);
+            pkt.dest = [0; 512];
+            let n = core::cmp::min(dest.len(), 511);
+            pkt.dest[..n].copy_from_slice(&dest.as_bytes()[..n]);
+            prussia_kernel::flush_cache(0);
+        }
+        let send = unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::addr_of!(PKT) as *const u8,
+                1024,
+            )
+        };
+        self.result4(CMD_RENAME, send)
+    }
+
+    /// `fileXioLseek64(fd, offset, whence)`: 64-bit seek; returns
+    /// the new position (`whence` 0=SET, 1=CUR, 2=END).
+    pub fn lseek64(&mut self, fd: i32, offset: i64, whence: i32) -> Result<i64> {
+        #[repr(C, align(16))]
+        struct Lseek64Pkt {
+            fd: i32,
+            offset_lo: u32,
+            offset_hi: u32,
+            whence: i32,
+        }
+        static mut PKT: Lseek64Pkt = Lseek64Pkt {
+            fd: 0,
+            offset_lo: 0,
+            offset_hi: 0,
+            whence: 0,
+        };
+        unsafe {
+            let pkt = &mut *core::ptr::addr_of_mut!(PKT);
+            pkt.fd = fd;
+            pkt.offset_lo = (offset & 0xFFFF_FFFF) as u32;
+            pkt.offset_hi = ((offset >> 32) & 0xFFFF_FFFF) as u32;
+            pkt.whence = whence;
+            prussia_kernel::flush_cache(0);
+        }
+        let send = unsafe {
+            core::slice::from_raw_parts(core::ptr::addr_of!(PKT) as *const u8, 16)
+        };
+        let recv = unsafe {
+            core::slice::from_raw_parts_mut(core::ptr::addr_of_mut!(RECV8) as *mut u8, 8)
+        };
+        let client = self.client.as_mut().expect("FileXio not initialised");
+        client.call(CMD_LSEEK64, send, recv)?;
+        prussia_kernel::invalid_dcache(recv.as_ptr(), unsafe { recv.as_ptr().add(8) });
+        Ok(i64::from_ne_bytes(unsafe { (*core::ptr::addr_of!(RECV8)).0 }))
     }
 
     /// `fileXioMkdir(path, mode)`.

@@ -34,7 +34,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - filexio-rs.irx    : Rust-built IOP filexio (prussia_iop_filexio, IOX/File_Manager_Rpc server over iomanX)
 - devfs-rs.irx      : Rust-built IOP devfs (prussia_iop_devfs, devfs: device filesystem; static pool deviation; full iomanX FSEXT table incl. ioctl2 GETDESC, see crate docs)
 - bdm-rs.irx        : Rust-built IOP bdm (prussia_iop_bdm, Block Device Manager + MBR/GPT + bd_cache/bd_defrag)
-- bdmfs_fatfs-rs.irx: Rust-built IOP bdmfs_fatfs (prussia_iop_bdmfs_fatfs, FAT12/16/32 driver; own FAT engine, exFAT rejected - see crate docs)
+- bdmfs_fatfs-rs.irx: Rust-built IOP bdmfs_fatfs (prussia_iop_bdmfs_fatfs, FAT12/16/32 driver; own FAT engine, exFAT rejected; full iomanX FSEXT table with rename/lseek64/devctl-STOP/ioctl2 since V3.1 migration - see crate docs)
 - libsd-rs.irx      : Rust-built IOP libsd (prussia_iop_libsd, freesd SPU2 engine + v1.5 extra entries)
 - sdrdrv-rs.irx     : Rust-built IOP sdrdrv (prussia_iop_sdrdrv, EE sound RPC server + EE callback loop)
 - dev9-rs.irx       : Rust-built IOP dev9 (prussia_iop_dev9, DEV9 base driver v1.9; AIF variant off as upstream default)

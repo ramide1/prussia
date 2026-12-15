@@ -12,10 +12,15 @@
 //! (upstream FatFs would accept them). Times use the raw FAT
 //! date/time words. `ioctl2` extras (cluster/LBA/fraglist/
 //! drivername) and the (bug-compatible) devctl STOP mapping
-//! are transliterated; rename/devctl/lseek64 are reached only
-//! through the plain-ioman ops that our framework exposes
-//! (rename and devctl are documented gaps, see crate docs in
-//! the ops table).
+//! are transliterated.
+//!
+//! The device registers as `IOP_DT_FS | IOP_DT_FSEXT` with a
+//! full iomanX ops table (`IopDeviceOpsX`, 27 slots): the
+//! extended slots upstream exposes (`rename`, `lseek64`,
+//! `devctl`, `ioctl2`) are wired to real handlers, the rest
+//! are `-EIO` fillers exactly like upstream's
+//! `IOMANX_RETURN_VALUE(EIO)` entries, and `dread`/`getstat`
+//! convert between the plain and extended stat layouts.
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o
@@ -35,7 +40,10 @@ use prussia_iop_kernel::imports::{
     AddDrv, AllocSysMemory, CpuResumeIntr, CpuSuspendIntr, CreateSema, DelDrv, DeleteSema,
     FreeSysMemory, SignalSema, WaitSema,
 };
-use prussia_iop_kernel::ioman::{IopDevice, IopDeviceOps, IopFile, IoDirent, IoStat};
+use prussia_iop_kernel::ioman::{
+    IopDevice, IopDeviceOps, IopDeviceOpsX, IopFile, IoDirent, IoStat, IoxDirent, IoxStat,
+    IOP_DT_FS, IOP_DT_FSEXT,
+};
 use prussia_iop_kernel::sema::IopSema;
 use prussia_iop_rt::imports::{bdm_connect_fs, bdm_disconnect_fs, BlockDevice, FileSystem};
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
@@ -61,6 +69,8 @@ const ENXIO: i32 = 6;
 const EINVAL: i32 = 22;
 /// EMFILE.
 const EMFILE: i32 = 24;
+/// EEXIST.
+const EEXIST: i32 = 17;
 
 /// Open flags (io_common bits on the IOP side).
 const O_RDONLY: i32 = 0x0001;
@@ -1648,10 +1658,12 @@ fn ensure_typed_driver(path: *const u8) {
         let slot = (*d).typed.as_mut_ptr().add((*d).typed_count);
         copy_str((*slot).name.as_mut_ptr(), path, 16);
         (*slot).dev.name = (*slot).name.as_ptr();
-        (*slot).dev.device_type = 0x1000_0010; // IOP_DT_FS | IOP_DT_FSEXT
+        (*slot).dev.device_type = IOP_DT_FS | IOP_DT_FSEXT;
         (*slot).dev.version = 2;
         (*slot).dev.desc = b"FATFS driver\0".as_ptr();
-        (*slot).dev.ops = core::ptr::addr_of!(FS_OPS);
+        // Extended table behind the plain ops pointer: iomanX reads
+        // all 27 slots because IOP_DT_FSEXT is set.
+        (*slot).dev.ops = core::ptr::addr_of!(FS_OPS_X) as *const IopDeviceOps;
         let _ = DelDrv((*slot).name.as_ptr());
         if AddDrv(core::ptr::addr_of!((*slot).dev) as *const c_void) == 0 {
             (*slot).registered = true;
@@ -1922,31 +1934,40 @@ extern "C" fn fs_write(file: *mut IopFile, buffer: *const u8, size: i32) -> i32 
     }
 }
 
-extern "C" fn fs_lseek(file: *mut IopFile, offset: i32, whence: i32) -> i32 {
+/// `fs_lseek64` (upstream): 64-bit seek; the result is clamped
+/// to `[0, size]` like the plain `fs_lseek` below (this absent
+/// FatFs `f_lseek` growth semantics is a pre-existing port
+/// choice, kept identical for both entry points).
+extern "C" fn fs_lseek64(file: *mut IopFile, offset: i64, whence: i32) -> i64 {
     unsafe {
         let d = inner();
         let f = (*file).privdata as *mut FatFile;
         if f.is_null() {
-            return -ENOENT;
+            return -ENOENT as i64;
         }
         fs_lock();
         let vol = (*d).vols.as_mut_ptr().add((*f).vol as usize);
         let off: i64 = match whence {
-            1 => (*f).fptr as i64 + offset as i64, // SEEK_CUR
-            2 => (*f).size as i64 + offset as i64, // SEEK_END
-            _ => offset as i64,                    // SEEK_SET
+            1 => (*f).fptr as i64,   // SEEK_CUR
+            2 => (*f).size as i64,   // SEEK_END
+            _ => 0,                  // SEEK_SET
         };
-        let pos = if off < 0 {
+        let target = off.saturating_add(offset);
+        let pos: u32 = if target < 0 {
             0
-        } else if off as u32 > (*f).size {
+        } else if target as u64 > (*f).size as u64 {
             (*f).size
         } else {
-            off as u32
+            target as u32
         };
         file_seek_to(vol, f, pos);
         fs_unlock();
-        (*f).fptr as i32
+        pos as i64
     }
+}
+
+extern "C" fn fs_lseek(file: *mut IopFile, offset: i32, whence: i32) -> i32 {
+    fs_lseek64(file, offset as i64, whence) as i32
 }
 
 extern "C" fn fs_remove(file: *mut IopFile, name: *const u8) -> i32 {
@@ -2280,6 +2301,212 @@ extern "C" fn fs_getstat(file: *mut IopFile, name: *const u8, stat: *mut IoStat)
     }
 }
 
+/// Skip an optional `N:` volume prefix and leading separators.
+#[inline(never)]
+fn skip_vol_prefix(p: *const u8) -> *const u8 {
+    unsafe {
+        let mut q = p;
+        while *q == b'/' || *q == b'\\' {
+            q = q.add(1);
+        }
+        if *q != 0 && *q.add(1) == b':' {
+            q = q.add(2);
+            while *q == b'/' || *q == b'\\' {
+                q = q.add(1);
+            }
+        }
+        q
+    }
+}
+
+/// `fs_rename` (upstream `f_rename` subset): same-volume move.
+/// Creates the new 8.3 dirent in the target directory (copying
+/// cluster/size/dates from the old entry), updates `..` when a
+/// directory changes parent, then deletes the old entry and
+/// its preceding LFN entries. Existing target => `-EEXIST`;
+/// moving a directory into its own subtree => `-EINVAL`.
+extern "C" fn fs_rename(file: *mut IopFile, old_path: *const u8, new_path: *const u8) -> i32 {
+    unsafe {
+        let d = inner();
+        let vol_idx = resolve_volume(file);
+        if vol_idx < 0 {
+            return -ENXIO;
+        }
+        let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
+        fs_lock();
+        if !(*vol).mounted {
+            fs_unlock();
+            return -ENXIO;
+        }
+        let mut loc_old = DirLoc {
+            sector: 0,
+            offset: 0,
+            raw: [0; 32],
+            dir_cluster: 0,
+            index: 0,
+        };
+        if resolve_path(vol, old_path, &mut loc_old) < 0 {
+            fs_unlock();
+            return -ENOENT;
+        }
+        let mut nm = [0u8; 256];
+        let (r, new_parent) = split_parent(vol, new_path, nm.as_mut_ptr());
+        if r < 0 {
+            fs_unlock();
+            return -ENOENT;
+        }
+        // Target already exists: same entry (different spelling
+        // of the same path) is a no-op success, anything else
+        // is EEXIST, both matching f_rename's contract.
+        let mut loc_tmp = DirLoc {
+            sector: 0,
+            offset: 0,
+            raw: [0; 32],
+            dir_cluster: 0,
+            index: 0,
+        };
+        if resolve_path(vol, new_path, &mut loc_tmp) == 0 {
+            fs_unlock();
+            return if loc_tmp.sector == loc_old.sector && loc_tmp.offset == loc_old.offset {
+                0
+            } else {
+                -EEXIST
+            };
+        }
+        let is_dir = loc_old.raw[11] & AM_DIR != 0;
+        if is_dir {
+            // Refuse moving a directory into its own subtree.
+            let o = skip_vol_prefix(old_path);
+            let n = skip_vol_prefix(new_path);
+            let mut i = 0usize;
+            let mut prefix = true;
+            while *o.add(i) != 0 {
+                let a = *o.add(i);
+                let b = *n.add(i);
+                let al = if a >= b'A' && a <= b'Z' { a + 32 } else { a };
+                let bl = if b >= b'A' && b <= b'Z' { b + 32 } else { b };
+                if al != bl {
+                    prefix = false;
+                    break;
+                }
+                i += 1;
+            }
+            if prefix && (*n.add(i) == b'/' || *n.add(i) == b'\\') {
+                fs_unlock();
+                return -EINVAL;
+            }
+        }
+        let mut loc_new = DirLoc {
+            sector: 0,
+            offset: 0,
+            raw: [0; 32],
+            dir_cluster: 0,
+            index: 0,
+        };
+        if find_free_slot(vol, new_parent, &mut loc_new) < 0 {
+            fs_unlock();
+            return -EIO;
+        }
+        let mut raw = loc_old.raw;
+        make83(nm.as_ptr(), raw.as_mut_ptr());
+        if write_dirent(vol, &loc_new, raw.as_ptr()) < 0 {
+            fs_unlock();
+            return -EIO;
+        }
+        if is_dir && new_parent != loc_old.dir_cluster {
+            let cl_old = entry_cluster(loc_old.raw.as_ptr());
+            if cl_old >= 2 {
+                let s0 = (*vol).clst2sect(cl_old);
+                let mut raw2 = [0u8; 32];
+                if dir_read_entry(vol, s0, 1, raw2.as_mut_ptr()) == 0
+                    && raw2[0] == b'.'
+                    && raw2[1] == b'.'
+                {
+                    wr16(raw2.as_mut_ptr().add(20), (new_parent >> 16) as u16);
+                    wr16(raw2.as_mut_ptr().add(26), new_parent as u16);
+                    let loc_dd = DirLoc {
+                        sector: s0,
+                        offset: 32,
+                        raw: raw2,
+                        dir_cluster: new_parent,
+                        index: 1,
+                    };
+                    let _ = write_dirent(vol, &loc_dd, raw2.as_ptr());
+                }
+            }
+        }
+        // Delete the LFN entries that belonged to the old entry
+        // (they sit immediately before it) so they cannot attach
+        // to a future entry reusing the slot.
+        let per = ((*vol).bps / 32) as u32;
+        if per != 0 {
+            let mut i = loc_old.index;
+            while i > 0 {
+                i -= 1;
+                let sector = dir_next_sector(vol, loc_old.dir_cluster, i / per);
+                let idx = i % per;
+                let mut lraw = [0u8; 32];
+                if dir_read_entry(vol, sector, idx, lraw.as_mut_ptr()) < 0 || lraw[11] != 0x0F {
+                    break;
+                }
+                lraw[0] = 0xE5;
+                let ll = DirLoc {
+                    sector,
+                    offset: idx * 32,
+                    raw: lraw,
+                    dir_cluster: loc_old.dir_cluster,
+                    index: i,
+                };
+                if write_dirent(vol, &ll, lraw.as_ptr()) < 0 {
+                    break;
+                }
+            }
+        }
+        let mut old_raw = loc_old.raw;
+        old_raw[0] = 0xE5;
+        let r = if write_dirent(vol, &loc_old, old_raw.as_ptr()) == 0 {
+            0
+        } else {
+            -EIO
+        };
+        fs_unlock();
+        r
+    }
+}
+
+/// `fs_devctl` (upstream): STOP_UNIT/STOP_ALL commands. NOTE
+/// the upstream bug-compatible swap: `STOP_UNIT` (0) stops
+/// *all* block devices and `STOP_ALL` (1) stops only the
+/// volume resolved from the calling fd; both return 0.
+/// Anything else is `-ENXIO`.
+extern "C" fn fs_devctl(
+    file: *mut IopFile,
+    _name: *const u8,
+    cmd: i32,
+    _arg: *mut c_void,
+    _arglen: u32,
+    _buf: *mut c_void,
+    _buflen: u32,
+) -> i32 {
+    fs_lock();
+    let ret = match cmd {
+        USBMASS_DEVCTL_STOP_UNIT => {
+            stop_all_vols();
+            0
+        }
+        USBMASS_DEVCTL_STOP_ALL => {
+            let vol = resolve_volume(file);
+            if vol >= 0 {
+                stop_vol(vol);
+            }
+            0
+        }
+        _ => -ENXIO,
+    };
+    fs_unlock();
+    ret
+}
+
 /// Fragment list (upstream `get_frag_list`).
 #[inline(never)]
 fn get_frag_list(f: *const FatFile, rdata: *mut u8, rdatalen: u32) -> i32 {
@@ -2402,43 +2629,160 @@ extern "C" fn fs_ioctl(file: *mut IopFile, cmd: i32, data: *mut c_void) -> i32 {
     fs_ioctl2(file, cmd, data, 1024, core::ptr::null_mut(), 0)
 }
 
-/// EIO stub ops.
-extern "C" fn fs_eio_file(_file: *mut IopFile) -> i32 {
-    -EIO
-}
-extern "C" fn fs_eio_chstat(_file: *mut IopFile, _n: *const u8, _s: *mut IoStat, _m: u32) -> i32 {
-    -EIO
-}
 extern "C" fn fs_ret0_dev(_dev: *mut IopDevice) -> i32 {
     0
 }
 
-static FS_OPS: IopDeviceOps = IopDeviceOps {
+/// iomanX `format` wrapper (upstream table: `EIO`).
+extern "C" fn fs_format_x(
+    _file: *mut IopFile,
+    _dev: *const u8,
+    _blockdev: *const u8,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    -EIO
+}
+
+/// iomanX `open` wrapper: drops the creation-mode argument
+/// (upstream `(void)mode`).
+extern "C" fn fs_open_x(file: *mut IopFile, name: *const u8, flags: i32, _mode: i32) -> i32 {
+    fs_open(file, name, flags)
+}
+
+/// iomanX `mkdir` wrapper: drops the mode argument
+/// (upstream `(void)mode`).
+extern "C" fn fs_mkdir_x(file: *mut IopFile, path: *const u8, _mode: i32) -> i32 {
+    fs_mkdir(file, path)
+}
+
+/// iomanX `dread` wrapper: the plain handler fills a temporary
+/// plain dirent (name at offset 40); convert to the extended
+/// layout (name at offset 64) only on success. Extended stat
+/// privates are zeroed (upstream leaves them untouched).
+extern "C" fn fs_dread_x(file: *mut IopFile, buf: *mut IoxDirent) -> i32 {
+    unsafe {
+        let mut tmp = IoDirent {
+            stat: IoStat::default(),
+            name: [0; 256],
+            privdata: core::ptr::null_mut(),
+        };
+        let ret = fs_dread(file, &mut tmp as *mut IoDirent);
+        if ret > 0 && !buf.is_null() {
+            (*buf).stat = IoxStat::from_plain(&tmp.stat);
+            core::ptr::copy_nonoverlapping(tmp.name.as_ptr(), (*buf).name.as_mut_ptr(), 256);
+            (*buf).privdata = tmp.privdata;
+        }
+        ret
+    }
+}
+
+/// iomanX `getstat` wrapper: plain handler fills the 40-byte
+/// prefix; privates are zeroed on success.
+extern "C" fn fs_getstat_x(file: *mut IopFile, name: *const u8, stat: *mut IoxStat) -> i32 {
+    unsafe {
+        if stat.is_null() {
+            return -ENOENT;
+        }
+        let mut tmp = (*stat).plain();
+        let ret = fs_getstat(file, name, &mut tmp as *mut IoStat);
+        if ret == 0 {
+            (*stat).copy_plain_from(&tmp);
+            (*stat).private_0 = 0;
+            (*stat).private_1 = 0;
+            (*stat).private_2 = 0;
+            (*stat).private_3 = 0;
+            (*stat).private_4 = 0;
+            (*stat).private_5 = 0;
+        }
+        ret
+    }
+}
+
+/// iomanX `chstat` wrapper (upstream table: `EIO`).
+extern "C" fn fs_chstat_x(
+    _file: *mut IopFile,
+    _name: *const u8,
+    _stat: *mut IoxStat,
+    _mask: u32,
+) -> i32 {
+    -EIO
+}
+
+/// `EIO` filler for `chdir`/`umount` (upstream table entries).
+extern "C" fn fs_eio_str(_file: *mut IopFile, _name: *const u8) -> i32 {
+    -EIO
+}
+/// `EIO` filler for `sync`.
+extern "C" fn fs_eio_sync(_file: *mut IopFile, _dev: *const u8, _flag: i32) -> i32 {
+    -EIO
+}
+/// `EIO` filler for `mount`.
+extern "C" fn fs_eio_mount(
+    _file: *mut IopFile,
+    _fsname: *const u8,
+    _devname: *const u8,
+    _flag: i32,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    -EIO
+}
+/// `EIO` filler for `symlink`.
+extern "C" fn fs_eio_str_str(
+    _file: *mut IopFile,
+    _old: *const u8,
+    _new: *const u8,
+) -> i32 {
+    -EIO
+}
+/// `EIO` filler for `readlink`.
+extern "C" fn fs_eio_readlink(
+    _file: *mut IopFile,
+    _path: *const u8,
+    _buf: *mut u8,
+    _buflen: u32,
+) -> i32 {
+    -EIO
+}
+
+static FS_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
     init: fs_ret0_dev,
     deinit: fs_ret0_dev,
-    format: fs_eio_file,
-    open: fs_open,
+    format: fs_format_x,
+    open: fs_open_x,
     close: fs_close,
     read: fs_read,
     write: fs_write,
     lseek: fs_lseek,
     ioctl: fs_ioctl,
     remove: fs_remove,
-    mkdir: fs_mkdir,
+    mkdir: fs_mkdir_x,
     rmdir: fs_remove,
     dopen: fs_dopen,
     dclose: fs_dclose,
-    dread: fs_dread,
-    getstat: fs_getstat,
-    chstat: fs_eio_chstat,
+    dread: fs_dread_x,
+    getstat: fs_getstat_x,
+    chstat: fs_chstat_x,
+    rename: fs_rename,
+    chdir: fs_eio_str,
+    sync: fs_eio_sync,
+    mount: fs_eio_mount,
+    umount: fs_eio_str,
+    lseek64: fs_lseek64,
+    devctl: fs_devctl,
+    symlink: fs_eio_str_str,
+    readlink: fs_eio_readlink,
+    ioctl2: fs_ioctl2,
 };
 
 static mut MASS_DEV: IopDevice = IopDevice {
     name: b"mass\0".as_ptr(),
-    device_type: 0x1000_0010, // IOP_DT_FS | IOP_DT_FSEXT
+    device_type: IOP_DT_FS | IOP_DT_FSEXT,
     version: 2,
     desc: b"FATFS driver\0".as_ptr(),
-    ops: core::ptr::addr_of!(FS_OPS),
+    // Extended table behind the plain ops pointer (see above).
+    ops: core::ptr::addr_of!(FS_OPS_X) as *const IopDeviceOps,
 };
 
 static mut G_FS: FileSystem = FileSystem {
