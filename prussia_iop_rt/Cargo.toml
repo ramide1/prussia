@@ -27,6 +27,10 @@ bdm-imports = []
 # default so the libsd provider crate itself can link this
 # runtime without duplicate symbols.
 libsd-imports = []
+# The dev9 import table for consumers such as atad/smap. Off by
+# default so the dev9 provider crate itself can link this
+# runtime without duplicate symbols.
+dev9-imports = []
 
 [dependencies]
 panic-halt = "0.2"

@@ -394,6 +394,10 @@ extern "C" {
     pub fn dmac_set_dpcr(val: u32) -> ();
     /// Get the DMA priority control register (`dmac_get_dpcr`, 15).
     pub fn dmac_get_dpcr() -> u32;
+    /// Set DMA priority control register 2 (`dmac_set_dpcr2`, 16).
+    pub fn dmac_set_dpcr2(val: u32) -> ();
+    /// Get DMA priority control register 2 (`dmac_get_dpcr2`, 17).
+    pub fn dmac_get_dpcr2() -> u32;
 }
 
 // dmacman import table (version 1.1): register accessors 4/5/6/8/9/14/15,
@@ -457,6 +461,14 @@ core::arch::global_asm!(
     "dmac_get_dpcr:\n",
     ".word 0x03e00008\n",
     ".word 0x2400000f\n",
+    ".globl dmac_set_dpcr2\n",
+    "dmac_set_dpcr2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".globl dmac_get_dpcr2\n",
+    "dmac_get_dpcr2:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
     ".word 0, 0\n",
 );
 
@@ -1735,5 +1747,107 @@ core::arch::global_asm!(
     "sceSdSetEffectModeParams:\n",
     ".word 0x03e00008\n",
     ".word 0x24000021\n",
+    ".word 0, 0\n",
+);
+
+/// DEV9 interrupt callback (`dev9_intr_cb_t`): flag=1 on card change.
+pub type Dev9IntrCb = extern "C" fn(i32) -> i32;
+/// DEV9 shutdown callback (`dev9_shutdown_cb_t`).
+pub type Dev9ShutdownCb = extern "C" fn();
+/// DEV9 DMA callback (`dev9_dma_cb_t`).
+pub type Dev9DmaCb = extern "C" fn(i32, i32);
+
+#[cfg(feature = "dev9-imports")]
+extern "C" {
+    /// `SpdRegisterIntrHandler` (dev9 ordinal 4).
+    pub fn SpdRegisterIntrHandler(intr: i32, cb: Option<Dev9IntrCb>) -> ();
+    /// `SpdDmaTransfer` (5).
+    pub fn SpdDmaTransfer(device: i32, buf: *mut c_void, bcr: i32, dir: i32) -> i32;
+    /// `Dev9CardStop` (6).
+    pub fn Dev9CardStop() -> ();
+    /// `SpdIntrEnable` (7).
+    pub fn SpdIntrEnable(mask: i32) -> ();
+    /// `SpdIntrDisable` (8).
+    pub fn SpdIntrDisable(mask: i32) -> ();
+    /// `SpdGetEthernetID` (9): fills MAC+checksum words.
+    pub fn SpdGetEthernetID(buf: *mut u16) -> i32;
+    /// `SpdSetLED` (10).
+    pub fn SpdSetLED(ctl: i32) -> ();
+    /// `Dev9RegisterPowerOffHandler` (11).
+    pub fn Dev9RegisterPowerOffHandler(idx: i32, cb: Option<Dev9ShutdownCb>) -> i32;
+    /// `dev9RegisterPreDmaCb` (12).
+    pub fn dev9RegisterPreDmaCb(ctrl: i32, cb: Option<Dev9DmaCb>) -> ();
+    /// `dev9RegisterPostDmaCb` (13).
+    pub fn dev9RegisterPostDmaCb(ctrl: i32, cb: Option<Dev9DmaCb>) -> ();
+    /// `dev9ControlPIO3` (14).
+    pub fn dev9ControlPIO3(ctl: i32) -> ();
+    /// `dev9LED2Ctl` (15).
+    pub fn dev9LED2Ctl(ctl: i32) -> ();
+}
+
+// dev9 import table (version 1.1): SpdRegisterIntrHandler=4,
+// SpdDmaTransfer=5, Dev9CardStop=6, SpdIntrEnable=7,
+// SpdIntrDisable=8, SpdGetEthernetID=9, SpdSetLED=10,
+// Dev9RegisterPowerOffHandler=11, dev9RegisterPreDmaCb=12,
+// dev9RegisterPostDmaCb=13, dev9ControlPIO3=14, dev9LED2Ctl=15.
+#[cfg(feature = "dev9-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_dev9\n",
+    "_imp_dev9:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"dev9\\0\\0\\0\\0\\0\"\n",
+    ".globl SpdRegisterIntrHandler\n",
+    "SpdRegisterIntrHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl SpdDmaTransfer\n",
+    "SpdDmaTransfer:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl Dev9CardStop\n",
+    "Dev9CardStop:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl SpdIntrEnable\n",
+    "SpdIntrEnable:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl SpdIntrDisable\n",
+    "SpdIntrDisable:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl SpdGetEthernetID\n",
+    "SpdGetEthernetID:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl SpdSetLED\n",
+    "SpdSetLED:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl Dev9RegisterPowerOffHandler\n",
+    "Dev9RegisterPowerOffHandler:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl dev9RegisterPreDmaCb\n",
+    "dev9RegisterPreDmaCb:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl dev9RegisterPostDmaCb\n",
+    "dev9RegisterPostDmaCb:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".globl dev9ControlPIO3\n",
+    "dev9ControlPIO3:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl dev9LED2Ctl\n",
+    "dev9LED2Ctl:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
     ".word 0, 0\n",
 );
