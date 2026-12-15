@@ -422,3 +422,52 @@ pub struct IrxExportTable {
 // prussia_iop_kernel::imports (it already carries FlushIcache/
 // FlushDcache); RegisterLibraryEntries/ReleaseLibraryEntries are
 // declared there to avoid a duplicate `_imp_loadcore` table.
+
+extern "C" {
+    /// Start a memory-card SIO2 transfer (`sio2_mc_transfer_init`,
+    /// sio2man ordinal 24).
+    pub fn sio2_mc_transfer_init() -> ();
+    /// Run a queued SIO2 transfer (`sio2_transfer`, sio2man
+    /// ordinal 25); the argument is an opaque
+    /// `sio2_transfer_data_t` owned by the caller.
+    pub fn sio2_transfer(td: *mut c_void) -> i32;
+    /// Release the SIO2 transfer (`sio2_transfer_reset`, sio2man
+    /// ordinal 26).
+    pub fn sio2_transfer_reset() -> ();
+    /// Select the multitap slot for a transfer
+    /// (`sio2_mtap_change_slot`, sio2man ordinal 57).
+    pub fn sio2_mtap_change_slot(arg: *mut i32) -> i32;
+}
+
+// rsio2man import table (version 2.3): sio2_mc_transfer_init=24,
+// sio2_transfer=25, sio2_transfer_reset=26, sio2_mtap_change_slot=57.
+// Ordinals are the sio2man v2.7 export indices (see xsio2man.h /
+// rsio2man.h in ps2sdk).
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_sio2man\n",
+    "_imp_sio2man:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0203\n",
+    ".short 0\n",
+    ".ascii \"sio2man\\0\"\n",
+    ".globl sio2_mc_transfer_init\n",
+    "sio2_mc_transfer_init:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000018\n",
+    ".globl sio2_transfer\n",
+    "sio2_transfer:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000019\n",
+    ".globl sio2_transfer_reset\n",
+    "sio2_transfer_reset:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400001a\n",
+    ".globl sio2_mtap_change_slot\n",
+    "sio2_mtap_change_slot:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000039\n",
+    ".word 0, 0\n",
+);
