@@ -608,15 +608,75 @@ pub fn set_timer_handler(id: i32, scheduled_time: u64, handler: TimerAlarmHandle
 
 /// Current count of a counter (`GetTimerCount`); `u64::MAX` on bad id.
 pub fn get_timer_count(id: i32) -> u64 {
-    with_disabled(|| {
-        let Some(idx) = decode_counter_id(id) else { return u64::MAX };
-        let c = unsafe { &STATE.counters[idx] };
-        let mut ret = c.base_count;
-        if c.mode & MODE_START != 0 {
-            ret += i_get_system_time_now() - c.base_time;
-        }
-        ret
-    })
+    with_disabled(|| timer_count_now(id))
+}
+
+fn timer_count_now(id: i32) -> u64 {
+    let Some(idx) = decode_counter_id(id) else { return u64::MAX };
+    let c = unsafe { &STATE.counters[idx] };
+    let mut ret = c.base_count;
+    if c.mode & MODE_START != 0 {
+        ret += i_get_system_time_now() - c.base_time;
+    }
+    ret
+}
+
+/// `iGetTimerCount`: like [`get_timer_count`], callable from
+/// interrupt context (caller guarantees atomicity via the token).
+pub fn i_get_timer_count(_token: &InInterrupt, id: i32) -> u64 {
+    timer_count_now(id)
+}
+
+fn timer_base_time_now(id: i32) -> u64 {
+    let Some(idx) = decode_counter_id(id) else { return u64::MAX };
+    let c = unsafe { &STATE.counters[idx] };
+    if c.mode & MODE_START == 0 {
+        return 0;
+    }
+    c.base_time.wrapping_sub(c.base_count)
+}
+
+/// Base time of a counter (`GetTimerBaseTime`): `u64::MAX` on bad
+/// id, 0 if the counter is not started.
+pub fn get_timer_base_time(id: i32) -> u64 {
+    with_disabled(|| timer_base_time_now(id))
+}
+
+/// `iGetTimerBaseTime`: like [`get_timer_base_time`], callable from
+/// interrupt context.
+pub fn i_get_timer_base_time(_token: &InInterrupt, id: i32) -> u64 {
+    timer_base_time_now(id)
+}
+
+/// Hardware prescale factor (`GetTimerPreScaleFactor`): the T2_MODE
+/// CLKS field, or `EINIT` (0x80008001) before [`init_timer`].
+pub fn get_timer_pre_scale_factor() -> i32 {
+    let state = unsafe { &*core::ptr::addr_of!(STATE) };
+    if !state.inited {
+        return EINIT;
+    }
+    (t2_read(T2_MODE) & 3) as i32
+}
+
+/// Frequency represented by a bus-clock count (`TimerBusClock2Freq`):
+/// `BUS_CLOCK_HZ / clocks`, as upstream (note the inversion).
+pub fn busclock_to_freq(clocks: i64) -> f32 {
+    BUS_CLOCK_HZ as f32 / clocks as f32
+}
+
+/// Bus-clock cycles for a frequency (`TimerFreq2BusClock`).
+pub fn freq_to_busclock(timer_frequency: f32) -> u64 {
+    (BUS_CLOCK_HZ as f32 / timer_frequency) as u64
+}
+
+/// Install the COP0 Count/compare timer handler (`SetCPUTimerHandler`).
+pub fn set_cpu_timer_handler(handler: extern "C" fn()) {
+    unsafe { syscall1(NR_SET_CPU_TIMER_HANDLER, handler as usize as i32) };
+}
+
+/// Set the COP0 Compare register (`SetCPUTimer`).
+pub fn set_cpu_timer(compval: i32) {
+    unsafe { syscall1(NR_SET_CPU_TIMER, compval) };
 }
 
 /// Set a counter's base count (`SetTimerCount`); returns previous count.

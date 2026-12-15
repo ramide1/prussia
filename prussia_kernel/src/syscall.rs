@@ -223,6 +223,40 @@ pub(crate) const NR_SIF_GET_REG: i32 = 0x7a;
 pub(crate) const NR_FLUSH_CACHE: i32 = 0x64;
 /// `iFlushCache`
 pub(crate) const NR_I_FLUSH_CACHE: i32 = -0x68;
+/// `GetGsHParam`
+pub(crate) const NR_GET_GS_HPARAM: i32 = 0x4c;
+/// `GetGsVParam`
+pub(crate) const NR_GET_GS_VPARAM: i32 = 0x4d;
+/// `SetGsHParam`
+pub(crate) const NR_SET_GS_HPARAM: i32 = 0x4e;
+/// `SetGsVParam`
+pub(crate) const NR_SET_GS_VPARAM: i32 = 0x4f;
+/// `EnableCache`
+pub(crate) const NR_ENABLE_CACHE: i32 = 0x61;
+/// `DisableCache`
+pub(crate) const NR_DISABLE_CACHE: i32 = 0x62;
+/// `SetCPUTimerHandler`
+pub(crate) const NR_SET_CPU_TIMER_HANDLER: i32 = 0x6c;
+/// `SetCPUTimer`
+pub(crate) const NR_SET_CPU_TIMER: i32 = 0x6d;
+/// `GetOsdConfigParam2`
+pub(crate) const NR_GET_OSD_CONFIG_PARAM2: i32 = 0x6f;
+/// `iGsGetIMR`
+pub(crate) const NR_I_GS_GET_IMR: i32 = -0x70;
+/// `iGsPutIMR`
+pub(crate) const NR_I_GS_PUT_IMR: i32 = -0x71;
+/// `SetPgifHandler`
+pub(crate) const NR_SET_PGIF_HANDLER: i32 = 0x72;
+/// `SetVSyncFlag`
+pub(crate) const NR_SET_VSYNC_FLAG: i32 = 0x73;
+/// `MachineType`
+pub(crate) const NR_MACHINE_TYPE: i32 = 0x7e;
+/// `GetMemorySize`
+pub(crate) const NR_GET_MEMORY_SIZE: i32 = 0x7f;
+/// `SetMemoryMode` (DESR kernels only)
+pub(crate) const NR_SET_MEMORY_MODE: i32 = 0x85;
+/// `GetMemoryMode` (DESR kernels only)
+pub(crate) const NR_GET_MEMORY_MODE: i32 = 0x86;
 
 // The kernel syscall handler clobbers caller-saved registers beyond the
 // result in `$2` (observed: `$4` trashed across `SetupHeap`). Every

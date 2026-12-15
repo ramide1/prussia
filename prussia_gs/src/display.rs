@@ -261,6 +261,18 @@ impl Display {
         regs::write_reg(regs::REG_PMODE, regs::set_pmode(0, 0, 0, 0, 0, 0));
     }
 
+    /// Display aspect ratio (`graph_aspect_ratio`): 1.78 for a 16:9
+    /// OSD screen type, 1.33 otherwise, scaled by height/width of
+    /// this framebuffer.
+    pub fn aspect_ratio(&self) -> f32 {
+        let factor = if prussia_kernel::osd_config::tv_screen_type() == 2 {
+            1.78
+        } else {
+            1.33
+        };
+        factor * (self.framebuffer.height as f32 / self.framebuffer.width as f32)
+    }
+
     /// Wait for the next vertical sync (CSR VSINT poll, as graph_wait_vsync).
     pub fn wait_vsync(&self) {
         let csr = regs::read_reg(regs::REG_CSR);

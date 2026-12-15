@@ -239,3 +239,98 @@ pub fn remove_dmac_handler(reg: DmacHandlerRegistration) -> Result<i32> {
     }
     Ok(ret)
 }
+
+// ---------------------------------------------------------------------
+// Kernel table introspection (ps2sdk `ee/kernel/src/getkernel.c`,
+// Academic Free License 2.0): reads the BIOS syscall/exception/
+// interrupt handler tables directly, in kernel opmode with
+// interrupts off, exactly like the C originals.
+
+static mut SYSCALL_TABLE: usize = 0;
+
+fn kread32(addr: usize) -> u32 {
+    unsafe { core::ptr::read_volatile(addr as *const u32) }
+}
+
+fn syscall_table() -> usize {
+    let cached = unsafe { *core::ptr::addr_of!(SYSCALL_TABLE) };
+    if cached != 0 {
+        return cached;
+    }
+    let table = prussia_rt::interrupts::free(|| {
+        let oldop = crate::ee_set_opmode(0);
+        let p0 = kread32(0x8000_02f0);
+        let p2 = kread32(0x8000_02f8);
+        crate::ee_set_opmode(oldop);
+        ((p0 << 16) | (p2 & 0xffff)) as usize
+    });
+    unsafe { *core::ptr::addr_of_mut!(SYSCALL_TABLE) = table };
+    table
+}
+
+/// Address of an EE syscall handler (`GetSyscallHandler`); 0 if the
+/// table is unavailable or the number is negative (upstream indexes
+/// the table unchecked; the negative guard is our safety deviation).
+pub fn get_syscall_handler(syscall_no: i32) -> usize {
+    if syscall_no < 0 {
+        return 0;
+    }
+    let table = syscall_table();
+    if table == 0 {
+        return 0;
+    }
+    prussia_rt::interrupts::free(|| {
+        let oldop = crate::ee_set_opmode(0);
+        let addr = kread32(table + syscall_no as usize * 4) as usize;
+        crate::ee_set_opmode(oldop);
+        addr
+    })
+}
+
+/// Deprecated alias of [`get_syscall_handler`] (`GetSyscall`).
+pub fn get_syscall(syscall_no: i32) -> usize {
+    get_syscall_handler(syscall_no)
+}
+
+/// Address of an EE exception handler (`GetExceptionHandler`, causes
+/// 1..=15); 0 outside that range or if the table is unavailable.
+pub fn get_exception_handler(ex_cause_no: i32) -> usize {
+    if !(1..=15).contains(&ex_cause_no) {
+        return 0;
+    }
+    let addr = get_syscall_handler(13); // SetVTLBRefillHandler
+    if addr == 0 {
+        return 0;
+    }
+    prussia_rt::interrupts::free(|| {
+        let oldop = crate::ee_set_opmode(0);
+        let lo16 = kread32(addr + 0x20) as u16 as usize;
+        let hi16 = kread32(addr + 0x14) as u16 as usize;
+        let table = (hi16 << 16) | lo16;
+        let ret = kread32(table + ex_cause_no as usize * 4) as usize;
+        crate::ee_set_opmode(oldop);
+        ret
+    })
+}
+
+/// Address of an EE interrupt handler (`GetInterruptHandler`,
+/// interrupt numbers 0..=7); 0 outside that range or if the table
+/// is unavailable.
+pub fn get_interrupt_handler(intr_cause_no: i32) -> usize {
+    if !(0..=7).contains(&intr_cause_no) {
+        return 0;
+    }
+    let addr = get_syscall_handler(15); // SetVInterruptHandler
+    if addr == 0 {
+        return 0;
+    }
+    prussia_rt::interrupts::free(|| {
+        let oldop = crate::ee_set_opmode(0);
+        let hi16 = kread32(addr + 0x10) as u16 as usize;
+        let lo16 = kread32(addr + 0x1c) as u16 as usize;
+        let table = (hi16 << 16) | lo16;
+        let ret = kread32(table + intr_cause_no as usize * 4) as usize;
+        crate::ee_set_opmode(oldop);
+        ret
+    })
+}

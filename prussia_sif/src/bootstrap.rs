@@ -214,6 +214,67 @@ pub fn unload_module(id: i32) -> Result<i32> {
     Ok(arg.id_result)
 }
 
+/// `LF_F_SEARCH_MOD_BY_NAME` (loadfile-common.h value 9).
+const LF_F_SEARCH_MOD_BY_NAME: i32 = 9;
+/// `LF_F_SEARCH_MOD_BY_ADDRESS` (loadfile-common.h value 10).
+const LF_F_SEARCH_MOD_BY_ADDRESS: i32 = 10;
+
+/// `struct _lf_search_module_by_name_arg`.
+#[repr(C, align(16))]
+struct SearchByNameArg {
+    id: i32,
+    _dummy1: i32,
+    name: [u8; LF_ARG_MAX],
+    _dummy2: [u8; LF_ARG_MAX],
+}
+
+/// `struct _lf_search_module_by_address_arg`.
+#[repr(C, align(16))]
+struct SearchByAddressArg {
+    p: u32,
+    _pad: [u8; 12],
+}
+
+/// Find a loaded IOP module by name (`SifSearchModuleByName`);
+/// returns its module id, or a negative id when not found (the IOP
+/// loadfile server writes the id field either way).
+pub fn search_module_by_name(name: &str) -> Result<i32> {
+    let client = loadfile_client()?;
+    let mut arg = SearchByNameArg {
+        id: 0,
+        _dummy1: 0,
+        name: [0; LF_ARG_MAX],
+        _dummy2: [0; LF_ARG_MAX],
+    };
+    copy_bytes(&mut arg.name, name.as_bytes());
+    let send = unsafe {
+        core::slice::from_raw_parts(&arg as *const SearchByNameArg as *const u8, core::mem::size_of::<SearchByNameArg>())
+    };
+    let recv = unsafe {
+        core::slice::from_raw_parts_mut(&mut arg as *mut SearchByNameArg as *mut u8, 4)
+    };
+    client.call(LF_F_SEARCH_MOD_BY_NAME, send, recv)?;
+    Ok(arg.id)
+}
+
+/// Find a loaded IOP module by IOP address (`SifSearchModuleByAddress`);
+/// returns its module id, or a negative id when not found.
+pub fn search_module_by_address(ptr: usize) -> Result<i32> {
+    let client = loadfile_client()?;
+    let mut arg = SearchByAddressArg {
+        p: ptr as u32,
+        _pad: [0; 12],
+    };
+    let send = unsafe {
+        core::slice::from_raw_parts(&arg as *const SearchByAddressArg as *const u8, core::mem::size_of::<SearchByAddressArg>())
+    };
+    let recv = unsafe {
+        core::slice::from_raw_parts_mut(&mut arg as *mut SearchByAddressArg as *mut u8, 4)
+    };
+    client.call(LF_F_SEARCH_MOD_BY_ADDRESS, send, recv)?;
+    Ok(arg.p as i32)
+}
+
 /// Allocate memory on the IOP heap (`SifAllocIopHeap`); returns IOP address.
 pub fn alloc_iop_heap(size: usize) -> Result<usize> {
     let client = iopheap_client()?;

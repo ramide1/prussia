@@ -18,6 +18,7 @@ use core::fmt;
 pub mod alarm;
 pub mod eventflag;
 pub mod handlers;
+pub mod osd_config;
 pub mod sema;
 pub mod sifdma;
 pub mod thread;
@@ -113,6 +114,182 @@ pub fn gs_put_imr(val: u64) {
 pub fn gs_get_imr() -> u64 {
     let (lo, hi) = unsafe { syscall::syscall0_u64(syscall::NR_GS_GET_IMR) };
     (lo as u32 as u64) | ((hi as u32 as u64) << 32)
+}
+
+/// `iGsPutIMR`: like [`gs_put_imr`], callable from interrupt context.
+pub fn i_gs_put_imr(_token: &InInterrupt, val: u64) {
+    unsafe {
+        syscall2(
+            syscall::NR_I_GS_PUT_IMR,
+            val as i32,
+            (val >> 32) as i32,
+        )
+    };
+}
+
+/// `iGsGetIMR`: like [`gs_get_imr`], callable from interrupt context.
+pub fn i_gs_get_imr(_token: &InInterrupt) -> u64 {
+    let (lo, hi) = unsafe { syscall::syscall0_u64(syscall::NR_I_GS_GET_IMR) };
+    (lo as u32 as u64) | ((hi as u32 as u64) << 32)
+}
+
+/// Data cache selector for [`enable_cache`]/[`disable_cache`].
+pub const CPU_DATA_CACHE: i32 = 1;
+/// Instruction cache selector for [`enable_cache`]/[`disable_cache`].
+pub const CPU_INSTRUCTION_CACHE: i32 = 2;
+
+/// Enable caches (`EnableCache`): bitmask of `CPU_DATA_CACHE` |
+/// `CPU_INSTRUCTION_CACHE`. Returns the previous state.
+pub fn enable_cache(cache: i32) -> i32 {
+    unsafe { syscall1(NR_ENABLE_CACHE, cache) }
+}
+
+/// Disable caches (`DisableCache`). Returns the previous state.
+pub fn disable_cache(cache: i32) -> i32 {
+    unsafe { syscall1(NR_DISABLE_CACHE, cache) }
+}
+
+/// Console machine type (`MachineType`).
+pub fn machine_type() -> i32 {
+    unsafe { syscall0(NR_MACHINE_TYPE) }
+}
+
+/// Main memory size in bytes (`GetMemorySize`).
+pub fn get_memory_size() -> i32 {
+    unsafe { syscall0(NR_GET_MEMORY_SIZE) }
+}
+
+/// Set the DESR memory mode (`SetMemoryMode`, DESR kernels only):
+/// mode != 1 selects 64 MiB, mode 1 selects 32 MiB; binding at the
+/// next TLB init. Returns the previous mode.
+pub fn set_memory_mode(mode: i32) -> i32 {
+    unsafe { syscall1(NR_SET_MEMORY_MODE, mode) }
+}
+
+/// Get the DESR memory mode (`GetMemoryMode`, DESR kernels only).
+pub fn get_memory_mode() -> i32 {
+    unsafe { syscall0(NR_GET_MEMORY_MODE) }
+}
+
+/// Register the vsync flag/timer cell (`SetVSyncFlag`): the kernel
+/// updates `*flag` and `*timer` from its vsync accounting.
+pub fn set_vsync_flag(flag: *mut u32, timer: *mut u64) {
+    unsafe { syscall2(NR_SET_VSYNC_FLAG, flag as i32, timer as i32) };
+}
+
+/// Register the GIF path handler (`SetPgifHandler`): a kernel
+/// callback invoked with `(cause, arg)` on GS GIF interrupts.
+/// The kernel owns the calling convention; prefer
+/// [`handlers::add_intc_handler`] for typed INTC handlers.
+pub fn set_pgif_handler(handler: *mut core::ffi::c_void) {
+    unsafe { syscall1(NR_SET_PGIF_HANDLER, handler as i32) };
+}
+
+/// Read GS horizontal parameters (`GetGsHParam`): the kernel writes
+/// three `u32` values (used by libgs for display offsets).
+pub fn get_gs_h_param(addr1: *mut u32, addr2: *mut u32, addr3: *mut u32) {
+    unsafe {
+        syscall3(
+            NR_GET_GS_HPARAM,
+            addr1 as i32,
+            addr2 as i32,
+            addr3 as i32,
+        )
+    };
+}
+
+/// Write GS horizontal parameters (`SetGsHParam`).
+pub fn set_gs_h_param(addr1: *mut u32, addr2: *mut u32, addr3: *mut u32, addr4: *mut u32) {
+    unsafe {
+        syscall4(
+            NR_SET_GS_HPARAM,
+            addr1 as i32,
+            addr2 as i32,
+            addr3 as i32,
+            addr4 as i32,
+        )
+    };
+}
+
+/// Read the GS vertical parameter (`GetGsVParam`).
+pub fn get_gs_v_param() -> i32 {
+    unsafe { syscall0(NR_GET_GS_VPARAM) }
+}
+
+/// Write the GS vertical parameter (`SetGsVParam`).
+pub fn set_gs_v_param(arg: i32) {
+    unsafe { syscall1(NR_SET_GS_VPARAM, arg) };
+}
+
+/// Current `$gp` value (`GetGP`), for use as a thread's `gp_reg`.
+pub fn get_gp() -> usize {
+    let gp: usize;
+    unsafe { asm!("move {}, $gp", out(reg) gp, options(nostack, pure, nomem)) };
+    gp
+}
+
+/// Replace `$gp` (`SetGP`). The caller is responsible for restoring
+/// it (see [`change_gp`]); thread code must not call this casually.
+pub fn set_gp(gp: usize) {
+    unsafe {
+        asm!("move $28, {}", in(reg) gp, options(nostack, nomem));
+    }
+}
+
+/// Replace `$gp` and return the previous value (`ChangeGP`).
+pub fn change_gp(new_gp: usize) -> usize {
+    let old: usize;
+    unsafe {
+        asm!(
+            "move {old}, $28",
+            "move $28, {new}",
+            old = out(reg) old,
+            new = in(reg) new_gp,
+            options(nostack, nomem)
+        );
+    }
+    old
+}
+
+fn cop0_status_read() -> u32 {
+    let v: u32;
+    unsafe { asm!("mfc0 {}, $12", out(reg) v, options(nostack, nomem, pure)) };
+    v
+}
+
+fn cop0_status_write(v: u32) {
+    unsafe {
+        asm!("mtc0 {}, $12", in(reg) v, options(nostack, nomem));
+        asm!("sync", options(nostack, nomem));
+    }
+}
+
+/// Current EE operating mode (COP0 Status KSU bits, `ee_get_opmode`).
+pub fn ee_get_opmode() -> u32 {
+    (cop0_status_read() >> 3) & 3
+}
+
+/// Set the EE operating mode (`ee_set_opmode`, kernel.h inline);
+/// returns the previous KSU bits (unshifted, as upstream).
+pub fn ee_set_opmode(opmode: u32) -> u32 {
+    let old = cop0_status_read();
+    cop0_status_write((old & !0x18) | opmode);
+    old & 0x18
+}
+
+/// Enter kernel mode (`ee_kmode_enter`); returns the full previous
+/// COP0 Status register.
+pub fn ee_kmode_enter() -> u32 {
+    let status = cop0_status_read();
+    cop0_status_write(status & !0x18);
+    status
+}
+
+/// Leave kernel mode (`ee_kmode_exit`); returns the modified status.
+pub fn ee_kmode_exit() -> u32 {
+    let status = cop0_status_read() | 0x10;
+    cop0_status_write(status);
+    status
 }
 
 /// Current `$gp` value, for use as a thread's `gp_reg`.
