@@ -174,8 +174,11 @@ impl Display {
         prussia_kernel::gs_put_imr(0x7700);
         sync_p();
         unsafe { core::arch::asm!("nop", options(nostack, nomem)) };
-        // interlace=1, ffmd=1 (FIELD), flicker filter on (graph_initialize).
-        prussia_kernel::set_gs_crt(1, mode.crt_code(), 1);
+        // interlace=1, ffmd=0 (GRAPH_MODE_FIELD; FRAME is 1),
+        // flicker filter on (graph_initialize). Passing FRAME (1)
+        // here while set_screen uses FIELD geometry doubling loses
+        // TV sync on real hardware (black screen; PCSX2 tolerates).
+        prussia_kernel::set_gs_crt(1, mode.crt_code(), 0);
         let display = Self {
             framebuffer,
             filter: true,

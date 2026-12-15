@@ -143,10 +143,12 @@ fn get_packet() -> Option<*mut u8> {
             let h = packet as *mut PktHeader;
             if unsafe { (*h).rec_id } & PACKET_F_ALLOC == 0 {
                 let pid = unsafe {
+                    // ps2sdk _rpc_get_packet: the stored pid is
+                    // pre-incremented and that value is the packet's rpc_id.
                     let pid = RPC_PID;
                     if pid != 0 {
                         RPC_PID = pid + 1;
-                        pid
+                        pid + 1
                     } else {
                         RPC_PID = pid + 2;
                         1
