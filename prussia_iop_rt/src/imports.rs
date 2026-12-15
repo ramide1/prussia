@@ -544,7 +544,33 @@ extern "C" {
     pub fn sio2_mtap_get_slot_max(port: i32) -> i32;
     /// `sio2_mtap_update_slots` (sio2man ordinal 60).
     pub fn sio2_mtap_update_slots() -> ();
+    /// `sio2_mtap_transfer_init` (sio2man ordinal 48).
+    pub fn sio2_mtap_transfer_init() -> ();
+    /// Register the multitap change-slot callback
+    /// (`sio2_mtap_change_slot_set`, ordinal 53).
+    pub fn sio2_mtap_change_slot_set(cb: Option<MtapChangeSlotCb>) -> ();
+    /// Register the multitap slot-max callback
+    /// (`sio2_mtap_get_slot_max_set`, ordinal 54).
+    pub fn sio2_mtap_get_slot_max_set(cb: Option<MtapGetSlotMaxCb>) -> ();
+    /// Register the second multitap slot-max callback
+    /// (`sio2_mtap_get_slot_max2_set`, ordinal 55).
+    pub fn sio2_mtap_get_slot_max2_set(cb: Option<MtapGetSlotMaxCb>) -> ();
+    /// Register the multitap slot-update callback
+    /// (`sio2_mtap_update_slots_set`, ordinal 56).
+    pub fn sio2_mtap_update_slots_set(cb: Option<MtapUpdateSlotsCb>) -> ();
 }
+
+/// Multitap change-slot callback (`sio2_mtap_change_slot_cb_t`):
+/// `arg[0..4]` = requested slots (-1 = untouched port),
+/// `arg[4..8]` = results (1 ok, -1 fail, 0 untouched);
+/// returns nonzero when every requested change succeeded.
+pub type MtapChangeSlotCb = extern "C" fn(*mut i32) -> i32;
+
+/// Multitap slot-max callback (`sio2_mtap_get_slot_max_cb_t`).
+pub type MtapGetSlotMaxCb = extern "C" fn(i32) -> i32;
+
+/// Multitap slot-update callback (`sio2_mtap_update_slots_t`).
+pub type MtapUpdateSlotsCb = extern "C" fn();
 
 #[cfg(feature = "sio2-imports")]
 // rsio2man import table (version 2.3): sio2_mc_transfer_init=24,
@@ -605,6 +631,26 @@ core::arch::global_asm!(
     "sio2_mtap_update_slots:\n",
     ".word 0x03e00008\n",
     ".word 0x2400003c\n",
+    ".globl sio2_mtap_transfer_init\n",
+    "sio2_mtap_transfer_init:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000030\n",
+    ".globl sio2_mtap_change_slot_set\n",
+    "sio2_mtap_change_slot_set:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000035\n",
+    ".globl sio2_mtap_get_slot_max_set\n",
+    "sio2_mtap_get_slot_max_set:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000036\n",
+    ".globl sio2_mtap_get_slot_max2_set\n",
+    "sio2_mtap_get_slot_max2_set:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000037\n",
+    ".globl sio2_mtap_update_slots_set\n",
+    "sio2_mtap_update_slots_set:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000038\n",
     ".word 0, 0\n",
 );
 

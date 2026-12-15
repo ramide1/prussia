@@ -17,6 +17,8 @@ pub mod mc;
 pub mod mc_rpc;
 /// USB keyboard client (libkbd over the `usbkbd:` device).
 pub mod keyboard;
+/// Multitap client (libmtap over the mtapman RPC servers).
+pub mod multitap;
 /// Remote-control client (librm over the rmman RPC).
 pub mod remote;
 /// USB mouse client (libmouse over the PS2Mouse LDD server).

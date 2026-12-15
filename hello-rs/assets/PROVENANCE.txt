@@ -62,6 +62,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - mouse-rs.irx      : Rust-built IOP USB mouse (prussia_iop_usb_mouse, PS2Mouse LDD over usbd: HID boot mouse probe/connect + interrupt reports with double-click synthesis + RPC 0x0500c001 server - see crate docs)
 - keyboard-rs.irx   : Rust-built IOP USB keyboard (prussia_iop_usb_keyboard, PS2Kbd LDD over usbd + usbkbd: ioman char device: keymapped/raw reads, repeat thread, LED ioctls, US keymaps - see crate docs)
 - rmman-rs.irx      : Rust-built IOP remote-control manager (prussia_iop_rmman, original rmman v1.16 over rsio2man: vblank poll thread + QUERY/INIT/POLL tasks, 128B DMA frames to EE, RPC 0x80000C00, exports rmmanInit/Open/Close/End - see crate docs for upstream quirks preserved)
+- mtapman-rs.irx    : Rust-built IOP multitap manager (prussia_iop_mtapman, multitap_manager v2.2 over rsio2man: slot detection transfers, sio2man mtap callbacks, 5 single-function RPC servers 0x80000901/02/03/FE/FF, exports shutdown/mtapPortOpen/Close/GetSlotNumber/ChangeSlot - see crate docs)
 
 IOP variant flavors (V3.19, cargo features on the base crates; see
 tasks/iop-variants-inventory-v319.md for exact upstream deltas):
