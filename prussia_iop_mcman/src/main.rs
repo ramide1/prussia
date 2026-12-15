@@ -239,6 +239,20 @@ pub extern "C" fn McEraseBlock2(
     mc_erase_block(port, slot, block, pagebuf, eccbuf)
 }
 
+/// `McEraseBlock` (export 17, non-XMCMAN spelling used by the
+/// mcman1300 table): same implementation as `McEraseBlock2`.
+#[cfg(feature = "mcman1300")]
+#[no_mangle]
+pub extern "C" fn McEraseBlock(
+    port: i32,
+    slot: i32,
+    block: i32,
+    pagebuf: *mut *mut c_void,
+    eccbuf: *mut c_void,
+) -> i32 {
+    McEraseBlock2(port, slot, block, pagebuf, eccbuf)
+}
+
 /// `McReadPage` (export 18): real page read (mcsio2). The ECC
 /// correction wrapper in main.c (`mcman_correctdata`) is part of
 
@@ -8664,10 +8678,11 @@ fn deinit_ps2_com() {
     }
 }
 
-// Export table (`mcman` v2.3, XMCMAN build), generated from
+// Export table (`mcman` v2.3 XMCMAN default / v1.1 mcman1300), generated from
 // ps2sdk's exports.tab: header (magic 0x41c00000, next=0, version
 // 2.3, mode=0, name "mcman") then one .word per entry,
 // terminated by a zero word.
+#[cfg(not(feature = "mcman1300"))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
@@ -8731,6 +8746,72 @@ core::arch::global_asm!(
     ".word McReadCluster\n",
     ".word McFlushCache\n",
     ".word McSetDirEntryState\n",
+    ".word _dummy\n",
+    ".word 0\n",
+);#[cfg(feature = "mcman1300")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_mcman\n",
+    "_exp_mcman:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"mcman\\0\\0\\0\"\n",
+    ".word _start\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _start\n",
+    ".word McDetectCard\n",
+    ".word McOpen\n",
+    ".word McClose\n",
+    ".word McRead\n",
+    ".word McWrite\n",
+    ".word McSeek\n",
+    ".word McFormat\n",
+    ".word McGetDir\n",
+    ".word McDelete\n",
+    ".word McFlush\n",
+    ".word McChDir\n",
+    ".word McSetFileInfo\n",
+    ".word McEraseBlock\n",
+    ".word McReadPage\n",
+    ".word McWritePage\n",
+    ".word McDataChecksum\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word McReadPS1PDACard\n",
+    ".word McWritePS1PDACard\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word McUnformat\n",
+    ".word McRetOnly\n",
+    ".word McGetFreeClusters\n",
+    ".word McGetMcType\n",
+    ".word McSetPS1CardFlag\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
     ".word _dummy\n",
     ".word 0\n",
 );

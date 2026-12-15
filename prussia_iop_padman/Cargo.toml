@@ -8,6 +8,16 @@ edition = "2018"
 description = "Rust IOP padman (freepad/xpadman port: RPC servers + sio2 transfer engine)"
 license = "MIT OR Apache-2.0"
 
+[features]
+# padman-1300 flavor: only the OLD RPC servers (0x8000010f/0x11f) are
+# registered, as upstream (NEW servers are BUILDING_XPADMAN-only).
+padman1300 = []
+# padman-2000 flavor: BUILDING_XPADMAN_V2 differs from the default
+# only in the sio2man import generation (rsio2man vs xsio2man); our
+# unified sio2-imports table satisfies both, so this is a documented
+# no-op flavor marker (see tasks/iop-variants-inventory-v319.md).
+padman2000 = []
+
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }

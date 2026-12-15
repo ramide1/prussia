@@ -8,6 +8,11 @@ edition = "2018"
 description = "Rust IOP filexio (IOX/File_Manager_Rpc server over iomanX)"
 license = "MIT OR Apache-2.0"
 
+[features]
+# filexio-verbose flavor (DEBUG=1 upstream): M_DEBUG Kprintf tracing
+# on the RPC entry points upstream instruments.
+verbose = []
+
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt" }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }

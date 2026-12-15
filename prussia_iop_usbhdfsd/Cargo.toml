@@ -8,6 +8,13 @@ edition = "2018"
 description = "Rust IOP usbhdfsd (USB mass storage class driver registering a BDM block device; FAT via bdmfs_fatfs)"
 license = "MIT OR Apache-2.0"
 
+[features]
+# usbmass_bd_mini flavor (MINI_DRIVER): upstream only drops the
+# stdio debug imports (module_debug.h/imports.lst); this port has
+# no stdio debug imports to drop, so `mini` is a documented
+# flavor marker with identical code (see inventory).
+mini = []
+
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["bdm-imports", "usbd-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }

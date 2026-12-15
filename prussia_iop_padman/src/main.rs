@@ -3434,6 +3434,7 @@ extern "C" fn rpc_thread(_arg: *mut c_void) {
     unsafe {
         sceSifSetRpcQueue(qd, prussia_iop_kernel::thread::current_id());
         let f: SifRpcFunc = rpc_server;
+        #[cfg(not(feature = "padman1300"))]
         sceSifRegisterRpc(sd_ptr(0), SID_NEW1, f, sb_ptr(0) as *mut c_void, None, core::ptr::null_mut(), qd);
         sceSifRegisterRpc(sd_ptr(1), SID_OLD1, f, sb_ptr(1) as *mut c_void, None, core::ptr::null_mut(), qd);
         sceSifRpcLoop(qd);
@@ -3446,6 +3447,7 @@ extern "C" fn rpc_thread_ext(_arg: *mut c_void) {
     unsafe {
         sceSifSetRpcQueue(qd, prussia_iop_kernel::thread::current_id());
         let f: SifRpcFunc = rpc_server_ext;
+        #[cfg(not(feature = "padman1300"))]
         sceSifRegisterRpc(sdext_ptr(0), SID_NEW2, f, sbext_ptr(0) as *mut c_void, None, core::ptr::null_mut(), qd);
         sceSifRegisterRpc(sdext_ptr(1), SID_OLD2, f, sbext_ptr(1) as *mut c_void, None, core::ptr::null_mut(), qd);
         sceSifRpcLoop(qd);

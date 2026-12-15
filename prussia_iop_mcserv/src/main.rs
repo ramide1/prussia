@@ -805,6 +805,16 @@ fn op_set_file_info(buf: *mut c_void) -> i32 {
 
 
 extern "C" fn cb_rpc(fno: i32, buf: *mut c_void, _size: i32) -> *mut c_void {
+    // mcserv-1300 (non-XMCSERV): XMCSERV-only function numbers
+    // (small aliases 0x01..0x33 and the extra 0xFE init alias) are
+    // not handled, exactly as upstream's #ifdef dispatch.
+    #[cfg(feature = "mcserv1300")]
+    if fno == 0xFE || (0x01..=0x33).contains(&fno) {
+        let _ = buf;
+        set_in_rpc(true);
+        set_in_rpc(false);
+        return rpc_stat() as *mut RpcStat as *mut c_void;
+    }
     set_in_rpc(true);
     let mut handled = true;
     // Upstream reads the command from the RPC number argument;

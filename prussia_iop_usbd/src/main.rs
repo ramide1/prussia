@@ -1094,20 +1094,42 @@ pub struct UsbdConfig {
     pub cur_desc_num: i32,
 }
 
-const CONFIG_DEFAULT: UsbdConfig = UsbdConfig {
-    max_devices: 0x20,
-    max_endpoints: 0x40,
-    max_transf_desc: 0x80,
-    max_iso_transf_desc: 0x80,
-    max_io_reqs: 0x100,
-    max_static_desc_size: 0x200,
-    max_hub_devices: 0x8,
-    max_ports_per_hub: 0x8,
-    allocated_size_unused: 0,
-    hcd_thread_prio: 0x1E,
-    cb_thread_prio: 0x24,
-    cur_desc_num: 0,
+/// Default config; the `mini` flavor (upstream `MINI_DRIVER`)
+/// starts from a zeroed config filled only by argv parameters.
+const CONFIG_DEFAULT: UsbdConfig = if cfg!(feature = "mini") {
+    UsbdConfig {
+        max_devices: 0,
+        max_endpoints: 0,
+        max_transf_desc: 0,
+        max_iso_transf_desc: 0,
+        max_io_reqs: 0,
+        max_static_desc_size: 0,
+        max_hub_devices: 0,
+        max_ports_per_hub: 0,
+        allocated_size_unused: 0,
+        hcd_thread_prio: 0,
+        cb_thread_prio: 0,
+        cur_desc_num: 0,
+    }
+} else {
+    UsbdConfig {
+        max_devices: 0x20,
+        max_endpoints: 0x40,
+        max_transf_desc: 0x80,
+        max_iso_transf_desc: 0x80,
+        max_io_reqs: 0x100,
+        max_static_desc_size: 0x200,
+        max_hub_devices: 0x8,
+        max_ports_per_hub: 0x8,
+        allocated_size_unused: 0,
+        hcd_thread_prio: 0x1E,
+        cb_thread_prio: 0x24,
+        cur_desc_num: 0,
+    }
 };
+
+/// HCD/callback thread stack size (16 KiB default, 2 KiB mini).
+const THREAD_STACK: u32 = if cfg!(feature = "mini") { 0x800 } else { 0x4000 };
 
 /// `UsbdKernelResources_t`.
 struct KernelResources {
@@ -4976,7 +4998,7 @@ pub extern "C" fn iop_main(ac: i32, argv: *mut u8) -> i32 {
         let th_hcd = IopThread::new(
             hcd_irq_thread,
             (*gd).config.hcd_thread_prio,
-            0x4000,
+            THREAD_STACK,
         );
         (*gd).resources.hcd_tid = CreateThread(core::ptr::addr_of!(th_hcd) as *mut c_void);
         if (*gd).resources.hcd_tid < 0
@@ -4994,7 +5016,7 @@ pub extern "C" fn iop_main(ac: i32, argv: *mut u8) -> i32 {
         let th_cb = IopThread::new(
             callback_thread_func,
             (*gd).config.cb_thread_prio,
-            0x4000,
+            THREAD_STACK,
         );
         (*gd).resources.callback_tid = CreateThread(core::ptr::addr_of!(th_cb) as *mut c_void);
         if (*gd).resources.callback_tid < 0

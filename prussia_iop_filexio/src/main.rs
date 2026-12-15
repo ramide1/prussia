@@ -23,6 +23,22 @@ use prussia_iop_kernel::imports::{
     AllocSysMemory, CpuResumeIntr, CpuSuspendIntr, CreateThread, FreeSysMemory, GetThreadId,
     SleepThread, StartThread,
 };
+#[cfg(feature = "verbose")]
+use prussia_iop_kernel::imports::Kprintf;
+
+/// Upstream `M_DEBUG` tracing (only under the `verbose` flavor).
+#[cfg(feature = "verbose")]
+macro_rules! mdebug {
+    ($fmt:literal) => {
+        unsafe {
+            Kprintf($fmt.as_ptr());
+        }
+    };
+}
+#[cfg(not(feature = "verbose"))]
+macro_rules! mdebug {
+    ($fmt:literal) => {};
+}
 use prussia_iop_kernel::thread::IopThread;
 use prussia_iop_rt::imports::{
     iomanX_GetDeviceList, iomanX_chdir, iomanX_chstat, iomanX_close,
@@ -583,6 +599,7 @@ extern "C" fn filexio_rpc_server(fno: i32, data: *mut c_void, _size: i32) -> *mu
                 set_ret(sbuff, iomanX_dclose(fd))
             }
             0x04 => {
+                mdebug!(b"Mount Request\n\0");
                 // MOUNT: blockdevice[512], mountpoint[512], flags
                 let blockdev = data as *const u8;
                 let mountpoint = (data as *const u8).add(512);
@@ -591,10 +608,12 @@ extern "C" fn filexio_rpc_server(fno: i32, data: *mut c_void, _size: i32) -> *mu
                 set_ret(sbuff, ret)
             }
             0x05 => {
+                mdebug!(b"uMount Request\n\0");
                 let ret = iomanX_umount(data as *const u8);
                 set_ret(sbuff, ret)
             }
             0x06 => {
+                mdebug!(b"GetDir Request\n\0");
                 // GETDIR: pathname[512], dirEntry ptr, reqEntries
                 let pathname = data as *const u8;
                 let dir_entry = *(data as *const *const c_void).add(128) as *mut FxDirEntry;
@@ -602,7 +621,10 @@ extern "C" fn filexio_rpc_server(fno: i32, data: *mut c_void, _size: i32) -> *mu
                 let ret = get_dir_rpc(pathname, dir_entry, req);
                 set_ret(sbuff, ret)
             }
-            0x07 => rpc_stop(),
+            0x07 => {
+                mdebug!(b"Stop Request\n\0");
+                rpc_stop()
+            }
             0x08 => {
                 // COPYFILE: source[512], dest[512], mode
                 let src = data as *const u8;
@@ -687,6 +709,7 @@ extern "C" fn filexio_rpc_server(fno: i32, data: *mut c_void, _size: i32) -> *mu
             0x13 => set_ret(sbuff, -1), // ADDDRV: upstream stub
             0x14 => set_ret(sbuff, -1), // DELDRV: upstream stub
             0x15 => {
+                mdebug!(b"Rename Request\n\0");
                 let src = data as *const u8;
                 let dest = (data as *const u8).add(512);
                 set_ret(sbuff, iomanX_rename(src, dest))
@@ -719,6 +742,7 @@ extern "C" fn filexio_rpc_server(fno: i32, data: *mut c_void, _size: i32) -> *mu
                 set_ret(sbuff, ret)
             }
             0x19 => {
+                mdebug!(b"SymLink Request\n\0");
                 let src = data as *const u8;
                 let dest = (data as *const u8).add(512);
                 set_ret(sbuff, iomanX_symlink(src, dest))

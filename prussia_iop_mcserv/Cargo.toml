@@ -8,6 +8,11 @@ edition = "2018"
 description = "Rust IOP mcserv (XMCSERV RPC layer over mcman)"
 license = "MIT OR Apache-2.0"
 
+[features]
+# mcserv-1300 flavor: BUILDING_XMCSERV off — only the old fno range
+# (0x70..) is handled; XMCSERV small-number aliases are rejected.
+mcserv1300 = []
+
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["mcman-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }

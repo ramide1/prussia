@@ -8,6 +8,15 @@ edition = "2018"
 description = "Rust IOP smap (SMAP Ethernet chip driver, modular flavor for netman)"
 license = "MIT OR Apache-2.0"
 
+[features]
+# smap-none flavor: no stack consumer bound — hook registration is
+# refused (upstream SMAP_NETMAN=0/SMAP_PS2IP=0/SMAP_MODULAR=0).
+none = []
+# smap-modular-none flavor: modular exports present but no consumer
+# registers by default — identical to the default build's driver
+# behavior (documented flavor marker; see inventory).
+modular-none = []
+
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["dev9-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }

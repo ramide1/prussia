@@ -53,6 +53,20 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - usbd-rs.irx       : Rust-built IOP usbd (prussia_iop_usbd, OHCI USB host controller + hub/device enumeration + sceUsbd API; srxfixup black_box callback helpers, see crate docs)
 - usbhdfsd-rs.irx   : Rust-built IOP usbmass_bd shipped as usbhdfsd (prussia_iop_usbhdfsd, USB mass-storage class driver registering BDM device path "usb"; upstream vfat-ioman variant replaced by BDM + bdmfs_fatfs, see crate docs)
 
+IOP variant flavors (V3.19, cargo features on the base crates; see
+tasks/iop-variants-inventory-v319.md for exact upstream deltas):
+- padman1300-rs.irx     : padman feature padman1300 (OLD RPC servers only)
+- padman2000-rs.irx     : padman feature padman2000 (rsio2man flavor; unified imports, same code)
+- mcman1300-rs.irx      : mcman feature mcman1300 (export table v1.1)
+- mcman2000-rs.irx      : mcman feature mcman2000 (rsio2man flavor; same code)
+- mcserv1300-rs.irx     : mcserv feature mcserv1300 (old fno range only)
+- sio2man-nano-rs.irx   : sio2man feature nano (helper exports _retonly)
+- usbd-mini-rs.irx      : usbd feature mini (zeroed config, 2 KiB stacks)
+- usbhdfsd-mini-rs.irx  : usbhdfsd feature mini (debug-imports flavor; same code)
+- filexio-verbose-rs.irx: filexio feature verbose (Kprintf M_DEBUG tracing)
+- smap-none-rs.irx      : smap feature none (hook registration refused)
+- smap-modular-none-rs.irx: smap feature modular-none (modular flavor marker)
+
 EE C-object test archives (built with the ps2dev Docker EE gcc, -mabi=32
 to match the GNU binutils o32 flags the EE linker expects; sources in
 prussia_libc/tests/):

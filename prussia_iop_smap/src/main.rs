@@ -1012,6 +1012,12 @@ extern "C" fn output_debug_information() {
 /// `SMapRegisterHook` (modular export).
 #[no_mangle]
 pub extern "C" fn SMapRegisterHook(hooktbl: *const HookTable, priority: i32) -> i32 {
+    // smap-none flavor: no consumer hooks are accepted.
+    #[cfg(feature = "none")]
+    {
+        let _ = (hooktbl, priority);
+        return 1;
+    }
     if priority != 0 {
         return 1;
     }

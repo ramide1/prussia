@@ -8,6 +8,17 @@ edition = "2018"
 description = "Rust IOP mcman (XMCMAN library exports, no-card backend)"
 license = "MIT OR Apache-2.0"
 
+[features]
+# mcman-1300 flavor: export table v1.1 (non-XMCMAN): McEraseBlock
+# spelling, X-only exports become _dummy slots. Internal XMCMAN
+# runtime paths are retained (documented deviation, see
+# tasks/iop-variants-inventory-v319.md).
+mcman1300 = []
+# mcman-2000 flavor: BUILDING_XMCMAN_V2 differs only in the sio2man
+# import generation (rsio2man); unified sio2-imports already
+# satisfies it — documented no-op flavor marker.
+mcman2000 = []
+
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports", "cdvdman-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
