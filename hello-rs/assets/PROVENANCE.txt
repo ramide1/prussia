@@ -46,3 +46,5 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - sio2man-rs.irx     : Rust-built IOP sio2man (prussia_iop_sio2man, SIO2 HW driver + library exports)
 - mcserv-rs.irx      : Rust-built IOP mcserv (prussia_iop_mcserv, XMCSERV RPC layer over the mcman library imports)
 - mcman-rs.irx       : Rust-built IOP mcman (prussia_iop_mcman, XMCMAN exports + mcsio2 layer + PS1/PS2 filesystem layers + cluster cache + mc0:/mc1: ioman devices)
+- usbd-rs.irx       : Rust-built IOP usbd (prussia_iop_usbd, OHCI USB host controller + hub/device enumeration + sceUsbd API; srxfixup black_box callback helpers, see crate docs)
+- usbhdfsd-rs.irx   : Rust-built IOP usbmass_bd shipped as usbhdfsd (prussia_iop_usbhdfsd, USB mass-storage class driver registering BDM device path "usb"; upstream vfat-ioman variant replaced by BDM + bdmfs_fatfs, see crate docs)

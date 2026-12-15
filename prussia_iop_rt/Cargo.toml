@@ -35,6 +35,10 @@ dev9-imports = []
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.
 smapmodu-imports = []
+# The usbd import table for consumers such as usbhdfsd. Off
+# by default so the usbd provider crate itself can link this
+# runtime without duplicate symbols.
+usbd-imports = []
 
 [dependencies]
 panic-halt = "0.2"

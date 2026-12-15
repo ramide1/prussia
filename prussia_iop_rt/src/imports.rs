@@ -1525,6 +1525,310 @@ core::arch::global_asm!(
     ".word 0, 0\n",
 );
 
+/// `UsbDeviceRequest` (usbd.h), 8 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UsbDeviceRequest {
+    /// Request type.
+    pub requesttype: u8,
+    /// Request.
+    pub request: u8,
+    /// Value.
+    pub value: u16,
+    /// Index.
+    pub index: u16,
+    /// Length.
+    pub length: u16,
+}
+
+/// `sceUsbdDoneCallback` (usbd.h).
+pub type UsbdDoneCallback = extern "C" fn(i32, i32, *mut c_void);
+
+/// `sceUsbdLddOps` (usbd.h): USB logical device driver record.
+#[repr(C)]
+pub struct LddOps {
+    /// Next driver.
+    pub next: *mut LddOps,
+    /// Previous driver.
+    pub prev: *mut LddOps,
+    /// Driver name.
+    pub name: *const u8,
+    /// Probe hook.
+    pub probe: Option<extern "C" fn(i32) -> i32>,
+    /// Connect hook.
+    pub connect: Option<extern "C" fn(i32) -> i32>,
+    /// Disconnect hook.
+    pub disconnect: Option<extern "C" fn(i32) -> i32>,
+    /// Reserved 1.
+    pub reserved1: u32,
+    /// Reserved 2.
+    pub reserved2: u32,
+    /// Reserved 3.
+    pub reserved3: u32,
+    /// Reserved 4.
+    pub reserved4: u32,
+    /// Reserved 5.
+    pub reserved5: u32,
+    /// GP segment.
+    pub gp: *mut c_void,
+}
+
+/// `UsbDeviceDescriptor` (usbd.h), 18 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UsbDeviceDescriptor {
+    /// Length.
+    pub b_length: u8,
+    /// Type.
+    pub b_descriptor_type: u8,
+    /// USB release.
+    pub bcd_usb: u16,
+    /// Class.
+    pub b_device_class: u8,
+    /// Subclass.
+    pub b_device_sub_class: u8,
+    /// Protocol.
+    pub b_device_protocol: u8,
+    /// Max packet 0.
+    pub b_max_packet_size0: u8,
+    /// Vendor.
+    pub id_vendor: u16,
+    /// Product.
+    pub id_product: u16,
+    /// Device release.
+    pub bcd_device: u16,
+    /// Manufacturer string index.
+    pub i_manufacturer: u8,
+    /// Product string index.
+    pub i_product: u8,
+    /// Serial string index.
+    pub i_serial_number: u8,
+    /// Num configurations.
+    pub b_num_configurations: u8,
+}
+
+/// `UsbConfigDescriptor` (usbd.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UsbConfigDescriptor {
+    /// Length.
+    pub b_length: u8,
+    /// Type.
+    pub b_descriptor_type: u8,
+    /// Total length.
+    pub w_total_length: u16,
+    /// Num interfaces.
+    pub b_num_interfaces: u8,
+    /// Config value.
+    pub b_configuration_value: u8,
+    /// Config string index.
+    pub i_configuration: u8,
+    /// Attributes.
+    pub bm_attributes: u8,
+    /// Max power (2mA units).
+    pub max_power: u8,
+}
+
+/// `UsbInterfaceDescriptor` (usbd.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UsbInterfaceDescriptor {
+    /// Length.
+    pub b_length: u8,
+    /// Type.
+    pub b_descriptor_type: u8,
+    /// Interface number.
+    pub b_interface_number: u8,
+    /// Alternate setting.
+    pub b_alternate_setting: u8,
+    /// Num endpoints.
+    pub b_num_endpoints: u8,
+    /// Class.
+    pub b_interface_class: u8,
+    /// Subclass.
+    pub b_interface_sub_class: u8,
+    /// Protocol.
+    pub b_interface_protocol: u8,
+    /// Interface string index.
+    pub i_interface: u8,
+}
+
+/// `UsbEndpointDescriptor` (usbd.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UsbEndpointDescriptor {
+    /// Length.
+    pub b_length: u8,
+    /// Descriptor type (upstream field is misspelled `bDescritorLength`).
+    pub b_descriptor_length: u8,
+    /// Endpoint address.
+    pub b_endpoint_address: u8,
+    /// Attributes.
+    pub bm_attributes: u8,
+    /// Max packet size low byte.
+    pub w_max_packet_size_lb: u8,
+    /// Max packet size high byte.
+    pub w_max_packet_size_hb: u8,
+    /// Polling interval.
+    pub b_interval: u8,
+}
+
+/// `UsbHubDescriptor` (usbd.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct UsbHubDescriptor {
+    /// Length.
+    pub b_length: u8,
+    /// Type.
+    pub b_descriptor_type: u8,
+    /// Num ports.
+    pub b_nbr_ports: u8,
+    /// Characteristics low.
+    pub w_hub_characteristics_lb: u8,
+    /// Characteristics high.
+    pub w_hub_characteristics_hb: u8,
+    /// Power-on to power-good time.
+    pub b_pwr_on2_pwr_good: u8,
+    /// Hub controller current.
+    pub b_hub_contr_current: u8,
+    /// Device removable bitmap.
+    pub device_removable: [u8; 32],
+}
+
+#[cfg(feature = "usbd-imports")]
+extern "C" {
+    /// `sceUsbdRegisterLdd` (usbd ordinal 4).
+    pub fn sceUsbdRegisterLdd(driver: *mut LddOps) -> i32;
+    /// `sceUsbdUnregisterLdd` (5).
+    pub fn sceUsbdUnregisterLdd(driver: *mut LddOps) -> i32;
+    /// `sceUsbdScanStaticDescriptor` (6).
+    pub fn sceUsbdScanStaticDescriptor(dev_id: i32, data: *mut c_void, typ: u8) -> *mut c_void;
+    /// `sceUsbdSetPrivateData` (7).
+    pub fn sceUsbdSetPrivateData(dev_id: i32, data: *mut c_void) -> i32;
+    /// `sceUsbdGetPrivateData` (8).
+    pub fn sceUsbdGetPrivateData(dev_id: i32) -> *mut c_void;
+    /// `sceUsbdOpenPipe` (9).
+    pub fn sceUsbdOpenPipe(dev_id: i32, desc: *const UsbEndpointDescriptor) -> i32;
+    /// `sceUsbdClosePipe` (10).
+    pub fn sceUsbdClosePipe(id: i32) -> i32;
+    /// `sceUsbdTransferPipe` (11). Callback is a
+    /// `sceUsbdDoneCallback` passed as a raw pointer.
+    pub fn sceUsbdTransferPipe(
+        id: i32,
+        data: *mut c_void,
+        len: u32,
+        option: *mut c_void,
+        callback: *mut c_void,
+        cb_arg: *mut c_void,
+    ) -> i32;
+    /// `sceUsbdOpenPipeAligned` (12).
+    pub fn sceUsbdOpenPipeAligned(dev_id: i32, desc: *const UsbEndpointDescriptor) -> i32;
+    /// `sceUsbdGetDeviceLocation` (13).
+    pub fn sceUsbdGetDeviceLocation(dev_id: i32, path: *mut u8) -> i32;
+    /// `sceUsbdRegisterAutoloader` (14).
+    pub fn sceUsbdRegisterAutoloader(drv: *mut LddOps) -> i32;
+    /// `sceUsbdUnregisterAutoloader` (15).
+    pub fn sceUsbdUnregisterAutoloader() -> i32;
+    /// `sceUsbdChangeThreadPriority` (16).
+    pub fn sceUsbdChangeThreadPriority(prio1: i32, prio2: i32) -> i32;
+    /// `sceUsbdGetReportDescriptor` (17).
+    pub fn sceUsbdGetReportDescriptor(
+        dev_id: i32,
+        cfg_num: i32,
+        if_num: i32,
+        desc: *mut *mut c_void,
+        len: *mut u32,
+    ) -> i32;
+    /// `sceUsbdMultiIsochronousTransfer` (18).
+    pub fn sceUsbdMultiIsochronousTransfer(
+        pipe_id: i32,
+        request: *mut c_void,
+        callback: *mut c_void,
+        cb_arg: *mut c_void,
+    ) -> i32;
+}
+
+// usbd import table (version 1.2): RegisterLdd=4, UnregisterLdd=5,
+// ScanStaticDescriptor=6, SetPrivateData=7, GetPrivateData=8,
+// OpenPipe=9, ClosePipe=10, TransferPipe=11, OpenPipeAligned=12,
+// GetDeviceLocation=13, RegisterAutoloader=14,
+// UnregisterAutoloader=15, ChangeThreadPriority=16,
+// GetReportDescriptor=17, MultiIsochronousTransfer=18.
+// Ordinals are the usbd v1.2 export indices (usbd.h DECLARE_IMPORT).
+#[cfg(feature = "usbd-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_usbd\n",
+    "_imp_usbd:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0102\n",
+    ".short 0\n",
+    ".ascii \"usbd\\0\\0\\0\\0\"\n",
+    ".globl sceUsbdRegisterLdd\n",
+    "sceUsbdRegisterLdd:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl sceUsbdUnregisterLdd\n",
+    "sceUsbdUnregisterLdd:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl sceUsbdScanStaticDescriptor\n",
+    "sceUsbdScanStaticDescriptor:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl sceUsbdSetPrivateData\n",
+    "sceUsbdSetPrivateData:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl sceUsbdGetPrivateData\n",
+    "sceUsbdGetPrivateData:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl sceUsbdOpenPipe\n",
+    "sceUsbdOpenPipe:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl sceUsbdClosePipe\n",
+    "sceUsbdClosePipe:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl sceUsbdTransferPipe\n",
+    "sceUsbdTransferPipe:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl sceUsbdOpenPipeAligned\n",
+    "sceUsbdOpenPipeAligned:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl sceUsbdGetDeviceLocation\n",
+    "sceUsbdGetDeviceLocation:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".globl sceUsbdRegisterAutoloader\n",
+    "sceUsbdRegisterAutoloader:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".globl sceUsbdUnregisterAutoloader\n",
+    "sceUsbdUnregisterAutoloader:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".globl sceUsbdChangeThreadPriority\n",
+    "sceUsbdChangeThreadPriority:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".globl sceUsbdGetReportDescriptor\n",
+    "sceUsbdGetReportDescriptor:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".globl sceUsbdMultiIsochronousTransfer\n",
+    "sceUsbdMultiIsochronousTransfer:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000012\n",
+    ".word 0, 0\n",
+);
+
 /// `sceSdEffectAttr` (libsd-common.h), 24 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
