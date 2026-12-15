@@ -1,5 +1,15 @@
 [workspace]
 
+[features]
+# apa-gpt flavor (upstream APA_SUPPORT_GPT): at the MBR sector,
+# headers whose full 256-word checksum fails are accepted on the
+# first-128-words checksum (protective-GPT journals). The GPT
+# format/OSD-start write paths stay rejected (read-only port).
+gpt = []
+# apa-iomanx flavor (upstream APA_USE_IOMANX): no BDM registration;
+# volumes are vhdd image files opened through iomanX at mount.
+iomanx = []
+
 [package]
 name = "prussia_iop_apa"
 version = "0.1.0"

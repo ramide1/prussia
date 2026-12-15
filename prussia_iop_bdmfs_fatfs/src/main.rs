@@ -51,7 +51,17 @@ use prussia_iop_kernel::sema::IopSema;
 use prussia_iop_rt::imports::{bdm_connect_fs, bdm_disconnect_fs, BlockDevice, FileSystem};
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
+#[cfg(not(feature = "vfat"))]
 irx_id!("bdmff", 1, 4);
+#[cfg(feature = "vfat")]
+irx_id!("bdmvfat", 1, 1);
+
+/// Registered BDM filesystem name ("fatfs", or "vfat" for the
+/// bdmfs_vfat flavor).
+#[cfg(not(feature = "vfat"))]
+const FS_NAME: &[u8] = b"fatfs\0";
+#[cfg(feature = "vfat")]
+const FS_NAME: &[u8] = b"vfat\0";
 
 /// FatFs volumes (`FF_VOLUMES` upstream config).
 const FF_VOLUMES: usize = 4;
@@ -3080,7 +3090,7 @@ static mut MASS_DEV: IopDevice = IopDevice {
 
 static mut G_FS: FileSystem = FileSystem {
     priv_: core::ptr::null_mut(),
-    name: b"fatfs\0".as_ptr(),
+    name: FS_NAME.as_ptr(),
     connect_bd: connect_bd,
     disconnect_bd: disconnect_bd,
 };

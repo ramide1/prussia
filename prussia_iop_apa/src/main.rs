@@ -148,6 +148,8 @@ const HIOCGETPARTERROR: i32 = 0x6835;
 struct Vol {
     mounted: bool,
     bd: *mut BlockDevice,
+    /// vhdd file descriptor (iomanx flavor; -1 = BDM backend).
+    fd: i32,
     total: u32,
     part_max: u32,
     format_ver: u32,
@@ -156,6 +158,7 @@ struct Vol {
 const VOL_EMPTY: Vol = Vol {
     mounted: false,
     bd: core::ptr::null_mut(),
+    fd: -1,
     total: 0,
     part_max: 0,
     format_ver: 0,
@@ -239,6 +242,34 @@ fn bd_read_sectors(bd: *mut BlockDevice, lba: u64, buf: *mut u8, count: u16) -> 
     }
 }
 
+/// Sector read for a volume: vhdd file backend when the
+/// `iomanx` flavor mounted an image (`fd >= 0`), BDM
+/// otherwise (upstream `blkIoDmaTransfer` split).
+#[inline(never)]
+fn vol_read_sectors(v: *const Vol, lba: u64, buf: *mut u8, count: u16) -> i32 {
+    #[cfg(feature = "iomanx")]
+    unsafe {
+        let fd = (*v).fd;
+        if fd >= 0 {
+            use prussia_iop_rt::imports::{iomanX_lseek64, iomanX_read};
+            if iomanX_lseek64(fd, (lba as i64) << 9, 0) < 0 {
+                return -1;
+            }
+            let mut done = 0usize;
+            let total = count as usize * 512;
+            while done < total {
+                let r = iomanX_read(fd, buf.add(done) as *mut c_void, (total - done) as i32);
+                if r <= 0 {
+                    return -1;
+                }
+                done += r as usize;
+            }
+            return count as i32;
+        }
+    }
+    unsafe { bd_read_sectors((*v).bd, lba, buf, count) }
+}
+
 /// Parsed fields of one APA header (offsets per `apa_header_t`).
 #[derive(Clone, Copy)]
 struct HdrInfo {
@@ -276,10 +307,12 @@ fn parse_header(buf: *const u8) -> HdrInfo {
     }
 }
 
-/// `apaCheckSum(header, full)`: wrapping u32 sum of words 1..256.
-/// (The GPT half-checksum variant is not supported in this port.)
+/// `apaCheckSum(header, full)`: wrapping u32 sum of words
+/// 1..256. GPT flavor (`APA_SUPPORT_GPT` in `apaReadHeader`):
+/// at the MBR sector only, a full-checksum failure falls back
+/// to the first-128-words sum.
 #[inline(never)]
-fn header_checksum_ok(buf: *const u8) -> bool {
+fn header_checksum_ok(buf: *const u8, lba: u32) -> bool {
     unsafe {
         let stored = rd32(buf);
         let mut sum: u32 = 0;
@@ -288,21 +321,35 @@ fn header_checksum_ok(buf: *const u8) -> bool {
             sum = sum.wrapping_add(rd32(buf.add(i * 4)));
             i += 1;
         }
-        sum == stored
+        if sum == stored {
+            return true;
+        }
+        #[cfg(feature = "gpt")]
+        if lba == 0 {
+            let mut half: u32 = 0;
+            let mut j = 1;
+            while j < 128 {
+                half = half.wrapping_add(rd32(buf.add(j * 4)));
+                j += 1;
+            }
+            return half == stored;
+        }
+        let _ = lba;
+        false
     }
 }
 
 /// Read+validate one header (2 sectors) into `buf`.
 #[inline(never)]
-fn read_header(bd: *mut BlockDevice, lba: u32, buf: *mut u8) -> bool {
+fn read_header(vol: *const Vol, lba: u32, buf: *mut u8) -> bool {
     unsafe {
-        if bd_read_sectors(bd, lba as u64, buf, APA_HDR_SECTORS) != APA_HDR_SECTORS as i32 {
+        if vol_read_sectors(vol, lba as u64, buf, APA_HDR_SECTORS) != APA_HDR_SECTORS as i32 {
             return false;
         }
         if rd32(buf.add(4)) != APA_MAGIC {
             return false;
         }
-        header_checksum_ok(buf)
+        header_checksum_ok(buf, lba)
     }
 }
 
@@ -407,11 +454,22 @@ extern "C" fn connect_bd(bd: *mut BlockDevice) -> i32 {
         let mut r = -1;
         if idx >= 0 {
             let buf = (*d).hdr.0.as_mut_ptr();
-            if read_header(bd, 0, buf) {
+            let tmp_vol = Vol {
+                mounted: false,
+                bd,
+                fd: -1,
+                total: 0,
+                part_max: 0,
+                format_ver: 0,
+            };
+            if read_header(core::ptr::addr_of!(tmp_vol), 0, buf) {
+                // black_box: keep each magic load on its own
+                // lui (shared lui = dual LO16, srxfixup rejects).
+                let magic = core::hint::black_box(APA_MBR_MAGIC.as_ptr());
                 let mut mbr_ok = true;
                 let mut k = 0;
                 while k < 32 {
-                    if *buf.add(256 + k) != APA_MBR_MAGIC[k] {
+                    if *buf.add(256 + k) != unsafe { *magic.add(k) } {
                         mbr_ok = false;
                         break;
                     }
@@ -433,6 +491,17 @@ extern "C" fn connect_bd(bd: *mut BlockDevice) -> i32 {
     }
 }
 
+/// Clear a volume slot field-wise (a whole-struct
+/// `VOL_EMPTY` copy becomes shared-lui inline loads from
+/// `.rodata` — dual LO16, which srxfixup rejects).
+#[inline(never)]
+fn vol_clear(v: *mut Vol) {
+    unsafe {
+        core::ptr::write_bytes(v as *mut u8, 0, core::mem::size_of::<Vol>());
+        (*v).fd = -1;
+    }
+}
+
 extern "C" fn disconnect_bd(bd: *mut BlockDevice) {
     unsafe {
         let d = inner();
@@ -441,7 +510,7 @@ extern "C" fn disconnect_bd(bd: *mut BlockDevice) {
         while i < MAX_VOLUMES {
             let v = (*d).vols.as_mut_ptr().add(i);
             if (*v).mounted && (*v).bd == bd {
-                *v = VOL_EMPTY;
+                vol_clear(v);
                 break;
             }
             i += 1;
@@ -471,7 +540,7 @@ fn find_main_partition(vol: *mut Vol, want_id: &[u8; APA_IDMAX], info_out: *mut 
         let mut sector: u32 = 0;
         let mut guard = 0u32;
         loop {
-            if !read_header((*vol).bd, sector, buf) {
+            if !read_header(vol, sector, buf) {
                 return false;
             }
             let info = parse_header(buf);
@@ -670,14 +739,13 @@ extern "C" fn apa_read(file: *mut IopFile, buf: *mut u8, size: i32) -> i32 {
         if vol.is_null() {
             return -ENODEV;
         }
-        let bd = (*vol).bd;
         let lba = (*slot).parts_start[0] as u64 + (*slot).post as u64 + 8;
         let mut done: u32 = 0;
         let mut left = nsec;
         while left > 0 {
             let chunk = core::cmp::min(left, 0xFFFF) as u16;
-            let r = bd_read_sectors(
-                bd,
+            let r = vol_read_sectors(
+                vol,
                 lba + done as u64,
                 buf.add(done as usize * 512),
                 chunk,
@@ -765,10 +833,9 @@ extern "C" fn apa_dread(file: *mut IopFile, buf: *mut IoxDirent) -> i32 {
         }
         let d = inner();
         fs_lock();
-        let bd = (*vol).bd;
         let sector = (*slot).next_sector;
         let hbuf = (*d).hdr.0.as_mut_ptr();
-        if !read_header(bd, sector, hbuf) || rd32(hbuf.add(68)) == 0 {
+        if !read_header(vol, sector, hbuf) || rd32(hbuf.add(68)) == 0 {
             fs_unlock();
             return 0;
         }
@@ -777,7 +844,7 @@ extern "C" fn apa_dread(file: *mut IopFile, buf: *mut IoxDirent) -> i32 {
         let mut name_src = info.id;
         if info.flags & APA_FLAG_SUB != 0 {
             let mbuf = (*d).hdr2.0.as_mut_ptr();
-            if read_header(bd, info.main, mbuf) {
+            if read_header(vol, info.main, mbuf) {
                 let mi = parse_header(mbuf);
                 name_src = mi.id;
             }
@@ -880,14 +947,13 @@ fn apa_free_sectors(vol: *mut Vol) -> i32 {
     unsafe {
         let d = inner();
         let buf = (*d).hdr.0.as_mut_ptr();
-        let bd = (*vol).bd;
         let mut free: u32 = 0;
         let mut sectors: u32 = 0;
         let mut sector: u32 = 0;
         let mut walk_ok = false;
         let mut guard = 0u32;
         loop {
-            if !read_header(bd, sector, buf) {
+            if !read_header(vol, sector, buf) {
                 break;
             }
             let info = parse_header(buf);
@@ -1072,11 +1138,10 @@ extern "C" fn apa_ioctl2(
                 if vol.is_null() {
                     return -ENODEV;
                 }
-                let bd = (*vol).bd;
                 let mut done: u32 = 0;
                 while done < size {
                     let chunk = core::cmp::min(size - done, 0xFFFF) as u16;
-                    let r = bd_read_sectors(bd, base + sector as u64 + done as u64, buffer.add(done as usize * 512), chunk);
+                    let r = vol_read_sectors(vol, base + sector as u64 + done as u64, buffer.add(done as usize * 512), chunk);
                     if r != chunk as i32 {
                         return -EIO;
                     }
@@ -1157,6 +1222,95 @@ extern "C" fn apa_eperm_mount(
 extern "C" fn apa_eperm_umount(_file: *mut IopFile, _fsname: *const u8) -> i32 {
     -EPERM
 }
+
+/// iomanx flavor mount (`hdd_blkio_vhdd_mount`): open the
+/// vhdd image named by `devname` into the caller's unit slot
+/// and validate its APA MBR. Journal replay of upstream is
+/// validation-only here (read-only port).
+#[cfg(feature = "iomanx")]
+extern "C" fn apa_mount_x(
+    file: *mut IopFile,
+    _fsname: *const u8,
+    devname: *const u8,
+    _flag: i32,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    use prussia_iop_rt::imports::{iomanX_close, iomanX_lseek64, iomanX_open};
+    unsafe {
+        let slot = (*file).unit;
+        if slot < 0 || slot as usize >= MAX_VOLUMES {
+            return -ENODEV;
+        }
+        fs_lock();
+        let d = inner();
+        let v = (*d).vols.as_mut_ptr().add(slot as usize);
+        if (*v).mounted {
+            fs_unlock();
+            return -EBUSY;
+        }
+        // FIO_O_RDWR (2), as upstream vhdd_mount.
+        let fd = iomanX_open(devname, 2, 0);
+        if fd < 0 {
+            fs_unlock();
+            return fd;
+        }
+        (*v).fd = fd;
+        let size = iomanX_lseek64(fd, 0, 2); // SEEK_END
+        (*v).total = (size >> 9) as u32;
+        (*v).part_max = apa_partition_max((*v).total);
+        let buf = (*d).hdr.0.as_mut_ptr();
+        let mut ok = read_header(v, 0, buf);
+        if ok {
+            let magic = core::hint::black_box(APA_MBR_MAGIC.as_ptr());
+            let mut k = 0;
+            while k < 32 {
+                if *buf.add(256 + k) != unsafe { *magic.add(k) } {
+                    ok = false;
+                    break;
+                }
+                k += 1;
+            }
+        }
+        let r = if ok {
+            (*v).format_ver = rd32(buf.add(288));
+            (*v).mounted = true;
+            let _ = iomanX_lseek64(fd, 0, 0);
+            0
+        } else {
+            iomanX_close(fd);
+            vol_clear(v);
+            -EIO
+        };
+        fs_unlock();
+        r
+    }
+}
+
+/// iomanx flavor umount (`hdd_blkio_vhdd_umount`).
+#[cfg(feature = "iomanx")]
+extern "C" fn apa_umount_x(file: *mut IopFile, _fsname: *const u8) -> i32 {
+    use prussia_iop_rt::imports::iomanX_close;
+    unsafe {
+        let slot = (*file).unit;
+        if slot < 0 || slot as usize >= MAX_VOLUMES {
+            return -ENODEV;
+        }
+        fs_lock();
+        let d = inner();
+        let v = (*d).vols.as_mut_ptr().add(slot as usize);
+        if !(*v).mounted {
+            fs_unlock();
+            return -ENXIO;
+        }
+        if (*v).fd >= 0 {
+            iomanX_close((*v).fd);
+        }
+        vol_clear(v);
+        fs_unlock();
+        0
+    }
+}
 /// `EPERM` lseek64 (upstream table entry).
 extern "C" fn apa_eperm_lseek64(_file: *mut IopFile, _off: i64, _whence: i32) -> i64 {
     -EPERM as i64
@@ -1183,8 +1337,14 @@ static APA_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
     rename: apa_eperm_rename,
     chdir: apa_eperm_str,
     sync: apa_eperm_sync,
+    #[cfg(not(feature = "iomanx"))]
     mount: apa_eperm_mount,
+    #[cfg(feature = "iomanx")]
+    mount: apa_mount_x,
+    #[cfg(not(feature = "iomanx"))]
     umount: apa_eperm_umount,
+    #[cfg(feature = "iomanx")]
+    umount: apa_umount_x,
     lseek64: apa_eperm_lseek64,
     devctl: apa_devctl,
     symlink: apa_eperm_rename,
@@ -1232,6 +1392,7 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
     if init_apa() != 0 {
         return MODULE_NO_RESIDENT_END;
     }
+    #[cfg(not(feature = "iomanx"))]
     unsafe {
         bdm_connect_fs(core::ptr::addr_of_mut!(G_FS));
     }

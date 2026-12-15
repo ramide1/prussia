@@ -12,6 +12,9 @@ license = "MIT OR Apache-2.0"
 # sio2man-nano flavor: the NANO_STATIC helper exports become
 # _retonly slots in both export tables (upstream SIO2MAN_NANO).
 nano = []
+# sio2log flavor (upstream SIO2MAN_ENABLE_LOGGING=1 / SIO2LOG):
+# transfer logging to host0:sio2.log (log.c transcription).
+sio2log = []
 
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt" }

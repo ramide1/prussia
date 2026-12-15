@@ -1,5 +1,11 @@
 [workspace]
 
+[features]
+# bdmfs_vfat flavor (upstream `bdmvfat` v1.1): same FAT engine,
+# registers the BDM filesystem under the name "vfat" instead of
+# "fatfs" (upstream fs/vfat sources + bdmfs_vfat glue).
+vfat = []
+
 [package]
 name = "prussia_iop_bdmfs_fatfs"
 version = "0.1.0"

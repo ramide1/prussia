@@ -5,7 +5,11 @@
 //! `sio2man.c` (526 lines): MMIO at `0xBF800000 + 0x8200`, IRQ 17,
 //! DMA channels 11 (in) / 12 (out), transfer + interrupt
 //! semaphores, sdk13x compatibility flags, multitap callbacks.
-//! The `SIO2LOG` logging variant is not ported. The `nano` cargo
+//! The `sio2log` cargo feature builds the upstream
+//! `SIO2MAN_ENABLE_LOGGING` (SIO2LOG) flavor: binary transfer
+//! logging to `host0:sio2.log` (see `log_*` below; one safety
+//! deviation: the 10 KiB log buffer is bounds-checked where
+//! upstream writes past it unchecked). The `nano` cargo
 //! feature builds the sio2man-nano flavor (helper exports become
 //! `_retonly` slots, as upstream `SIO2MAN_NANO`).
 //!
@@ -27,6 +31,8 @@ extern crate panic_halt;
 
 use core::ffi::c_void;
 use prussia_iop_kernel::imports::{DeleteSema, SignalSema, WaitSema};
+#[cfg(feature = "sio2log")]
+use prussia_iop_kernel::imports::{io_close, io_open, io_write};
 use prussia_iop_kernel::sema::{Sema, SemaConfig};
 use prussia_iop_rt::imports::{
     sceDisableDMAChannel, sceEnableDMAChannel, sceSetDMAPriority, sceSetSliceDMA, sceStartDMA,
@@ -36,7 +42,10 @@ use prussia_iop_kernel::imports::RegisterLibraryEntries;
 use prussia_iop_rt::imports::IrxExportTable;
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
+#[cfg(not(feature = "sio2log"))]
 irx_id!("sio2man", 3, 17);
+#[cfg(feature = "sio2log")]
+irx_id!("sio2man_logger", 3, 17);
 
 /// `IOP_IRQ_SIO2`.
 const IRQ_SIO2: i32 = 17;
@@ -324,18 +333,247 @@ extern "C" fn sio2_intr_handler(userdata: *mut c_void) -> i32 {
     1
 }
 
+// --- SIO2LOG logging (ps2sdk sio2man/src/log.c) ---
+// Binary record stream to host0:sio2.log. Record types per
+// include/log.h enum (LOG_HEADER=2 .. LOG_RESET=15).
+
+/// `LOG_PAD_READY`.
+#[cfg(feature = "sio2log")]
+const LOG_PAD_READY: u8 = 3;
+/// `LOG_TRS`.
+#[cfg(feature = "sio2log")]
+const LOG_TRS: u8 = 6;
+/// `LOG_TRS_PD`.
+#[cfg(feature = "sio2log")]
+const LOG_TRS_PD: u8 = 7;
+/// `LOG_TRS_RD`.
+#[cfg(feature = "sio2log")]
+const LOG_TRS_RD: u8 = 8;
+/// `LOG_TRS_DATA`.
+#[cfg(feature = "sio2log")]
+const LOG_TRS_DATA: u8 = 9;
+/// `LOG_TRS_DMA_IN`.
+#[cfg(feature = "sio2log")]
+const LOG_TRS_DMA_IN: u8 = 10;
+/// `LOG_TRS_DMA_OUT`.
+#[cfg(feature = "sio2log")]
+const LOG_TRS_DMA_OUT: u8 = 11;
+/// `LOG_TRR`.
+#[cfg(feature = "sio2log")]
+const LOG_TRR: u8 = 12;
+/// `LOG_TRR_STAT`.
+#[cfg(feature = "sio2log")]
+const LOG_TRR_STAT: u8 = 13;
+/// `LOG_TRR_DATA`.
+#[cfg(feature = "sio2log")]
+const LOG_TRR_DATA: u8 = 14;
+/// `LOG_RESET`.
+#[cfg(feature = "sio2log")]
+const LOG_RESET: u8 = 15;
+
+#[cfg(feature = "sio2log")]
+const LOG_FLUSH_COUNT_MAX: i32 = 4;
+#[cfg(feature = "sio2log")]
+const LOG_DMA_MAX: i32 = 1024;
+#[cfg(feature = "sio2log")]
+const LOG_FILE: &[u8] = b"host0:sio2.log\0";
+// FIO_O_WRONLY | FIO_O_CREAT / FIO_O_APPEND (io_common.h).
+#[cfg(feature = "sio2log")]
+const FIO_O_WRONLY: i32 = 0x0001;
+#[cfg(feature = "sio2log")]
+const FIO_O_CREAT: i32 = 0x0200;
+#[cfg(feature = "sio2log")]
+const FIO_O_APPEND: i32 = 0x0100;
+
+#[cfg(feature = "sio2log")]
+static mut LOG_BUF: [u8; 10 * 1024] = [0; 10 * 1024];
+#[cfg(feature = "sio2log")]
+static mut LOG_STATE: (bool, bool, i32, usize, i32) = (false, true, -1, 0, 0);
+
+/// black_box accessors: direct addr_of_mut! uses CSE one
+/// lui across several LO16s (srxfixup rejects dual LO16).
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_state() -> *mut (bool, bool, i32, usize, i32) {
+    core::hint::black_box(core::ptr::addr_of_mut!(LOG_STATE))
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_buf() -> *mut u8 {
+    core::hint::black_box(core::ptr::addr_of_mut!(LOG_BUF) as *mut u8)
+}
+// (inited, logging, fd, writesize, flushcount) per log.c statics.
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_init() -> bool {
+    unsafe {
+        let st = &mut *log_state();
+        st.1 = true;
+        st.2 = io_open(LOG_FILE.as_ptr(), FIO_O_WRONLY | FIO_O_CREAT);
+        if st.2 < 0 {
+            st.1 = false;
+        }
+        st.0 = true;
+        true
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_write8(val: u8) {
+    unsafe {
+        let st = &mut *log_state();
+        if !st.0 && !log_init() {
+            return;
+        }
+        let buf = unsafe { core::slice::from_raw_parts_mut(log_buf(), 10 * 1024) };
+        // Bounds check deviates from upstream (unchecked).
+        if st.3 < buf.len() {
+            buf[st.3] = val;
+            st.3 += 1;
+        }
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_write32(val: u32) {
+    unsafe {
+        let st = &mut *log_state();
+        if !st.0 && !log_init() {
+            return;
+        }
+        let buf = unsafe { core::slice::from_raw_parts_mut(log_buf(), 10 * 1024) };
+        if st.3 + 4 <= buf.len() {
+            buf[st.3] = (val & 0xff) as u8;
+            buf[st.3 + 1] = ((val >> 8) & 0xff) as u8;
+            buf[st.3 + 2] = ((val >> 16) & 0xff) as u8;
+            buf[st.3 + 3] = ((val >> 24) & 0xff) as u8;
+            st.3 += 4;
+        }
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_flush(now: bool) {
+    unsafe {
+        let st = &mut *log_state();
+        if !st.0 && !log_init() {
+            return;
+        }
+        if !st.1 || st.2 < 0 {
+            return;
+        }
+        st.4 += 1;
+        if now || st.4 >= LOG_FLUSH_COUNT_MAX {
+            let buf = unsafe { core::slice::from_raw_parts(log_buf(), 10 * 1024) };
+            let _ = io_write(st.2, buf.as_ptr() as *const c_void, st.3 as u32);
+            let _ = io_close(st.2);
+            st.2 = io_open(LOG_FILE.as_ptr(), FIO_O_WRONLY | FIO_O_APPEND);
+            if st.2 < 0 {
+                st.1 = false;
+            }
+            st.3 = 0;
+        }
+        if st.4 >= LOG_FLUSH_COUNT_MAX {
+            st.4 = 0;
+        }
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_default(t: u8) {
+    unsafe {
+        if (*log_state()).1 {
+            log_write8(t);
+        }
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_portdata(pd1: &[u32; 4], pd2: &[u32; 4]) {
+    log_default(LOG_TRS_PD);
+    for i in 0..4 {
+        log_write32(pd1[i]);
+        log_write32(pd2[i]);
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_regdata(rd: &[u32; 16]) {
+    log_default(LOG_TRS_RD);
+    for i in 0..16 {
+        log_write32(rd[i]);
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_data(t: u8, data: *const u8, size: u32) {
+    log_default(t);
+    log_write32(size);
+    for i in 0..size as usize {
+        log_write8(unsafe { *data.add(i) });
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_dma(t: u8, arg: &Sio2DmaArg) {
+    log_default(t);
+    log_write32(arg.addr as u32);
+    log_write32(arg.size as u32);
+    log_write32(arg.count as u32);
+    let mut effective = arg.size * 4 * arg.count;
+    if effective > LOG_DMA_MAX {
+        effective = LOG_DMA_MAX;
+    }
+    for i in 0..effective as usize {
+        log_write8(unsafe { *arg.addr.add(i) });
+    }
+}
+
+#[cfg(feature = "sio2log")]
+#[inline(never)]
+fn log_stat(s6c: u32, s70: u32, s74: u32) {
+    log_default(LOG_TRR_STAT);
+    log_write32(s6c);
+    log_write32(s70);
+    log_write32(s74);
+}
+
 fn send_td(td: *const TransferData) {
+    #[cfg(feature = "sio2log")]
+    log_default(LOG_TRS);
     for i in 0..4i32 {
         sio2_portN_ctrl1_set(i, unsafe { (*td).port_ctrl1[i as usize] });
         sio2_portN_ctrl2_set(i, unsafe { (*td).port_ctrl2[i as usize] });
     }
+    #[cfg(feature = "sio2log")]
+    unsafe {
+        log_portdata(&(*td).port_ctrl1, &(*td).port_ctrl2);
+    }
     for i in 0..16i32 {
         sio2_regN_set(i, unsafe { (*td).regdata[i as usize] });
+    }
+    #[cfg(feature = "sio2log")]
+    unsafe {
+        log_regdata(&(*td).regdata);
     }
     let in_size = unsafe { (*td).in_size };
     let in_buf = unsafe { (*td).in_buf };
     for i in 0..in_size as usize {
         sio2_data_out(unsafe { *in_buf.add(i) });
+    }
+    #[cfg(feature = "sio2log")]
+    if in_size != 0 {
+        log_data(LOG_TRS_DATA, in_buf, in_size);
     }
     let in_dma = unsafe { (*td).in_dma };
     if !in_dma.addr.is_null() {
@@ -349,6 +587,8 @@ fn send_td(td: *const TransferData) {
             );
             sceStartDMA(DMAC_SIO2_IN);
         }
+        #[cfg(feature = "sio2log")]
+        log_dma(LOG_TRS_DMA_IN, &in_dma);
     }
     let out_dma = unsafe { (*td).out_dma };
     if !out_dma.addr.is_null() {
@@ -362,18 +602,28 @@ fn send_td(td: *const TransferData) {
             );
             sceStartDMA(DMAC_SIO2_OUT);
         }
+        #[cfg(feature = "sio2log")]
+        log_dma(LOG_TRS_DMA_OUT, &out_dma);
     }
 }
 
 fn recv_td(td: *mut TransferData) {
+    #[cfg(feature = "sio2log")]
+    log_default(LOG_TRR);
     unsafe {
         (*td).stat6c = sio2_stat6c_get();
         (*td).stat70 = sio2_stat70_get();
         (*td).stat74 = sio2_stat74_get();
+        #[cfg(feature = "sio2log")]
+        log_stat((*td).stat6c, (*td).stat70, (*td).stat74);
         let out_size = (*td).out_size;
         let out_buf = (*td).out_buf;
         for i in 0..out_size as usize {
             *out_buf.add(i) = sio2_data_in();
+        }
+        #[cfg(feature = "sio2log")]
+        if out_size != 0 {
+            log_data(LOG_TRR_DATA, out_buf, out_size);
         }
     }
 }
@@ -388,15 +638,21 @@ pub extern "C" fn sio2_transfer(td: *mut TransferData) -> i32 {
     if data().sdk13x_curflag != 0 {
         sio2_transfer_reset();
     }
+    #[cfg(feature = "sio2log")]
+    log_flush(false);
     1
 }
 
 #[no_mangle]
 pub extern "C" fn sio2_pad_transfer_init() {
+    #[cfg(feature = "sio2log")]
+    log_flush(false);
     let id = data().transfer_sema;
     if id >= 0 {
         unsafe { WaitSema(id) };
     }
+    #[cfg(feature = "sio2log")]
+    log_default(LOG_PAD_READY);
     data().sdk13x_curflag = 0;
 }
 
@@ -422,6 +678,8 @@ pub extern "C" fn sio2_transfer_reset() {
     if id >= 0 {
         unsafe { SignalSema(id) };
     }
+    #[cfg(feature = "sio2log")]
+    log_default(LOG_RESET);
 }
 
 extern "C" fn mtap_change_slot_default(arg: *mut i32) -> i32 {
@@ -496,6 +754,8 @@ pub extern "C" fn _deinit() {
     if !d.inited {
         return;
     }
+    #[cfg(feature = "sio2log")]
+    log_flush(true);
     d.inited = false;
     let (h, a, intr_id, transfer_id) = (
         d.intr_handler,
@@ -579,6 +839,10 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
             core::mem::forget(s);
         }
         Err(_) => return MODULE_NO_RESIDENT_END,
+    }
+    #[cfg(feature = "sio2log")]
+    unsafe {
+        prussia_iop_kernel::imports::Kprintf(b"sio2man_logger: Logging started.\n\0".as_ptr());
     }
     MODULE_RESIDENT_END
 }
