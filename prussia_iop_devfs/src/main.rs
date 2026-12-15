@@ -2,14 +2,14 @@
 //! `devfs:` device filesystem — IOP modules register virtual
 //! devices (`DevFSAddDevice`) with up to 16 subdevices each,
 //! opened as `devfs:/<name><subdev>` by path-based clients.
-//! Faithful transliteration with two documented deviations:
+//! Faithful transliteration with one documented deviation:
 //! devices live in a static pool (8) instead of heap-allocated
-//! linked structs (names/descs copied into fixed buffers), and
-//! the device registers as plain `IOP_DT_FS` (no `IOP_DT_FSEXT`
-//! in our ioman framework), so the `ioctl2`-only
-//! `DEVFS_IOCTL_GETDESC` is unavailable; the upstream ops-table
-//! quirk (write/lseek wired to EPERM stubs despite handler
-//! functions existing) is preserved.
+//! linked structs (names/descs copied into fixed buffers). The
+//! device registers as `IOP_DT_FS | IOP_DT_FSEXT` with a full
+//! iomanX ops table (framework `IopDeviceOpsX`), so the
+//! `ioctl2`-only `DEVFS_IOCTL_GETDESC` works; the upstream
+//! ops-table quirk (write/lseek wired to EPERM stubs despite
+//! handler functions existing) is preserved.
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o devfs.irx
@@ -27,7 +27,8 @@ extern crate panic_halt;
 use core::ffi::c_void;
 use prussia_iop_kernel::imports::{AddDrv, AllocSysMemory, DelDrv, FreeSysMemory, RegisterLibraryEntries};
 use prussia_iop_kernel::ioman::{
-    IopDevice, IopDeviceOps, IopFile, IoDirent, IoStat, FIO_S_IFREG, FIO_S_IRUSR, FIO_S_IWUSR,
+    IopDevice, IopDeviceOpsX, IopFile, IoDirent, IoStat, IoxDirent, IoxStat, FIO_S_IFREG,
+    FIO_S_IRUSR, FIO_S_IWUSR, IOP_DT_FS, IOP_DT_FSEXT,
 };
 use prussia_iop_rt::imports::IrxExportTable;
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
@@ -827,6 +828,64 @@ extern "C" fn devfs_ioctl(file: *mut IopFile, cmd: i32, args: *mut c_void) -> i3
     -EPERM
 }
 
+/// iomanX `ioctl2` handler (upstream `devfs_ioctl2`): GETDESC is
+/// served here (plain `ioctl` rejects it), everything else is
+/// forwarded to the node's ioctl handler as TYPE_2.
+extern "C" fn devfs_ioctl2(
+    file: *mut IopFile,
+    cmd: i32,
+    args: *mut c_void,
+    arglen: u32,
+    buf: *mut c_void,
+    buflen: u32,
+) -> i32 {
+    unsafe {
+        let data_ptr = (*file).privdata as *mut IomanData;
+        if data_ptr.is_null() || (*data_ptr).hdev == INVALID_HDEV {
+            return -EPERM;
+        }
+        let dev = (*data_ptr).dev;
+        if dev.is_null() {
+            FreeSysMemory(data_ptr as *mut c_void);
+            (*file).privdata = core::ptr::null_mut();
+            return -EPERM;
+        }
+        if cmd == DEVFS_IOCTL_GETDESC && !buf.is_null() && buflen >= DEVFS_MAX_DESC_LENGTH as u32
+        {
+            // strncpy(buf, desc, buflen-1) + forced NUL, return strlen.
+            // Stored desc is a zero-padded fixed buffer, so an absent
+            // description reads as "" (upstream returns 0 for NULL).
+            let src = (*dev).node.desc.as_ptr();
+            let dst = buf as *mut u8;
+            let cap = buflen as usize - 1;
+            let mut n = 0usize;
+            while n < cap {
+                let c = *src.add(n);
+                if c == 0 {
+                    break;
+                }
+                *dst.add(n) = c;
+                n += 1;
+            }
+            *dst.add(cap) = 0;
+            return n as i32;
+        }
+        if let Some(handler) = (*dev).node.ioctl {
+            let info = make_info(data_ptr, dev);
+            return handler(
+                &info,
+                DEVFS_IOCTL_TYPE_2,
+                cmd,
+                args,
+                arglen as usize,
+                buf,
+                buflen as usize,
+            );
+        }
+    }
+    -EPERM
+}
+
 extern "C" fn devfs_read(file: *mut IopFile, buf: *mut u8, len: i32) -> i32 {
     unsafe {
         let data_ptr = (*file).privdata as *mut IomanData;
@@ -947,33 +1006,154 @@ extern "C" fn devfs_getstat(_file: *mut IopFile, name: *const u8, stat: *mut IoS
     0
 }
 
-/// EPERM stub (upstream ops-table entries).
-extern "C" fn devfs_eperm_file(_file: *mut IopFile) -> i32 {
-    -EPERM
-}
+/// EPERM stubs (upstream ops-table entries).
 extern "C" fn devfs_eperm_write(_file: *mut IopFile, _buf: *const u8, _size: i32) -> i32 {
     -EPERM
 }
 extern "C" fn devfs_eperm_str(_file: *mut IopFile, _name: *const u8) -> i32 {
     -EPERM
 }
-extern "C" fn devfs_eperm_chstat(
-    _file: *mut IopFile,
-    _name: *const u8,
-    _stat: *mut IoStat,
-    _mask: u32,
-) -> i32 {
-    -EPERM
-}
 extern "C" fn devfs_ret0_dev(_dev: *mut IopDevice) -> i32 {
     0
 }
 
-static DEVFS_OPS: IopDeviceOps = IopDeviceOps {
+/// iomanX `format` wrapper (upstream table: EPERM).
+extern "C" fn devfs_format_x(
+    _file: *mut IopFile,
+    _dev: *const u8,
+    _blockdev: *const u8,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    -EPERM
+}
+
+/// iomanX `open` wrapper: drops the creation-mode argument.
+extern "C" fn devfs_open_x(file: *mut IopFile, name: *const u8, flags: i32, _mode: i32) -> i32 {
+    devfs_open(file, name, flags)
+}
+
+/// iomanX `mkdir` wrapper (upstream table: EPERM).
+extern "C" fn devfs_mkdir_x(_file: *mut IopFile, _path: *const u8, _mode: i32) -> i32 {
+    -EPERM
+}
+
+/// iomanX `dread` wrapper: plain handler fills a temporary plain
+/// dirent (name at offset 40); convert to the extended layout
+/// (name at offset 64) only on success.
+extern "C" fn devfs_dread_x(file: *mut IopFile, buf: *mut IoxDirent) -> i32 {
+    unsafe {
+        if buf.is_null() {
+            return devfs_dread(file, core::ptr::null_mut());
+        }
+        let mut tmp = IoDirent {
+            stat: IoStat::default(),
+            name: [0; 256],
+            privdata: core::ptr::null_mut(),
+        };
+        let ret = devfs_dread(file, &mut tmp as *mut IoDirent);
+        if ret != 0 {
+            (*buf).stat = IoxStat::from_plain(&tmp.stat);
+            core::ptr::copy_nonoverlapping(
+                tmp.name.as_ptr(),
+                (*buf).name.as_mut_ptr(),
+                256,
+            );
+            (*buf).privdata = tmp.privdata;
+        }
+        ret
+    }
+}
+
+/// iomanX `getstat` wrapper: plain handler fills the 40-byte prefix.
+extern "C" fn devfs_getstat_x(
+    file: *mut IopFile,
+    name: *const u8,
+    stat: *mut IoxStat,
+) -> i32 {
+    unsafe {
+        if stat.is_null() {
+            return devfs_getstat(file, name, core::ptr::null_mut());
+        }
+        let mut tmp = (*stat).plain();
+        let ret = devfs_getstat(file, name, &mut tmp as *mut IoStat);
+        if ret == 0 {
+            (*stat).copy_plain_from(&tmp);
+            (*stat).private_0 = 0;
+            (*stat).private_1 = 0;
+            (*stat).private_2 = 0;
+            (*stat).private_3 = 0;
+            (*stat).private_4 = 0;
+            (*stat).private_5 = 0;
+        }
+        ret
+    }
+}
+
+/// iomanX `chstat` wrapper (upstream table: EPERM).
+extern "C" fn devfs_chstat_x(
+    _file: *mut IopFile,
+    _name: *const u8,
+    _stat: *mut IoxStat,
+    _mask: u32,
+) -> i32 {
+    -EPERM
+}
+
+/// EPERM `rename`/`symlink` stub (upstream extended filler).
+extern "C" fn devfs_eperm_str_str(
+    _file: *mut IopFile,
+    _old: *const u8,
+    _new: *const u8,
+) -> i32 {
+    -EPERM
+}
+/// EPERM `sync` stub.
+extern "C" fn devfs_eperm_sync(_file: *mut IopFile, _dev: *const u8, _flag: i32) -> i32 {
+    -EPERM
+}
+/// EPERM `mount` stub.
+extern "C" fn devfs_eperm_mount(
+    _file: *mut IopFile,
+    _fsname: *const u8,
+    _devname: *const u8,
+    _flag: i32,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    -EPERM
+}
+/// EPERM `lseek64` stub.
+extern "C" fn devfs_eperm_lseek64(_file: *mut IopFile, _off: i64, _whence: i32) -> i64 {
+    -EPERM as i64
+}
+/// EPERM `devctl` stub.
+extern "C" fn devfs_eperm_devctl(
+    _file: *mut IopFile,
+    _name: *const u8,
+    _cmd: i32,
+    _arg: *mut c_void,
+    _arglen: u32,
+    _buf: *mut c_void,
+    _buflen: u32,
+) -> i32 {
+    -EPERM
+}
+/// EPERM `readlink` stub.
+extern "C" fn devfs_eperm_readlink(
+    _file: *mut IopFile,
+    _path: *const u8,
+    _buf: *mut u8,
+    _buflen: u32,
+) -> i32 {
+    -EPERM
+}
+
+static DEVFS_OPS: IopDeviceOpsX = IopDeviceOpsX {
     init: devfs_ret0_dev,
     deinit: devfs_ret0_dev,
-    format: devfs_eperm_file,
-    open: devfs_open,
+    format: devfs_format_x,
+    open: devfs_open_x,
     close: devfs_close,
     read: devfs_read,
     // upstream wires write/lseek to EPERM stubs (handlers exist
@@ -982,13 +1162,25 @@ static DEVFS_OPS: IopDeviceOps = IopDeviceOps {
     lseek: devfs_eperm_write_seek,
     ioctl: devfs_ioctl,
     remove: devfs_eperm_str,
-    mkdir: devfs_eperm_str,
+    mkdir: devfs_mkdir_x,
     rmdir: devfs_eperm_str,
     dopen: devfs_dopen,
     dclose: devfs_dclose,
-    dread: devfs_dread,
-    getstat: devfs_getstat,
-    chstat: devfs_eperm_chstat,
+    dread: devfs_dread_x,
+    getstat: devfs_getstat_x,
+    chstat: devfs_chstat_x,
+    // Extended slots: upstream devfs fills them with EPERM stubs
+    // except ioctl2 (GETDESC + TYPE_2 forwarding).
+    rename: devfs_eperm_str_str,
+    chdir: devfs_eperm_str,
+    sync: devfs_eperm_sync,
+    mount: devfs_eperm_mount,
+    umount: devfs_eperm_str,
+    lseek64: devfs_eperm_lseek64,
+    devctl: devfs_eperm_devctl,
+    symlink: devfs_eperm_str_str,
+    readlink: devfs_eperm_readlink,
+    ioctl2: devfs_ioctl2,
 };
 
 extern "C" fn devfs_eperm_write_seek(_file: *mut IopFile, _off: i32, _whence: i32) -> i32 {
@@ -997,11 +1189,12 @@ extern "C" fn devfs_eperm_write_seek(_file: *mut IopFile, _off: i32, _whence: i3
 
 static mut DEVFS_DEVICE: IopDevice = IopDevice {
     name: b"devfs\0".as_ptr(),
-    // IOP_DT_FS | IOP_DT_FSEXT (0x10000000)
-    device_type: 0x1000_0010,
+    device_type: IOP_DT_FS | IOP_DT_FSEXT,
     version: 0x100,
     desc: b"PS2 Device FS Driver\0".as_ptr(),
-    ops: core::ptr::addr_of!(DEVFS_OPS),
+    // Extended table behind the plain ops pointer: iomanX reads all
+    // 27 slots because IOP_DT_FSEXT is set (see IopDeviceOpsX).
+    ops: core::ptr::addr_of!(DEVFS_OPS) as *const prussia_iop_kernel::ioman::IopDeviceOps,
 };
 
 #[inline(never)]

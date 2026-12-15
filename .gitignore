@@ -11,3 +11,7 @@ skills-lock.json
 # AI planning artifacts (not tracked)
 spec/
 tasks/
+
+# Hardware-test bundles (generated distribution artifacts, not tracked)
+hw-bundle-*/
+prussia-hw-bundle-*.zip
