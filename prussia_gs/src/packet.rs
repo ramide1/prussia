@@ -392,6 +392,15 @@ impl Packet {
         self.len == 0
     }
 
+    /// Append one register write (`data` to GIF register `reg`)
+    /// as its own packed tag when the caller drives tagging
+    /// (the typed setters stage their own tags; this is the
+    /// escape hatch for register writes the typed surface does
+    /// not cover, e.g. raw TEX0/TEXCLUT words).
+    pub fn push_reg(&mut self, data: u64, reg: u64) {
+        self.push(data, reg);
+    }
+
     fn push(&mut self, data: u64, reg: u64) {
         if self.len + 1 >= PACKET_QWORDS {
             debug_assert!(false, "packet overflow: increase PACKET_QWORDS");
@@ -874,6 +883,63 @@ impl GifSender {
             self.send(&mut pkt);
         }
 
+        let mut flush = Packet::new();
+        flush.tag_packed(1);
+        flush.push(0, gsreg::TEXFLUSH);
+        flush.finish();
+        self.send(&mut flush);
+    }
+
+    /// Upload raw image bytes (`width`x`height`, pixel storage
+    /// `psm`) to VRAM at `vram_addr` with row stride `fb_width`
+    /// pixels (`draw_texture_transfer` equivalent for arbitrary
+    /// PSMs; `data` is the packed pixel stream, length a whole
+    /// number of 16-byte quadwords). Chunked like
+    /// [`Self::send_texture_psm32`], without the trailing flush
+    /// (callers add one via `send_texture_flush` when needed —
+    /// texture and CLUT uploads in sequence flush together,
+    /// upstream `draw_texture_flush` style).
+    pub fn send_image(
+        &mut self,
+        data: &[u8],
+        width: u32,
+        height: u32,
+        psm: Psm,
+        vram_addr: u32,
+        fb_width: u32,
+    ) {
+        debug_assert_eq!(data.len() % 16, 0);
+        let mut header = Packet::new();
+        header.push(gif_set_tag(4, 1, 0, 0, 0, 1), gifreg::AD);
+        header.push(
+            gs_set_bitbltbuf(0, 0, 0, (vram_addr >> 6) as u64, (fb_width >> 6) as u64, psm as u64),
+            gsreg::BITBLTBUF,
+        );
+        header.push(gs_set_trxpos(0, 0, 0, 0), gsreg::TRXPOS);
+        header.push(gs_set_trxreg(width as u64, height as u64), gsreg::TRXREG);
+        header.push(0, gsreg::TRXDIR);
+        self.send(&mut header);
+
+        const CHUNK_QWORDS: usize = PACKET_QWORDS / 2;
+        for chunk in data.chunks(CHUNK_QWORDS * 16) {
+            let mut tag = Packet::new();
+            tag.push_raw(gif_set_tag((chunk.len() / 16) as u64, 1, 0, 0, 2, 0));
+            tag.push_raw(0);
+            self.send(&mut tag);
+            let mut pkt = Packet::new();
+            for q in chunk.chunks_exact(8) {
+                let mut v: u64 = 0;
+                for (i, &b) in q.iter().enumerate() {
+                    v |= (b as u64) << (8 * i);
+                }
+                pkt.push_raw(v);
+            }
+            self.send(&mut pkt);
+        }
+    }
+
+    /// `draw_texture_flush`: TEXFLUSH + FINISH packet.
+    pub fn send_texture_flush(&mut self) {
         let mut flush = Packet::new();
         flush.tag_packed(1);
         flush.push(0, gsreg::TEXFLUSH);
