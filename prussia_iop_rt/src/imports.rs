@@ -4118,3 +4118,35 @@ core::arch::global_asm!(
     ".globl SIF2_send_cmd\nSIF2_send_cmd:\n.word 0x03e00008\n.word 0x24000013\n",
     ".word 0, 0\n",
 );
+
+// ---- acdev (arcade device service) import table ------------------------
+
+#[cfg(feature = "acdev-imports")]
+extern "C" {
+    /// `SetAcMemDelayReg` (acdev ordinal 4).
+    pub fn SetAcMemDelayReg(value: u32) -> i32;
+    /// `GetAcMemDelayReg` (5).
+    pub fn GetAcMemDelayReg() -> i32;
+    /// `SetAcIoDelayReg` (6).
+    pub fn SetAcIoDelayReg(value: u32) -> i32;
+    /// `GetAcIoDelayReg` (7).
+    pub fn GetAcIoDelayReg() -> i32;
+}
+
+#[cfg(feature = "acdev-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_acdev\n",
+    "_imp_acdev:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"acdev\\0\\0\\0\"\n",
+    ".globl SetAcMemDelayReg\nSetAcMemDelayReg:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl GetAcMemDelayReg\nGetAcMemDelayReg:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl SetAcIoDelayReg\nSetAcIoDelayReg:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl GetAcIoDelayReg\nGetAcIoDelayReg:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".word 0, 0\n",
+);

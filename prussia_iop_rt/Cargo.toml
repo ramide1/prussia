@@ -87,6 +87,10 @@ iopdebug-imports = []
 # iop_sbusdbg and the iLink drivers. Off by default so the sbus
 # provider crate itself can link without duplicate symbols.
 sbus-imports = []
+# The acdev import table (arcade device service delay registers) for
+# arcade consumers such as accore. Off by default so the acdev provider
+# crate itself can link without duplicate symbols.
+acdev-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.
