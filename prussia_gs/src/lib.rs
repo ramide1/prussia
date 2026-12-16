@@ -25,9 +25,9 @@
 //! - `packet`/`packet2`: covered by `Packet` (packed/IMAGE tags)
 //!   and `vu::VuPacket` (packet2 chain/VIF builders incl. the
 //!   `packet2_utils_vu_*` sequences the VU1 sample uses).
-//! - `libvux`: excluded. No in-tree consumer exists; its software
-//!   matrix/vector surface overlaps `prussia_math3d`, and VU1
-//!   transform work in samples goes through microcode + `VuPacket`.
+//! - `libvux`: `vux` module (software transliteration of
+//!   `vusw.c`/`vux.c`; `Vu0*` hardware entry points computed in
+//!   software with identical math — documented deviation).
 
 #![no_std]
 #![deny(missing_docs)]
@@ -44,6 +44,9 @@ pub mod packet;
 pub mod regs;
 /// VU1/VIF1 packet building and microprogram upload.
 pub mod vu;
+/// `libvux` VU matrix/vector helpers (software `Vux*` surface,
+/// `Vu0*` entry points, global projection/world/view state).
+pub mod vux;
 
 pub use display::{Display, Framebuffer, Psm, VideoMode};
 pub use packet::{GifSender, Packet, Vertex};
