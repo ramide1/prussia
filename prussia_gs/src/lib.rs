@@ -7,11 +7,15 @@
 //!
 //! V3.18 audit vs upstream (see `tasks/ee-remaining-audit-v318.md`):
 //! - `draw`: environment/clear/finish/texture-transfer, primitive
-//!   start/end + line/triangle/strip, `convert_rgbq/st/xyz`,
+//!   start/end + line/triangle/strip/points/sprites, `convert_rgbq/st/xyz`,
 //!   enable/disable tests, framebuffer/texture-sampling setters are
-//!   implemented. Remaining 2D shape helpers (arc/round-rect/point
-//!   packet emitters in `draw2d`) have no in-tree sample consumer
+//!   implemented. Remaining 2D shape helpers (arc/round-rect packet
+//!   emitters in `draw2d`) have no in-tree sample consumer
 //!   beyond what `prim_*` already covers and stay excluded.
+//! - `libfont`/`fontx`/`fontstudio`: `font` (KROM atlas),
+//!   `fontx` (FontX2 file/KROM loads + point-list print with
+//!   alignment incl. SJIS) and `fsfont` (FontStudio ini parse +
+//!   fixed-UV sprite print) are implemented; see those modules.
 //! - `libgs`: no separate C-ABI surface. Its operations map to this
 //!   crate's Rust API (`GsResetGraph` -> `Display::init`,
 //!   double-buffer -> `Display::flip_to`, packet tables ->
@@ -32,6 +36,10 @@
 pub mod display;
 /// Bitmap font (KROM) with VRAM glyph atlas.
 pub mod font;
+/// FontX2 fonts (`fontx_load`/`fontx_print_*` equivalents).
+pub mod fontx;
+/// FontStudio ini fonts (`fontstudio_*` equivalents).
+pub mod fsfont;
 pub mod packet;
 pub mod regs;
 /// VU1/VIF1 packet building and microprogram upload.

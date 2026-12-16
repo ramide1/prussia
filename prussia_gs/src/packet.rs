@@ -707,6 +707,43 @@ impl Packet {
         );
     }
 
+    /// Point-list primitive (`draw_prim_start` POINT +
+    /// `draw_prim_end` XYZ REGLIST, as in ps2sdk fontx): one
+    /// REGLIST loop per pre-encoded XYZ qword (`gif_set_xyz`
+    /// output), all sharing the PRIM color.
+    pub fn prim_points(&mut self, prim: u64, color: u64, xyzs: &[u64]) {
+        if xyzs.is_empty() {
+            return;
+        }
+        self.push(gif_set_tag(2, 0, 0, 0, 0, 1), gifreg::AD);
+        self.push(prim, gifreg::PRIM);
+        self.push(color, gifreg::RGBAQ);
+        // REGLIST tag: loops = point count, EOP=1, nreg=1, XYZ2(5).
+        self.push(gif_set_tag(xyzs.len() as u64, 1, 0, 0, 1, 1), gifreg::XYZ2);
+        for &xyz in xyzs {
+            self.push_raw(xyz);
+        }
+    }
+
+    /// Fixed-UV sprite list (FontStudio `draw_fontstudio_char`):
+    /// per-vertex (ST 12.4, XYZ2) qword pairs under one REGLIST
+    /// tag. `sts`/`xyzs` must have the same length (2 per sprite).
+    pub fn prim_sprites_uv12(&mut self, prim: u64, color: u64, sts: &[u64], xyzs: &[u64]) {
+        debug_assert_eq!(sts.len(), xyzs.len());
+        if sts.is_empty() {
+            return;
+        }
+        self.push(gif_set_tag(2, 0, 0, 0, 0, 1), gifreg::AD);
+        self.push(prim, gifreg::PRIM);
+        self.push(color, gifreg::RGBAQ);
+        // REGLIST tag: loops = vertex count, EOP=1, nreg=2, ST(2), XYZ2(5) -> 0x52.
+        self.push(gif_set_tag(sts.len() as u64, 1, 0, 0, 1, 2), 0x52);
+        for i in 0..sts.len() {
+            self.push_raw(sts[i]);
+            self.push_raw(xyzs[i]);
+        }
+    }
+
     /// [`Packet::prim_triangles_rgbxyz`] with a caller-computed
     /// PRIM word (e.g. teapot.c's blended, non-antialiased
     /// triangle prim: `gif_set_prim(3, 1, 0, 0, 1, 0, 0, 0, 0)`).
