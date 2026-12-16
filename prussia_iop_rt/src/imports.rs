@@ -3151,7 +3151,7 @@ extern "C" {
     /// `fdputs` (12).
     pub fn fdputs(fd: i32, s: *const u8) -> i32;
     /// `fdgets` (13).
-    pub fn fdgets(fd: i32, s: *mut u8, n: i32) -> *mut u8;
+    pub fn fdgets(s: *mut u8, fd: i32) -> *mut u8;
     /// `vfdprintf` (14).
     pub fn vfdprintf(fd: i32, fmt: *const u8, ap: *mut c_void) -> i32;
 }

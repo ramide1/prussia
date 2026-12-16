@@ -27,6 +27,7 @@ fn main() -> ! {
         ("iopdebug", include_bytes!("../../assets/iopdebug-rs.irx").as_slice()),
         ("ppctty", include_bytes!("../../assets/ppctty-rs.irx").as_slice()),
         ("ioptrap", include_bytes!("../../assets/ioptrap-rs.irx").as_slice()),
+        ("thmon", include_bytes!("../../assets/thmon-rs.irx").as_slice()),
     ] {
         match prussia_sif::bootstrap::exec_module_buffer(bytes, b"") {
             Ok((r, m)) => {

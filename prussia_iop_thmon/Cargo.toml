@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "prussia_iop_thmon"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP thmon (interactive thread monitor on tty9:, ps2sdk iop/debug/thmon port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["stdio-imports"] }
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false
+
+[profile.release.package.prussia_iop_thmon]
+opt-level = 0
