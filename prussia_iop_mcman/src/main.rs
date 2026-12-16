@@ -31,9 +31,20 @@
 //! `BUILDING_DONGLEMAN` flavor (module name `dongleman`,
 //! `mcman_getcnum` always `0xF` for secrman dongle auth);
 //! it is the only delta in the shared upstream sources
-//! (see `tasks/mc-extras-audit-v312.md`). The `vmcman` /
-//! `xfromman` flavors are NOT built from this crate yet
-//! (audit documents the iomanX/flash-backend triggers).
+//! (see `tasks/mc-extras-audit-v312.md`).
+//!
+//! The `vmcman` cargo feature builds the upstream
+//! `BUILDING_VMCMAN` flavor (module name `vmcman`, no export
+//! table registration): page primitives route to the iomanX
+//! file backing (`mciomanx_backing.c` port below), the `vmc`
+//! device registers as iomanX FSEXT (mount/umount bind the
+//! backing image, rename via `McSetFileInfo`), secrman/SIO2
+//! init and card auth are skipped, detection is PS2-only via
+//! the backing superblock. One documented deviation: upstream
+//! never sets `cardinfo.mounted`, so its backing validate
+//! always fails after mount (ps2sdk vmcman cannot mount);
+//! here a successful mount sets it (OPL-fork behaviour).
+//! `xfromman` remains unbuilt (needs the FLS flash backend).
 //!
 //! //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o mcman.irx
@@ -55,10 +66,16 @@ use prussia_iop_rt::imports::{
 };
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_REMOVABLE_END, MODULE_RESIDENT_END};
 
-#[cfg(feature = "dongleman")]
+#[cfg(feature = "vmcman")]
+irx_id!("vmcman", 2, 11);
+#[cfg(all(feature = "dongleman", not(feature = "vmcman")))]
 irx_id!("dongleman", 2, 11);
-#[cfg(not(feature = "dongleman"))]
+#[cfg(all(not(feature = "dongleman"), not(feature = "vmcman")))]
 irx_id!("mcman", 2, 11);
+
+/// Slot-count bound for port/slot validation (`MCMAN_MAXSLOT`):
+/// 4 on XMCMAN/dongleman, 10 on VMCMAN.
+const SLOT_LIMIT: i32 = if cfg!(feature = "vmcman") { 10 } else { 4 };
 
 /// `sceMcResSucceed`.
 const RES_SUCCEED: i32 = 0;
@@ -181,9 +198,26 @@ fn ps1_cur_cluster_ptr() -> *mut i32 {
 /// PS1/PDA, recording the outcome in the devinfo slot. Bounds
 /// are checked here (upstream indexes devinfos unchecked).
 fn detectcard(port: i32, slot: i32) -> i32 {
-    if !(0..4).contains(&port) || !(0..4).contains(&slot) {
+    if !(0..4).contains(&port) || !(0..SLOT_LIMIT).contains(&slot) {
         return RES_FAIL_DETECT;
     }
+    // VMCMAN upstream: PS2-only probe (no PS1/PDA/auth paths).
+    #[cfg(feature = "vmcman")]
+    {
+        let r = probe_ps2_card2(port, slot);
+        if r >= -9 {
+            devinfo(port, slot).cardtype = TYPE_PS2;
+            return r;
+        }
+        let d = devinfo(port, slot);
+        d.cardtype = TYPE_NONE;
+        d.cardform = 0;
+        inv_handles(port, slot);
+        let _ = clear_cache(port, slot);
+        return r;
+    }
+    #[allow(unreachable_code)]
+    {
     let cardtype = devinfo(port, slot).cardtype;
     let mut r: i32;
     if cardtype == TYPE_NONE || cardtype == TYPE_PS2 {
@@ -233,6 +267,7 @@ fn detectcard(port: i32, slot: i32) -> i32 {
     inv_handles(port, slot);
     let _ = clear_cache(port, slot);
     r
+    }
 }
 
 /// `McEraseBlock2` (export 17, XMCMAN spelling): real erase (mcsio2).
@@ -330,7 +365,7 @@ pub extern "C" fn McDataChecksum(buf: *const u8, ecc: *mut u8) {
 /// `McGetFormat` (export 22): devinfo cardform.
 #[no_mangle]
 pub extern "C" fn McGetFormat(port: i32, slot: i32) -> i32 {
-    if !(0..4).contains(&port) || !(0..4).contains(&slot) {
+    if !(0..4).contains(&port) || !(0..SLOT_LIMIT).contains(&slot) {
         return 0;
     }
     devinfo(port, slot).cardform
@@ -410,7 +445,7 @@ pub extern "C" fn McGetCardSpec(
     cardsize: *mut i32,
     flags: *mut u8,
 ) -> i32 {
-    if !(0..4).contains(&port) || !(0..4).contains(&slot) {
+    if !(0..4).contains(&port) || !(0..SLOT_LIMIT).contains(&slot) {
         return RES_FAIL_DETECT;
     }
     mc_get_card_spec(port, slot, pagesize, blocksize, cardsize, flags)
@@ -442,12 +477,19 @@ fn exp_mcman_ptr() -> *const IrxExportTable {
 #[no_mangle]
 pub extern "C" fn iop_main(argc: i32, _argv: *mut u8) -> i32 {
     if argc < 0 {
-        // Unload request (ps2sdk convention).
+        // Unload request (ps2sdk convention). Upstream VMCMAN
+        // has `export_tbl = NULL`, so the release is skipped and
+        // `release_res` stays 0.
         let mut state = 0i32;
-        unsafe { CpuSuspendIntr(&mut state) };
-        let release_res =
-            unsafe { ReleaseLibraryEntries(exp_mcman_ptr()) };
-        unsafe { CpuResumeIntr(state) };
+        #[cfg(not(feature = "vmcman"))]
+        let release_res = {
+            unsafe { CpuSuspendIntr(&mut state) };
+            let r = unsafe { ReleaseLibraryEntries(exp_mcman_ptr()) };
+            unsafe { CpuResumeIntr(state) };
+            r
+        };
+        #[cfg(feature = "vmcman")]
+        let release_res = 0i32;
         if release_res == 0 || release_res == -213 {
             deinit_dev();
             let _ = McCloseAll();
@@ -457,6 +499,9 @@ pub extern "C" fn iop_main(argc: i32, _argv: *mut u8) -> i32 {
         }
         return MODULE_REMOVABLE_END;
     }
+    // Upstream VMCMAN registers no export table (`export_tbl`
+    // is NULL); the table remains in the IRX but unregistered.
+    #[cfg(not(feature = "vmcman"))]
     if unsafe { RegisterLibraryEntries(exp_mcman_ptr()) } != 0 {
         return MODULE_NO_RESIDENT_END;
     }
@@ -468,6 +513,380 @@ pub extern "C" fn iop_main(argc: i32, _argv: *mut u8) -> i32 {
     // replaced by fixed DelayThread waits in ps1_throttle.)
     let _ = init_dev();
     MODULE_RESIDENT_END
+}
+
+// ============================================================
+// VMCMAN backing layer (port of mciomanx_backing.c): page ops
+// over an iomanX backing file ("virtual memory card" image).
+// Compiled only for the `vmcman` flavor; the page primitives
+// below route here under that feature.
+// ============================================================
+
+/// `vmc_cardinfo_t` (mciomanx_backing.c).
+#[cfg(feature = "vmcman")]
+#[derive(Clone, Copy)]
+struct VmcCardInfo {
+    mounted: i32,
+    has_ecc: i32,
+    fd: i32,
+    pagesize: i16,
+    blocksize: u16,
+    cardsize: i32,
+    flags: u8,
+}
+
+#[cfg(feature = "vmcman")]
+impl VmcCardInfo {
+    const fn zeroed() -> Self {
+        Self {
+            mounted: 0,
+            has_ecc: 0,
+            fd: 0,
+            pagesize: 0,
+            blocksize: 0,
+            cardsize: 0,
+            flags: 0,
+        }
+    }
+}
+
+/// `mcman_vmc_cardinfo[MCMAN_MAXSLOT]` (VMCMAN max slots = 10).
+#[cfg(feature = "vmcman")]
+static mut VMC_CARDINFO: [VmcCardInfo; 10] = [VmcCardInfo::zeroed(); 10];
+
+/// `ENXIO` (errno.h).
+#[cfg(feature = "vmcman")]
+const BACKING_ENXIO: i32 = 6;
+/// `EOVERFLOW` (errno.h).
+#[cfg(feature = "vmcman")]
+const BACKING_EOVERFLOW: i32 = 139;
+/// (`SUPERBLOCK_MAGIC` itself is defined with the filesystem
+/// layer below, shared with `set_dev_infos`.)
+
+#[cfg(feature = "vmcman")]
+#[inline(never)]
+fn vmc_cardinfo(slot: i32) -> *mut VmcCardInfo {
+    let base = core::hint::black_box(core::ptr::addr_of_mut!(VMC_CARDINFO)) as *mut VmcCardInfo;
+    unsafe { base.add(slot as usize) }
+}
+
+/// `mcman_iomanx_backing_clear_slot`.
+#[cfg(feature = "vmcman")]
+fn backing_clear_slot(slot: i32) {
+    let cardinfo = vmc_cardinfo(slot);
+    unsafe {
+        if (*cardinfo).fd >= 0 {
+            prussia_iop_rt::imports::iomanX_close((*cardinfo).fd);
+        }
+        *cardinfo = VmcCardInfo::zeroed();
+        (*cardinfo).fd = -1;
+    }
+    // Just to clear any cached information (port hardcoded to 0
+    // upstream, kept faithful).
+    let _ = probe_ps2_card_auth(0, slot);
+}
+
+/// `mcman_iomanx_backing_validate`. Deviation: upstream checks
+/// `slot > MCMAN_MAXSLOT` (admitting slot == 10 out of bounds);
+/// bounded here to `< 10`.
+#[cfg(feature = "vmcman")]
+fn backing_validate(slot: i32, check_mounted: bool) -> i32 {
+    if slot < 0 || slot >= SLOT_LIMIT {
+        return -BACKING_EOVERFLOW;
+    }
+    if check_mounted && unsafe { (*vmc_cardinfo(slot)).mounted } == 0 {
+        return -BACKING_ENXIO;
+    }
+    0
+}
+
+/// `mcman_iomanx_backing_mount`: open the backing image, verify
+/// its superblock/geometry, probe the card. Deviation: sets
+/// `mounted = 1` on success (upstream never sets it, so its
+/// validate always fails — ps2sdk vmcman cannot mount as
+/// shipped; OPL's fork sets it the same way).
+#[cfg(feature = "vmcman")]
+fn backing_mount(port: i32, slot: i32, filename: *const u8) -> i32 {
+    use prussia_iop_kernel::ioman::{EIO as KEIO, EINVAL as KEINVAL, FIO_O_RDWR};
+    let mut r = backing_validate(slot, false);
+    if r < 0 {
+        backing_clear_slot(slot);
+        return r;
+    }
+    r = -KEINVAL;
+    let cardinfo = vmc_cardinfo(slot);
+    let fd = unsafe { prussia_iop_rt::imports::iomanX_open(filename, FIO_O_RDWR, 0) };
+    if fd < 0 {
+        r = fd;
+        backing_clear_slot(slot);
+        return r;
+    }
+    unsafe { (*cardinfo).fd = fd };
+    let cardsize = unsafe { prussia_iop_rt::imports::iomanX_lseek(fd, 0, 2) }; // SEEK_END
+    unsafe {
+        (*cardinfo).cardsize = cardsize;
+        prussia_iop_rt::imports::iomanX_lseek(fd, 0, 0); // SEEK_SET
+    }
+    // Check superblock for correct parameters.
+    {
+        static mut SUPERBLOCK: DevInfo = DevInfo::zeroed();
+        let sb = unsafe { &mut *core::ptr::addr_of_mut!(SUPERBLOCK) };
+        let read_result = unsafe {
+            prussia_iop_rt::imports::iomanX_read(
+                fd,
+                sb as *mut DevInfo as *mut c_void,
+                core::mem::size_of::<DevInfo>() as i32,
+            )
+        };
+        if read_result != core::mem::size_of::<DevInfo>() as i32 {
+            if read_result >= 0 {
+                r = -KEINVAL;
+            } else {
+                r = read_result;
+            }
+            backing_clear_slot(slot);
+            return r;
+        }
+        if &sb.magic != SUPERBLOCK_MAGIC {
+            backing_clear_slot(slot);
+            return r;
+        }
+        if sb.cardtype != TYPE_PS2 {
+            backing_clear_slot(slot);
+            return r;
+        }
+        let total_pages = sb.pages_per_cluster as i32 * sb.blocksize as i32;
+        if cardsize == (sb.pagesize as i32 + 0x10) * total_pages {
+            unsafe { (*cardinfo).has_ecc = 1 };
+        } else if cardsize == sb.pagesize as i32 * total_pages {
+            unsafe { (*cardinfo).has_ecc = 0 };
+        } else {
+            backing_clear_slot(slot);
+            return r;
+        }
+        if sb.pagesize != 512 && sb.pagesize != 528 {
+            backing_clear_slot(slot);
+            return r;
+        }
+        unsafe {
+            (*cardinfo).pagesize = sb.pagesize;
+            (*cardinfo).blocksize = sb.blocksize;
+            (*cardinfo).flags = sb.cardflags;
+        }
+    }
+    let _ = probe_ps2_card_auth(port, slot);
+    let format = devinfo(port, slot).cardform;
+    if format > 0 {
+        unsafe { (*cardinfo).mounted = 1 };
+        return 0;
+    }
+    if format < 0 {
+        r = -KEIO;
+    }
+    backing_clear_slot(slot);
+    r
+}
+
+/// `mcman_iomanx_backing_umount`.
+#[cfg(feature = "vmcman")]
+fn backing_umount(port: i32, slot: i32) -> i32 {
+    let _ = port;
+    let r = backing_validate(slot, true);
+    if r < 0 {
+        return r;
+    }
+    backing_clear_slot(slot);
+    r
+}
+
+/// `mcman_iomanx_backing_getcardspec`: 0 on success, 1 on
+/// validation failure (upstream return convention).
+#[cfg(feature = "vmcman")]
+fn backing_getcardspec(
+    port: i32,
+    slot: i32,
+    pagesize: *mut i16,
+    blocksize: *mut u16,
+    cardsize: *mut i32,
+    flags: *mut u8,
+) -> i32 {
+    let _ = port;
+    if backing_validate(slot, true) < 0 {
+        return 1;
+    }
+    let cardinfo = vmc_cardinfo(slot);
+    unsafe {
+        if !pagesize.is_null() {
+            *pagesize = (*cardinfo).pagesize;
+        }
+        if !blocksize.is_null() {
+            *blocksize = (*cardinfo).blocksize;
+        }
+        if !cardsize.is_null() {
+            *cardsize = (*cardinfo).cardsize;
+        }
+        if !flags.is_null() {
+            *flags = (*cardinfo).flags;
+        }
+    }
+    0
+}
+
+/// `mcman_iomanx_backing_erase`: overwrite one effective page
+/// with the card's erased pattern. 0 ok / 1 fail (upstream).
+#[cfg(feature = "vmcman")]
+fn backing_erase(port: i32, slot: i32, page: i32) -> i32 {
+    let _ = port;
+    if backing_validate(slot, true) < 0 {
+        return 1;
+    }
+    let cardinfo = vmc_cardinfo(slot);
+    unsafe {
+        let fill: u8 = if (*cardinfo).flags & CF_ERASE_ZEROES != 0 {
+            0x00
+        } else {
+            0xFF
+        };
+        let mut buf = [fill; 528];
+        let effective_page_size = (*cardinfo).pagesize as i32
+            + if (*cardinfo).has_ecc != 0 { 0x10 } else { 0 };
+        prussia_iop_rt::imports::iomanX_lseek(
+            (*cardinfo).fd,
+            page * effective_page_size,
+            0, // SEEK_SET
+        );
+        prussia_iop_rt::imports::iomanX_write(
+            (*cardinfo).fd,
+            buf.as_mut_ptr() as *mut c_void,
+            effective_page_size,
+        );
+        let _ = &mut buf;
+    }
+    0
+}
+
+/// `mcman_iomanx_backing_write`: write page (512 B) + spare
+/// ECC (16 B when the image carries ECC); NULL buffers skip
+/// their segment by seeking. 0 ok / 1 fail (upstream).
+#[cfg(feature = "vmcman")]
+fn backing_write(
+    port: i32,
+    slot: i32,
+    page: i32,
+    pagebuf: *const u8,
+    eccbuf: *const u8,
+) -> i32 {
+    let _ = port;
+    if backing_validate(slot, true) < 0 {
+        return 1;
+    }
+    let cardinfo = vmc_cardinfo(slot);
+    unsafe {
+        let effective_page_size = (*cardinfo).pagesize as i32
+            + if (*cardinfo).has_ecc != 0 { 0x10 } else { 0 };
+        prussia_iop_rt::imports::iomanX_lseek(
+            (*cardinfo).fd,
+            page * effective_page_size,
+            0, // SEEK_SET
+        );
+        if !pagebuf.is_null() {
+            prussia_iop_rt::imports::iomanX_write(
+                (*cardinfo).fd,
+                pagebuf as *const c_void,
+                512,
+            );
+        } else {
+            prussia_iop_rt::imports::iomanX_lseek((*cardinfo).fd, 512, 1); // SEEK_CUR
+        }
+        if (*cardinfo).has_ecc != 0 {
+            if !eccbuf.is_null() {
+                prussia_iop_rt::imports::iomanX_write(
+                    (*cardinfo).fd,
+                    eccbuf as *const c_void,
+                    16,
+                );
+            } else {
+                prussia_iop_rt::imports::iomanX_lseek((*cardinfo).fd, 16, 1);
+            }
+        }
+    }
+    0
+}
+
+/// `mcman_iomanx_backing_read`: read page (512 B) + spare ECC
+/// (16 B from the image, or generated via `McDataChecksum`
+/// when the image carries no ECC). 0 ok / 1 fail (upstream).
+#[cfg(feature = "vmcman")]
+fn backing_read(
+    port: i32,
+    slot: i32,
+    page: i32,
+    pagebuf: *mut u8,
+    eccbuf: *mut u8,
+) -> i32 {
+    let _ = port;
+    if backing_validate(slot, true) < 0 {
+        return 1;
+    }
+    let cardinfo = vmc_cardinfo(slot);
+    unsafe {
+        let pagesize = (*cardinfo).pagesize as i32;
+        let effective_page_size =
+            pagesize + if (*cardinfo).has_ecc != 0 { 0x10 } else { 0 };
+        prussia_iop_rt::imports::iomanX_lseek(
+            (*cardinfo).fd,
+            page * effective_page_size,
+            0, // SEEK_SET
+        );
+        if !pagebuf.is_null() {
+            prussia_iop_rt::imports::iomanX_read(
+                (*cardinfo).fd,
+                pagebuf as *mut c_void,
+                512,
+            );
+        } else {
+            prussia_iop_rt::imports::iomanX_lseek((*cardinfo).fd, 512, 1); // SEEK_CUR
+        }
+        if (*cardinfo).has_ecc != 0 {
+            if !eccbuf.is_null() {
+                prussia_iop_rt::imports::iomanX_read(
+                    (*cardinfo).fd,
+                    eccbuf as *mut c_void,
+                    16,
+                );
+            } else {
+                prussia_iop_rt::imports::iomanX_lseek((*cardinfo).fd, 16, 1);
+            }
+        } else if !pagebuf.is_null() && !eccbuf.is_null() {
+            // Make our own ECC (upstream generation loop).
+            let fill: u8 = if (*cardinfo).flags & CF_ERASE_ZEROES != 0 {
+                0x00
+            } else {
+                0xFF
+            };
+            let mut p_ecc = eccbuf;
+            let mut p_page = pagebuf;
+            for i in 0..16 {
+                *p_ecc.add(i) = fill;
+            }
+            let mut i = 0i32;
+            loop {
+                let ecc_count = if pagesize < 0 {
+                    (pagesize + 0x7f) >> 7
+                } else {
+                    pagesize >> 7
+                };
+                if i >= ecc_count {
+                    break;
+                }
+                McDataChecksum(p_page, p_ecc);
+                p_ecc = p_ecc.add(3);
+                p_page = p_page.add(128);
+                i += 1;
+            }
+        }
+    }
+    0
 }
 
 // ============================================================
@@ -797,6 +1216,14 @@ const RES_FAIL_REPLACE: i32 = -8;
 
 /// `mcman_cardchanged` (probe command 0).
 fn card_changed(port: i32, slot: i32) -> i32 {
+    // VMCMAN upstream: no SIO2 command; always reports changed.
+    #[cfg(feature = "vmcman")]
+    {
+        let _ = (port, slot);
+        return RES_CHANGED_CARD;
+    }
+    #[allow(unreachable_code)]
+    {
     sio2packet_add(port, slot, -1, core::ptr::null());
     sio2packet_add(port, slot, 0x00, core::ptr::null());
     sio2packet_add(port, slot, -2, core::ptr::null());
@@ -817,6 +1244,7 @@ fn card_changed(port: i32, slot: i32) -> i32 {
         return RES_CHANGED_CARD;
     }
     RES_SUCCEED
+    }
 }
 
 /// `mcman_resetauth` (command 0x11); the secrman auth call that
@@ -849,8 +1277,25 @@ fn stat_ok() -> bool {
 }
 
 /// `mcman_probePS2Card2`: terminator-get probe; consults the
-/// cached format flag.
+/// cached format flag. VMCMAN upstream branch: consult the
+/// cached format, probe if unknown, re-check.
 fn probe_ps2_card2(port: i32, slot: i32) -> i32 {
+    #[cfg(feature = "vmcman")]
+    {
+        if McGetFormat(port, slot) == 0 {
+            let _ = probe_ps2_card_auth(port, slot);
+        }
+        let format = McGetFormat(port, slot);
+        if format > 0 {
+            return RES_SUCCEED;
+        }
+        if format < 0 {
+            return RES_NO_FORMAT;
+        }
+        return RES_FAIL_DETECT2;
+    }
+    #[allow(unreachable_code)]
+    {
     let p = out_dma_buf();
     let mut retries = 0;
     loop {
@@ -878,6 +1323,7 @@ fn probe_ps2_card2(port: i32, slot: i32) -> i32 {
         }
     }
     -13 // sceMcResFailDetect2
+    }
 }
 
 /// PS1/PDA inter-transfer throttle. Upstream derives the wait
@@ -972,6 +1418,7 @@ fn probe_pda_card(port: i32, slot: i32) -> i32 {
 }
 
 /// `McGetCardSpec` (mcsio2): spec probe (command 0x07 + EDC).
+/// VMCMAN: served from the backing card info.
 fn mc_get_card_spec(
     port: i32,
     slot: i32,
@@ -980,6 +1427,16 @@ fn mc_get_card_spec(
     cardsize: *mut i32,
     flags: *mut u8,
 ) -> i32 {
+    #[cfg(feature = "vmcman")]
+    {
+        return if backing_getcardspec(port, slot, pagesize, blocksize, cardsize, flags) != 0 {
+            RES_FAIL_DETECT2
+        } else {
+            RES_SUCCEED
+        };
+    }
+    #[allow(unreachable_code)]
+    {
     sio2packet_add(port, slot, -1, core::ptr::null());
     sio2packet_add(port, slot, 0x07, core::ptr::null());
     sio2packet_add(port, slot, -2, core::ptr::null());
@@ -1011,9 +1468,12 @@ fn mc_get_card_spec(
         *flags = *p.add(2);
     }
     RES_SUCCEED
+    }
 }
 
 /// `mcman_readpage` (internal): read one PS2 page + spare.
+/// VMCMAN: single backing read (upstream `McReadPS2Card`
+/// VMCMAN branch).
 fn mc_read_page(
     port: i32,
     slot: i32,
@@ -1021,6 +1481,16 @@ fn mc_read_page(
     buf: *mut u8,
     eccbuf: *mut u8,
 ) -> i32 {
+    #[cfg(feature = "vmcman")]
+    {
+        return if backing_read(port, slot, page, buf, eccbuf) == 0 {
+            RES_SUCCEED
+        } else {
+            RES_CHANGED_CARD
+        };
+    }
+    #[allow(unreachable_code)]
+    {
     let pagesize = devinfo(port, slot).pagesize as i32;
     let count = (pagesize + 127) >> 7;
     let p = out_dma_buf();
@@ -1090,9 +1560,12 @@ fn mc_read_page(
     } else {
         RES_CHANGED_CARD
     }
+    }
 }
 
 /// `McWritePage` (mcsio2): write one PS2 page + spare.
+/// VMCMAN: backing writes with the upstream 5-retry loop,
+/// `FailReplace` after exhaustion (upstream else-branch).
 fn mc_write_page(
     port: i32,
     slot: i32,
@@ -1100,6 +1573,22 @@ fn mc_write_page(
     pagebuf: *const u8,
     eccbuf: *const u8,
 ) -> i32 {
+    #[cfg(feature = "vmcman")]
+    {
+        let mut retries = 0;
+        loop {
+            if backing_write(port, slot, page, pagebuf, eccbuf) == 0 {
+                return RES_SUCCEED;
+            }
+            retries += 1;
+            if retries >= 5 {
+                break;
+            }
+        }
+        return RES_FAIL_REPLACE;
+    }
+    #[allow(unreachable_code)]
+    {
     let pagesize = devinfo(port, slot).pagesize as i32;
     let count = (pagesize + 127) >> 7;
     let p = out_dma_buf();
@@ -1177,6 +1666,7 @@ fn mc_write_page(
         return RES_FAIL_REPLACE;
     }
     RES_NO_FORMAT
+    }
 }
 
 /// `mcman_eraseblock` (internal): erase one PS2 block.
@@ -1192,6 +1682,26 @@ fn mc_erase_block(
         (d.blocksize as i32, d.pagesize as i32)
     };
     let page = block * blocksize;
+    // VMCMAN: backing erase replaces the SIO2 erase command
+    // (upstream branch inside the same 5-retry loop).
+    #[cfg(feature = "vmcman")]
+    {
+        let mut retries = 0;
+        loop {
+            if backing_erase(port, slot, page) == 0 {
+                break;
+            }
+            retries += 1;
+            if retries >= 5 {
+                break;
+            }
+        }
+        if retries >= 5 {
+            return RES_CHANGED_CARD;
+        }
+    }
+    #[cfg(not(feature = "vmcman"))]
+    {
     let p = out_dma_buf();
     sio2packet_add(port, slot, -1, core::ptr::null());
     sio2packet_add(port, slot, 0x02, &page as *const i32 as *const u8);
@@ -1211,6 +1721,7 @@ fn mc_erase_block(
     }
     if retries >= 5 {
         return RES_CHANGED_CARD;
+    }
     }
     if !pagebuf.is_null() && !eccbuf.is_null() {
         wmemset(eccbuf as *mut u8, 32, 0);
@@ -1236,6 +1747,15 @@ fn mc_erase_block(
             pg += 1;
         }
     }
+    // VMCMAN: upstream returns success here (no 0x01 program
+    // command; the backing erase already wrote the pattern).
+    #[cfg(feature = "vmcman")]
+    {
+        return RES_SUCCEED;
+    }
+    #[allow(unreachable_code)]
+    {
+    let p = out_dma_buf();
     sio2packet_add(port, slot, -1, core::ptr::null());
     sio2packet_add(port, slot, 0x01, core::ptr::null());
     sio2packet_add(port, slot, -2, core::ptr::null());
@@ -1254,6 +1774,7 @@ fn mc_erase_block(
         RES_FAIL_REPLACE
     } else {
         RES_NO_FORMAT
+    }
     }
 }
 
@@ -1373,8 +1894,15 @@ fn mc_read_ps1_pda_card(port: i32, slot: i32, page: i32, buf: *mut u8) -> i32 {
 }
 
 /// `mcman_initPS2com`: set up the PS2 packet template and
-/// register the secrman command/dev-id handlers.
+/// register the secrman command/dev-id handlers. Empty on
+/// VMCMAN (upstream guard excludes the whole body).
 fn init_ps2_com() {
+    #[cfg(feature = "vmcman")]
+    {
+        return;
+    }
+    #[allow(unreachable_code)]
+    {
     unsafe {
         SecrSetMcCommandHandler(Some(secrman_mc_command));
         SecrSetMcDevIdHandler(Some(secrman_dev_id));
@@ -1393,10 +1921,18 @@ fn init_ps2_com() {
             core::hint::black_box(core::ptr::addr_of_mut!(RDMA_BUFS)) as *mut u8;
         (*pkt).out_dma.size = 0x24;
     }
+    }
 }
 
 /// `mcman_initPS1PDAcom`: set up the PS1/PDA packet template.
+/// Empty on VMCMAN (upstream guard).
 fn init_ps1_pda_com() {
+    #[cfg(feature = "vmcman")]
+    {
+        return;
+    }
+    #[allow(unreachable_code)]
+    {
     let pkt = packet_ps1_mut();
     wmemset(pkt as *mut u8, core::mem::size_of::<TransferData>(), 0);
     unsafe {
@@ -1406,6 +1942,7 @@ fn init_ps1_pda_com() {
         }
         (*pkt).in_buf = core::hint::black_box(core::ptr::addr_of_mut!(INBUFS_PS1)) as *mut u8;
         (*pkt).out_buf = core::hint::black_box(core::ptr::addr_of_mut!(OUTBUFS_PS1)) as *mut u8;
+    }
     }
 }
 
@@ -1799,7 +2336,7 @@ fn write_superblock_magic(d: *mut DevInfo) {
 
 #[inline(never)]
 fn valid_card(port: i32, slot: i32) -> bool {
-    (0..4).contains(&port) && (0..4).contains(&slot)
+    (0..4).contains(&port) && (0..SLOT_LIMIT).contains(&slot)
 }
 
 #[inline(never)]
@@ -7451,6 +7988,11 @@ fn probe_ps2_card_auth(port: i32, slot: i32) -> i32 {
             return RES_SUCCEED;
         }
     }
+    // VMCMAN upstream: auth reset/challenge and both terminator
+    // commands are compiled out; fall through to clear_cache +
+    // set_dev_infos (which reads the backing superblock).
+    #[cfg(not(feature = "vmcman"))]
+    {
     if reset_auth(port, slot) != RES_SUCCEED {
         return RES_FAIL_RESET_AUTH;
     }
@@ -7475,11 +8017,15 @@ fn probe_ps2_card_auth(port: i32, slot: i32) -> i32 {
     if retries >= 5 {
         return RES_FAIL_DETECT;
     }
+    } // cfg(not(vmcman)) auth + terminator-get
     let _ = clear_cache(port, slot);
+    #[cfg(not(feature = "vmcman"))]
+    {
+    let p = out_dma_buf();
     sio2packet_add(port, slot, -1, core::ptr::null());
     sio2packet_add(port, slot, 0x08, core::ptr::null());
     sio2packet_add(port, slot, -2, core::ptr::null());
-    retries = 0;
+    let mut retries = 0i32;
     loop {
         mcsio2_transfer(port, slot, packet_mut());
         if stat_ok() && unsafe { *p.add(4) } == 0x5a {
@@ -7493,6 +8039,7 @@ fn probe_ps2_card_auth(port: i32, slot: i32) -> i32 {
     if retries >= 5 {
         return RES_FAIL_DETECT2;
     }
+    } // cfg(not(vmcman)) terminator-set
     r = set_dev_infos(port, slot);
     if r == 0 {
         return RES_CHANGED_CARD;
@@ -7560,6 +8107,23 @@ fn detectcard2(port: i32, slot: i32) -> i32 {
     if !valid_card(port, slot) {
         return RES_FAIL_DETECT;
     }
+    // VMCMAN upstream: PS2-only authenticated-record probe.
+    #[cfg(feature = "vmcman")]
+    {
+        let r = probe_ps2_card_auth(port, slot);
+        if r >= -9 {
+            devinfo(port, slot).cardtype = TYPE_PS2;
+            return r;
+        }
+        let d = devinfo(port, slot);
+        d.cardtype = TYPE_NONE;
+        d.cardform = 0;
+        inv_handles(port, slot);
+        let _ = clear_cache(port, slot);
+        return r;
+    }
+    #[allow(unreachable_code)]
+    {
     let cardtype = devinfo(port, slot).cardtype;
     let mut r: i32;
     if cardtype == TYPE_NONE || cardtype == TYPE_PS2 {
@@ -7609,6 +8173,7 @@ fn detectcard2(port: i32, slot: i32) -> i32 {
     inv_handles(port, slot);
     let _ = clear_cache(port, slot);
     r
+    }
 }
 
 
@@ -8377,11 +8942,20 @@ extern "C" fn modload_cb(filename: *const u8, port: *mut i32, slot: *mut i32) ->
     }
 }
 
-/// `mcman_unit2card`.
+/// `mcman_unit2card`. VMCMAN upstream: port always 0, slot is
+/// the low unit bits masked by `MCMAN_MAXSLOT - 1` (= 9).
 fn unit2card(unit: u32) {
     unsafe {
-        *mc_port_ptr() = (unit & 1) as i32;
-        *mc_slot_ptr() = ((unit >> 1) & 3) as i32;
+        #[cfg(feature = "vmcman")]
+        {
+            *mc_port_ptr() = 0;
+            *mc_slot_ptr() = (unit & 9) as i32;
+        }
+        #[cfg(not(feature = "vmcman"))]
+        {
+            *mc_port_ptr() = (unit & 1) as i32;
+            *mc_slot_ptr() = ((unit >> 1) & 3) as i32;
+        }
     }
 }
 
@@ -8394,6 +8968,8 @@ fn mc_cur_slot() -> i32 {
 }
 
 use prussia_iop_kernel::ioman::{IopDevice, IopDeviceOps, IopFile, IoDirent as KIopDirent, IoStat as KIopStat, IOP_DT_FS};
+#[cfg(feature = "vmcman")]
+use prussia_iop_kernel::ioman::{IopDeviceOpsX, IoxDirent, IoxStat, IOP_DT_FSEXT};
 
 const _: () = assert!(core::mem::size_of::<IoDirent>() == core::mem::size_of::<KIopDirent>());
 const _: () = assert!(core::mem::size_of::<IoStat>() == core::mem::size_of::<KIopStat>());
@@ -8655,16 +9231,295 @@ static mut MCDEV: IopDevice = IopDevice {
     ops: &MC_OPS,
 };
 
-/// `mcman_initdev`.
+// ============================================================
+// VMCMAN extended device (mcdev.c with
+// MCMAN_ENABLE_EXTENDED_DEV_OPS): the "vmc" FSEXT device.
+// Plain slots wrap the existing handlers (signature
+// deltas only); extended slots port mc_rename / mc_mount /
+// mc_umount / mc_lseek64, the rest are upstream's no-op
+// success stubs (io-sema wait/signal only).
+// ============================================================
+
+#[cfg(feature = "vmcman")]
+fn plain_to_ioxstat(p: &KIopStat) -> IoxStat {
+    IoxStat {
+        mode: p.mode,
+        attr: p.attr,
+        size: p.size,
+        ctime: p.ctime,
+        atime: p.atime,
+        mtime: p.mtime,
+        hisize: p.hisize,
+        private_0: 0,
+        private_1: 0,
+        private_2: 0,
+        private_3: 0,
+        private_4: 0,
+        private_5: 0,
+    }
+}
+
+#[cfg(feature = "vmcman")]
+fn ioxstat_to_plain(x: &IoxStat) -> KIopStat {
+    KIopStat {
+        mode: x.mode,
+        attr: x.attr,
+        size: x.size,
+        ctime: x.ctime,
+        atime: x.atime,
+        mtime: x.mtime,
+        hisize: x.hisize,
+    }
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_format_x(f: *mut IopFile, _dev: *const u8, _blockdev: *const u8, _arg: *mut c_void, _arglen: i32) -> i32 {
+    mc_format(f)
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_open_x(f: *mut IopFile, name: *const u8, flags: i32, _mode: i32) -> i32 {
+    mc_open(f, name, flags)
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_mkdir_x(f: *mut IopFile, path: *const u8, _mode: i32) -> i32 {
+    mc_mkdir(f, path)
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_dread_x(f: *mut IopFile, buf: *mut IoxDirent) -> i32 {
+    let mut tmp: KIopDirent = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
+    let r = mc_dread(f, &mut tmp);
+    if r >= 0 {
+        unsafe {
+            (*buf).stat = plain_to_ioxstat(&tmp.stat);
+            (*buf).name = tmp.name;
+            (*buf).privdata = tmp.privdata;
+        }
+    }
+    r
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_getstat_x(f: *mut IopFile, name: *const u8, stat: *mut IoxStat) -> i32 {
+    let mut tmp: KIopStat = unsafe { core::mem::MaybeUninit::zeroed().assume_init() };
+    let r = mc_getstat(f, name, &mut tmp);
+    if r >= 0 {
+        unsafe { *stat = plain_to_ioxstat(&tmp) };
+    }
+    r
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_chstat_x(f: *mut IopFile, name: *const u8, stat: *mut IoxStat, statmask: u32) -> i32 {
+    let mut tmp = ioxstat_to_plain(unsafe { &*stat });
+    let r = mc_chstat(f, name, &mut tmp, statmask);
+    if r >= 0 {
+        unsafe { *stat = plain_to_ioxstat(&tmp) };
+    }
+    r
+}
+
+/// `mc_rename` (extended): rename by rewriting the entry name.
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_rename_x(f: *mut IopFile, old: *const u8, new_: *const u8) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let (port, slot) = (mc_cur_port(), mc_cur_slot());
+    let mut r = McDetectCard2(port, slot);
+    if r >= -1 {
+        let mut l = 0usize;
+        while unsafe { *new_.add(l) } != 0 && l < 4096 {
+            l += 1;
+        }
+        if l < 32 {
+            let mut mctbl = TblGetDir::zeroed();
+            unsafe {
+                core::ptr::copy_nonoverlapping(new_, mctbl.entry_name.as_mut_ptr(), l);
+            }
+            mctbl.entry_name[l] = 0;
+            r = McSetFileInfo(
+                port,
+                slot,
+                old,
+                &mut mctbl as *mut TblGetDir as *mut c_void,
+                ATTR_FILE as i32,
+            );
+            r = io_errcode(r);
+        } else {
+            r = -91; // ENAMETOOLONG
+        }
+    } else {
+        r = io_errcode(r);
+    }
+    io_signal();
+    r
+}
+
+/// `mc_mount` (extended, VMCMAN): bind the backing image named
+/// by `devname` to this unit's slot.
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_mount_x(
+    f: *mut IopFile,
+    _fsname: *const u8,
+    devname: *const u8,
+    _flag: i32,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let r = backing_mount(mc_cur_port(), mc_cur_slot(), devname);
+    io_signal();
+    r
+}
+
+/// `mc_umount` (extended, VMCMAN).
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_umount_x(f: *mut IopFile, _fsname: *const u8) -> i32 {
+    io_wait();
+    unit2card(unsafe { (*f).unit } as u32);
+    let r = backing_umount(mc_cur_port(), mc_cur_slot());
+    io_signal();
+    r
+}
+
+/// `mc_lseek64` (extended): delegates to `mc_lseek`.
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_lseek64_x(f: *mut IopFile, pos: i64, where_: i32) -> i64 {
+    mc_lseek(f, pos as i32, where_) as i64
+}
+
+// Upstream no-op extended stubs (io-sema wait/signal, return 0):
+// mc_chdir, mc_sync, mc_devctl, mc_symlink, mc_readlink,
+// mc_ioctl2.
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_ext_noop_str(_f: *mut IopFile, _name: *const u8) -> i32 {
+    io_wait();
+    io_signal();
+    0
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_sync_x(_f: *mut IopFile, _dev: *const u8, _flag: i32) -> i32 {
+    io_wait();
+    io_signal();
+    0
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_ext_noop_str_str(_f: *mut IopFile, _a: *const u8, _b: *const u8) -> i32 {
+    io_wait();
+    io_signal();
+    0
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_devctl_x(
+    _f: *mut IopFile,
+    _name: *const u8,
+    _cmd: i32,
+    _arg: *mut c_void,
+    _arglen: u32,
+    _buf: *mut c_void,
+    _buflen: u32,
+) -> i32 {
+    io_wait();
+    io_signal();
+    0
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_readlink_x(
+    _f: *mut IopFile,
+    _path: *const u8,
+    _buf: *mut u8,
+    _buflen: u32,
+) -> i32 {
+    io_wait();
+    io_signal();
+    0
+}
+
+#[cfg(feature = "vmcman")]
+extern "C" fn mc_ioctl2_x(
+    _f: *mut IopFile,
+    _cmd: i32,
+    _arg: *mut c_void,
+    _arglen: u32,
+    _buf: *mut c_void,
+    _buflen: u32,
+) -> i32 {
+    io_wait();
+    io_signal();
+    0
+}
+
+#[cfg(feature = "vmcman")]
+static MC_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
+    init: mc_init,
+    deinit: mc_deinit,
+    format: mc_format_x,
+    open: mc_open_x,
+    close: mc_close,
+    read: mc_read,
+    write: mc_write,
+    lseek: mc_lseek,
+    ioctl: mc_ioctl,
+    remove: mc_remove,
+    mkdir: mc_mkdir_x,
+    rmdir: mc_rmdir,
+    dopen: mc_dopen,
+    dclose: mc_dclose,
+    dread: mc_dread_x,
+    getstat: mc_getstat_x,
+    chstat: mc_chstat_x,
+    rename: mc_rename_x,
+    chdir: mc_ext_noop_str,
+    sync: mc_sync_x,
+    mount: mc_mount_x,
+    umount: mc_umount_x,
+    lseek64: mc_lseek64_x,
+    devctl: mc_devctl_x,
+    symlink: mc_ext_noop_str_str,
+    readlink: mc_readlink_x,
+    ioctl2: mc_ioctl2_x,
+};
+
+#[cfg(feature = "vmcman")]
+static mut VMCDEV: IopDevice = IopDevice {
+    name: b"vmc\0".as_ptr(),
+    device_type: IOP_DT_FS | IOP_DT_FSEXT,
+    version: 1,
+    desc: b"Virtual Memory Card\0".as_ptr(),
+    // Extended table behind the plain ops pointer (see
+    // IopDeviceOpsX docs): FSEXT makes iomanX read all 27 slots.
+    ops: core::ptr::addr_of!(MC_OPS_X) as *const IopDeviceOps,
+};
+
+/// `mcman_initdev`. VMCMAN upstream: no modload callback, the
+/// `vmc` FSEXT device is deleted-then-added via iomanX.
 #[inline(never)]
 fn init_dev() -> i32 {
-    unsafe {
-        prussia_iop_rt::imports::SetCheckKelfPathCallback(Some(modload_cb));
+    #[cfg(not(feature = "vmcman"))]
+    {
+        unsafe {
+            prussia_iop_rt::imports::SetCheckKelfPathCallback(Some(modload_cb));
+        }
+        let _ = prussia_iop_kernel::ioman::remove_driver(b"mc");
+        if unsafe { prussia_iop_kernel::ioman::add_driver(&MCDEV) }.is_err() {
+            let _ = McCloseAll();
+            return 1;
+        }
     }
-    let _ = prussia_iop_kernel::ioman::remove_driver(b"mc");
-    if unsafe { prussia_iop_kernel::ioman::add_driver(&MCDEV) }.is_err() {
-        let _ = McCloseAll();
-        return 1;
+    #[cfg(feature = "vmcman")]
+    {
+        let _ = prussia_iop_kernel::ioman::remove_driver(b"vmc");
+        if unsafe { prussia_iop_kernel::ioman::add_ext_driver(&VMCDEV) }.is_err() {
+            let _ = McCloseAll();
+            return 1;
+        }
     }
     let param = prussia_iop_kernel::sema::IopSema {
         attr: 1,
@@ -8685,6 +9540,9 @@ fn init_dev() -> i32 {
 #[inline(never)]
 fn deinit_dev() {
     io_wait();
+    #[cfg(feature = "vmcman")]
+    let _ = prussia_iop_kernel::ioman::remove_driver(b"vmc");
+    #[cfg(not(feature = "vmcman"))]
     let _ = prussia_iop_kernel::ioman::remove_driver(b"mc");
 }
 
@@ -8692,8 +9550,10 @@ fn deinit_dev() {
 fn deinit_ps1_pda_com() {}
 
 /// `mcman_deinitPS2com`: deregister the secrman handlers.
+/// No-op on VMCMAN (upstream guard; handlers never registered).
 #[inline(never)]
 fn deinit_ps2_com() {
+    #[cfg(not(feature = "vmcman"))]
     unsafe {
         SecrSetMcCommandHandler(None);
         SecrSetMcDevIdHandler(None);

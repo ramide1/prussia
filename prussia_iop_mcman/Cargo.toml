@@ -23,6 +23,12 @@ mcman2000 = []
 # impossible card number 0xF (secrman dongle auth), plus the
 # module name. See tasks/mc-extras-audit-v312.md.
 dongleman = []
+# vmcman flavor (BUILDING_VMCMAN): virtual memory card - page ops
+# routed to the iomanX file backing (mciomanx_backing.c port),
+# devices registered as iomanX FSEXT ("vmc"), no export table,
+# no secrman/SIO2 init. Mutually exclusive with dongleman in
+# practice (cfg priority gives vmcman the backing/detect paths).
+vmcman = []
 
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports", "cdvdman-imports", "secrman-imports"] }
