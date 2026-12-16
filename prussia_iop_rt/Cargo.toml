@@ -65,6 +65,11 @@ stdio-imports = []
 # such as an986. Off by default so the netman provider crate
 # itself can link this runtime without duplicate symbols.
 netdev-imports = []
+# The netcnf import table (sceNetCnf* library functions and
+# wire types) for consumers such as netcnfif. Off by default
+# so the netcnf provider crate itself can link this runtime
+# without duplicate symbols.
+netcnf-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

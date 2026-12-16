@@ -457,3 +457,51 @@ core::arch::global_asm!(
     ".globl io_DelDrv\nio_DelDrv:\n.word 0x03e00008\n.word 0x24000015\n",
     ".word 0, 0\n",
 );
+
+extern "C" {
+    /// `CreateHeap` (heaplib ordinal 4).
+    pub fn CreateHeap(heapblocksize: c_int, flag: c_int) -> *mut c_void;
+    /// `DeleteHeap` (5).
+    pub fn DeleteHeap(heap: *mut c_void);
+    /// `AllocHeapMemory` (6).
+    pub fn AllocHeapMemory(heap: *mut c_void, nbytes: usize) -> *mut c_void;
+    /// `FreeHeapMemory` (7).
+    pub fn FreeHeapMemory(heap: *mut c_void, ptr: *mut c_void) -> c_int;
+    /// `HeapTotalFreeSize` (8).
+    pub fn HeapTotalFreeSize(heap: *mut c_void) -> c_int;
+    /// `HeapPrepare` (11).
+    pub fn HeapPrepare(mem: *mut c_void, size: c_int);
+    /// `HeapChunkSize` (15).
+    pub fn HeapChunkSize(chunk: *mut c_void) -> c_int;
+}
+
+// heaplib import table (version 1.1): CreateHeap=4, DeleteHeap=5,
+// AllocHeapMemory=6, FreeHeapMemory=7, HeapTotalFreeSize=8,
+// HeapPrepare=11, HeapChunkSize=15 (indexes 12..14 are internal
+// heaplib helpers, stubbed bare here).
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_heaplib\n",
+    "_imp_heaplib:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"heaplib\\0\"\n",
+    ".globl CreateHeap\nCreateHeap:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl DeleteHeap\nDeleteHeap:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl AllocHeapMemory\nAllocHeapMemory:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl FreeHeapMemory\nFreeHeapMemory:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl HeapTotalFreeSize\nHeapTotalFreeSize:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".word 0x03e00008\n.word 0x24000009\n",
+    ".word 0x03e00008\n.word 0x2400000a\n",
+    ".globl HeapPrepare\nHeapPrepare:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".word 0x03e00008\n.word 0x2400000c\n",
+    ".word 0x03e00008\n.word 0x2400000d\n",
+    ".word 0x03e00008\n.word 0x2400000e\n",
+    ".globl HeapChunkSize\nHeapChunkSize:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".word 0x03e00008\n.word 0x24000010\n",
+    ".word 0x03e00008\n.word 0x24000011\n",
+    ".word 0, 0\n",
+);

@@ -63,6 +63,8 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - netman-rs.irx     : Rust-built IOP netman (prussia_iop_netman, Network Manager RPC + EE packet ring over modular smap; also registers the netdev sceInet* provider table for USB-Ethernet drivers)
 - an986-rs.irx      : Rust-built IOP an986 (prussia_iop_an986, ADMtek Pegasus/PegasusII USB-Ethernet LDD over usbd registering a sceInetDevOps device; runtime needs the adapter + lwIP-family stack - see crate docs)
 - an986-uepcb-rs.irx: Rust-built IOP an986, UEPCB flavor (prussia_iop_an986 --features uepcb: arcade System246 USB Ethernet PCB, IRX v1.80, UEPCB framing)
+- netcnf-rs.irx     : Rust-built IOP netcnf (prussia_iop_netcnf, NET_configuration v2.30: NETCNF.DAT/net.db entry CRUD, XOR-obfuscated attach files keyed by iLink ID, env parser/serializer, callback file layer; sceNetCnf* exports 4-23 + sema locking - see crate docs)
+- netcnfif-rs.irx   : Rust-built IOP netcnfif (prussia_iop_netcnfif, Netcnf_Interface v2.30: EE RPC server SID 0x80001101 over the netcnf library with DMA list/data push and callback re-entry RPCs)
 - ps2ips-rs.irx     : Rust-built IOP ps2ips (prussia_iop_ps2ips, TCP/IP RPC server + own IPv4/TCP/UDP stack over modular smap; lwIP replaced, see crate docs; ps2ip v2.6 lwip_* export table for IOP consumers included)
 - sio2man-rs.irx     : Rust-built IOP sio2man (prussia_iop_sio2man, SIO2 HW driver + library exports)
 - sio2log-rs.irx     : Rust-built IOP sio2man, logging flavor (prussia_iop_sio2man --features sio2log: IRX id sio2man_logger 3.17, binary transfer log to host0:sio2.log, upstream SIO2MAN_ENABLE_LOGGING)

@@ -255,6 +255,9 @@ extern "C" {
         cbuf: *mut c_void,
         qd: *mut SifRpcDataQueue,
     ) -> ();
+    /// Poll a bound client's request state (`sceSifCheckStatRpc`,
+    /// sifcmd ordinal 18).
+    pub fn sceSifCheckStatRpc(cd: *mut SifRpcClientData) -> i32;
     /// Attach a queue to the calling thread (`sceSifSetRpcQueue`,
     /// sifcmd ordinal 19).
     pub fn sceSifSetRpcQueue(qd: *mut SifRpcDataQueue, thread_id: i32) -> ();
@@ -333,6 +336,10 @@ core::arch::global_asm!(
     "sceSifRegisterRpc:\n",
     ".word 0x03e00008\n",
     ".word 0x24000011\n",
+    ".globl sceSifCheckStatRpc\n",
+    "sceSifCheckStatRpc:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000012\n",
     ".globl sceSifSetRpcQueue\n",
     "sceSifSetRpcQueue:\n",
     ".word 0x03e00008\n",
@@ -3256,5 +3263,483 @@ core::arch::global_asm!(
     ".word 0x2400000e\n",
     ".word 0x03e00008\n",
     ".word 0x2400000f\n",
+    ".word 0, 0\n",
+);
+
+/// `sceNetCnfList_t` (netcnf.h), 520 bytes.
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+pub struct SceNetCnfList {
+    /// Entry type.
+    pub typ: i32,
+    /// Status.
+    pub stat: i32,
+    /// System name.
+    pub sys_name: [u8; 256],
+    /// User name.
+    pub usr_name: [u8; 256],
+}
+
+/// `sceNetCnfAddress_t` (20 bytes).
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SceNetCnfAddress {
+    /// Reserved.
+    pub reserved: i32,
+    /// Address bytes.
+    pub data: [u8; 16],
+}
+
+/// `sceNetCnfCommand_t`.
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+pub struct SceNetCnfCommand {
+    /// Next command.
+    pub forw: *mut SceNetCnfCommand,
+    /// Previous command.
+    pub back: *mut SceNetCnfCommand,
+    /// Command code.
+    pub code: i32,
+}
+
+/// `sceNetCnfUnknown_t`.
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+pub struct SceNetCnfUnknown {
+    /// Next.
+    pub forw: *mut SceNetCnfUnknown,
+    /// Previous.
+    pub back: *mut SceNetCnfUnknown,
+}
+
+/// `sceNetCnfUnknownList_t`.
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+#[derive(Default)]
+pub struct SceNetCnfUnknownList {
+    /// Head.
+    pub head: *mut SceNetCnfUnknown,
+    /// Tail.
+    pub tail: *mut SceNetCnfUnknown,
+}
+
+/// Netcnf open callback type.
+#[cfg(feature = "netcnf-imports")]
+pub type SceNetCnfOpenFn = extern "C" fn(*const u8, *const u8, i32, i32, *mut i32) -> i32;
+/// Netcnf read callback type.
+#[cfg(feature = "netcnf-imports")]
+pub type SceNetCnfReadFn =
+    extern "C" fn(i32, *const u8, *const u8, *mut c_void, i32, i32) -> i32;
+/// Netcnf close callback type.
+#[cfg(feature = "netcnf-imports")]
+pub type SceNetCnfCloseFn = extern "C" fn(i32) -> i32;
+
+/// `sceNetCnfCallback_t`.
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SceNetCnfCallback {
+    /// Callback type.
+    pub typ: i32,
+    /// Open hook.
+    pub open: Option<SceNetCnfOpenFn>,
+    /// Read hook.
+    pub read: Option<SceNetCnfReadFn>,
+    /// Close hook.
+    pub close: Option<SceNetCnfCloseFn>,
+}
+
+/// `sceNetCnfInterface_want_allow` (76 bytes).
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SceNetCnfWantAllow {
+    /// MRU negotiation flag.
+    pub mru_nego: u8,
+    /// ACCM negotiation flag.
+    pub accm_nego: u8,
+    /// Magic negotiation flag.
+    pub magic_nego: u8,
+    /// PRC negotiation flag.
+    pub prc_nego: u8,
+    /// ACC negotiation flag.
+    pub acc_nego: u8,
+    /// Address negotiation flag.
+    pub address_nego: u8,
+    /// VJCOMP negotiation flag.
+    pub vjcomp_nego: u8,
+    /// DNS1 negotiation flag.
+    pub dns1_nego: u8,
+    /// DNS2 negotiation flag.
+    pub dns2_nego: u8,
+    /// Reserved nego bytes.
+    pub reserved_nego: [u8; 7],
+    /// MRU value.
+    pub mru: u16,
+    /// Padding.
+    pub _pad: u16,
+    /// ACCM value.
+    pub accm: u32,
+    /// Auth method.
+    pub auth: u8,
+    /// f_mru flag.
+    pub f_mru: u8,
+    /// f_accm flag.
+    pub f_accm: u8,
+    /// f_auth flag.
+    pub f_auth: u8,
+    /// IP address string.
+    pub ip_address: *mut u8,
+    /// IP mask string.
+    pub ip_mask: *mut u8,
+    /// DNS1 string.
+    pub dns1: *mut u8,
+    /// DNS2 string.
+    pub dns2: *mut u8,
+    /// Reserved values.
+    pub reserved_value: [u32; 8],
+}
+
+/// `sceNetCnfInterface_t` (352 bytes).
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+pub struct SceNetCnfInterface {
+    /// Interface type.
+    pub typ: i32,
+    /// Vendor string.
+    pub vendor: *mut u8,
+    /// Product string.
+    pub product: *mut u8,
+    /// Location string.
+    pub location: *mut u8,
+    /// DHCP enable.
+    pub dhcp: u8,
+    /// DHCP host name string.
+    pub dhcp_host_name: *mut u8,
+    /// DHCP host name NUL-terminated flag.
+    pub dhcp_host_name_null_terminated: u8,
+    /// DHCP release-on-stop flag.
+    pub dhcp_release_on_stop: u8,
+    /// Address string.
+    pub address: *mut u8,
+    /// Netmask string.
+    pub netmask: *mut u8,
+    /// Chat additional string.
+    pub chat_additional: *mut u8,
+    /// Redial count.
+    pub redial_count: i32,
+    /// Redial interval.
+    pub redial_interval: i32,
+    /// Outside number string.
+    pub outside_number: *mut u8,
+    /// Outside delay string.
+    pub outside_delay: *mut u8,
+    /// Phone numbers (10).
+    pub phone_numbers: [*mut u8; 10],
+    /// Answer mode.
+    pub answer_mode: u8,
+    /// Answer timeout.
+    pub answer_timeout: i32,
+    /// Dialing type.
+    pub dialing_type: i32,
+    /// Chat login string.
+    pub chat_login: *mut u8,
+    /// Auth name string.
+    pub auth_name: *mut u8,
+    /// Auth key string.
+    pub auth_key: *mut u8,
+    /// Peer name string.
+    pub peer_name: *mut u8,
+    /// Peer key string.
+    pub peer_key: *mut u8,
+    /// LCP timeout.
+    pub lcp_timeout: i32,
+    /// IPCP timeout.
+    pub ipcp_timeout: i32,
+    /// Idle timeout.
+    pub idle_timeout: i32,
+    /// Connect timeout.
+    pub connect_timeout: i32,
+    /// Want side.
+    pub want: SceNetCnfWantAllow,
+    /// Allow side.
+    pub allow: SceNetCnfWantAllow,
+    /// Log flags.
+    pub log_flags: i32,
+    /// Force CHAP type.
+    pub force_chap_type: u8,
+    /// Omit empty frame flag.
+    pub omit_empty_frame: u8,
+    /// PPPoE flag.
+    pub pppoe: u8,
+    /// PPPoE host-uniq auto flag.
+    pub pppoe_host_uniq_auto: u8,
+    /// PPPoE reserved.
+    pub pppoe_reserved: [u8; 2],
+    /// PPPoE service name.
+    pub pppoe_service_name: *mut u8,
+    /// PPPoE AC name.
+    pub pppoe_ac_name: *mut u8,
+    /// MTU.
+    pub mtu: i32,
+    /// LCP max configure.
+    pub lcp_max_configure: u8,
+    /// LCP max terminate.
+    pub lcp_max_terminate: u8,
+    /// IPCP max configure.
+    pub ipcp_max_configure: u8,
+    /// IPCP max terminate.
+    pub ipcp_max_terminate: u8,
+    /// Auth timeout.
+    pub auth_timeout: u8,
+    /// Auth max failure.
+    pub auth_max_failure: u8,
+    /// Reserved.
+    pub reserved: [u8; 6],
+    /// PHY config.
+    pub phy_config: i32,
+    /// Command list head.
+    pub cmd_head: *mut SceNetCnfCommand,
+    /// Command list tail.
+    pub cmd_tail: *mut SceNetCnfCommand,
+    /// Unknown keywords.
+    pub unknown_list: SceNetCnfUnknownList,
+}
+
+/// `sceNetCnfDial_t` (36 bytes).
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+#[derive(Default)]
+pub struct SceNetCnfDial {
+    /// Tone dial string.
+    pub tone_dial: *mut u8,
+    /// Pulse dial string.
+    pub pulse_dial: *mut u8,
+    /// Any dial string.
+    pub any_dial: *mut u8,
+    /// Chat init string.
+    pub chat_init: *mut u8,
+    /// Chat dial string.
+    pub chat_dial: *mut u8,
+    /// Chat answer string.
+    pub chat_answer: *mut u8,
+    /// Redial string.
+    pub redial_string: *mut u8,
+    /// Unknown keywords.
+    pub unknown_list: SceNetCnfUnknownList,
+}
+
+/// `sceNetCnfCtl_t`.
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+pub struct SceNetCnfCtl {
+    /// Dial section.
+    pub dial: *mut SceNetCnfDial,
+    /// Interface section.
+    pub ifc: *mut SceNetCnfInterface,
+    /// Pair id.
+    pub id: i32,
+    /// Phone index.
+    pub phone_index: i32,
+    /// Redial index.
+    pub redial_index: i32,
+    /// Interface name.
+    pub interface: [u8; 9],
+}
+
+/// `sceNetCnfPair_t` (40 bytes).
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+pub struct SceNetCnfPair {
+    /// Next pair.
+    pub forw: *mut SceNetCnfPair,
+    /// Previous pair (root when tail).
+    pub back: *mut SceNetCnfPair,
+    /// Display name.
+    pub display_name: *mut u8,
+    /// Attach interface file name.
+    pub attach_ifc: *mut u8,
+    /// Attach device file name.
+    pub attach_dev: *mut u8,
+    /// Loaded interface.
+    pub ifc: *mut SceNetCnfInterface,
+    /// Loaded device interface.
+    pub dev: *mut SceNetCnfInterface,
+    /// Unknown keywords.
+    pub unknown_list: SceNetCnfUnknownList,
+    /// Control section.
+    pub ctl: *mut SceNetCnfCtl,
+}
+
+/// `sceNetCnfRoot_t` (44 bytes).
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+pub struct SceNetCnfRoot {
+    /// Pair head.
+    pub pair_head: *mut SceNetCnfPair,
+    /// Pair tail.
+    pub pair_tail: *mut SceNetCnfPair,
+    /// Format version.
+    pub version: i32,
+    /// Chat additional string.
+    pub chat_additional: *mut u8,
+    /// Redial count.
+    pub redial_count: i32,
+    /// Redial interval.
+    pub redial_interval: i32,
+    /// Outside number string.
+    pub outside_number: *mut u8,
+    /// Outside delay string.
+    pub outside_delay: *mut u8,
+    /// Dialing type.
+    pub dialing_type: i32,
+    /// Unknown keywords.
+    pub unknown_list: SceNetCnfUnknownList,
+}
+
+/// `sceNetCnfEnv_t` (2160 bytes).
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+pub struct SceNetCnfEnv {
+    /// Directory name.
+    pub dir_name: *const u8,
+    /// Argument file name.
+    pub arg_fname: *const u8,
+    /// Arena base.
+    pub mem_base: *mut c_void,
+    /// Arena bump pointer.
+    pub mem_ptr: *mut c_void,
+    /// Arena end.
+    pub mem_last: *mut c_void,
+    /// Request kind.
+    pub req: i32,
+    /// Parsed root.
+    pub root: *mut SceNetCnfRoot,
+    /// Parsed interface.
+    pub ifc: *mut SceNetCnfInterface,
+    /// Skip magic check flag.
+    pub f_no_check_magic: i32,
+    /// Skip XOR decode flag.
+    pub f_no_decode: i32,
+    /// Verbose flag.
+    pub f_verbose: i32,
+    /// File error count.
+    pub file_err: i32,
+    /// Alloc error count.
+    pub alloc_err: i32,
+    /// Syntax error count.
+    pub syntax_err: i32,
+    /// Current file name.
+    pub fname: *const u8,
+    /// Current line number.
+    pub lno: i32,
+    /// Line buffer.
+    pub lbuf: [u8; 1024],
+    /// String scratch buffer.
+    pub dbuf: [u8; 1024],
+    /// Token count.
+    pub ac: i32,
+    /// Token pointers.
+    pub av: [*const u8; 11],
+}
+
+/// `sceNetCnfRoutingEntry_t` (84 bytes).
+#[cfg(feature = "netcnf-imports")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SceNetCnfRoutingEntry {
+    /// Destination address.
+    pub dstaddr: SceNetCnfAddress,
+    /// Gateway address.
+    pub gateway: SceNetCnfAddress,
+    /// Genmask address.
+    pub genmask: SceNetCnfAddress,
+    /// Flags.
+    pub flags: i32,
+    /// MSS.
+    pub mss: i32,
+    /// Window.
+    pub window: i32,
+    /// Interface name.
+    pub interface: [u8; 9],
+}
+
+#[cfg(feature = "netcnf-imports")]
+extern "C" {
+    /// `sceNetCnfGetCount` (netcnf ordinal 4).
+    pub fn sceNetCnfGetCount(fname: *const u8, typ: i32) -> i32;
+    /// `sceNetCnfGetList` (5).
+    pub fn sceNetCnfGetList(fname: *const u8, typ: i32, p: *mut SceNetCnfList) -> i32;
+    /// `sceNetCnfLoadEntry` (6).
+    pub fn sceNetCnfLoadEntry(fname: *const u8, typ: i32, usr_name: *const u8, e: *mut SceNetCnfEnv) -> i32;
+    /// `sceNetCnfAddEntry` (7).
+    pub fn sceNetCnfAddEntry(fname: *const u8, typ: i32, usr_name: *const u8, e: *mut SceNetCnfEnv) -> i32;
+    /// `sceNetCnfDeleteEntry` (8).
+    pub fn sceNetCnfDeleteEntry(fname: *const u8, typ: i32, usr_name: *const u8) -> i32;
+    /// `sceNetCnfSetLatestEntry` (9).
+    pub fn sceNetCnfSetLatestEntry(fname: *const u8, typ: i32, usr_name: *const u8) -> i32;
+    /// `sceNetCnfAllocMem` (10).
+    pub fn sceNetCnfAllocMem(e: *mut SceNetCnfEnv, size: i32, align: i32) -> *mut c_void;
+    /// `sceNetCnfInitIFC` (11).
+    pub fn sceNetCnfInitIFC(ifc: *mut SceNetCnfInterface) -> i32;
+    /// `sceNetCnfLoadConf` (12).
+    pub fn sceNetCnfLoadConf(e: *mut SceNetCnfEnv) -> i32;
+    /// `sceNetCnfLoadDial` (13).
+    pub fn sceNetCnfLoadDial(e: *mut SceNetCnfEnv, pair: *mut SceNetCnfPair) -> i32;
+    /// `sceNetCnfMergeConf` (14).
+    pub fn sceNetCnfMergeConf(e: *mut SceNetCnfEnv) -> i32;
+    /// `sceNetCnfName2Address` (15).
+    pub fn sceNetCnfName2Address(paddr: *mut SceNetCnfAddress, buf: *const u8) -> i32;
+    /// `sceNetCnfAddress2String` (16).
+    pub fn sceNetCnfAddress2String(buf: *mut u8, len: i32, paddr: *const SceNetCnfAddress) -> i32;
+    /// `sceNetCnfEditEntry` (17).
+    pub fn sceNetCnfEditEntry(fname: *const u8, typ: i32, usr_name: *const u8, new_usr_name: *const u8, e: *mut SceNetCnfEnv) -> i32;
+    /// `sceNetCnfDeleteAll` (18).
+    pub fn sceNetCnfDeleteAll(dev: *const u8) -> i32;
+    /// `sceNetCnfCheckCapacity` (19).
+    pub fn sceNetCnfCheckCapacity(fname: *const u8) -> i32;
+    /// `sceNetCnfConvA2S` (20).
+    pub fn sceNetCnfConvA2S(sp_: *mut u8, dp_: *mut u8, len: i32) -> i32;
+    /// `sceNetCnfConvS2A` (21).
+    pub fn sceNetCnfConvS2A(sp_: *mut u8, dp_: *mut u8, len: i32) -> i32;
+    /// `sceNetCnfCheckSpecialProvider` (22).
+    pub fn sceNetCnfCheckSpecialProvider(fname: *const u8, typ: i32, usr_name: *const u8, e: *mut SceNetCnfEnv) -> i32;
+    /// `sceNetCnfSetCallback` (23).
+    pub fn sceNetCnfSetCallback(pcallback: *const SceNetCnfCallback);
+}
+
+// netcnf import table (version 1.32): sceNetCnf* at ordinals 4..23.
+#[cfg(feature = "netcnf-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_netcnf\n",
+    "_imp_netcnf:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0120\n",
+    ".short 0\n",
+    ".ascii \"netcnf\\0\\0\"\n",
+    ".globl sceNetCnfGetCount\nsceNetCnfGetCount:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl sceNetCnfGetList\nsceNetCnfGetList:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl sceNetCnfLoadEntry\nsceNetCnfLoadEntry:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl sceNetCnfAddEntry\nsceNetCnfAddEntry:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl sceNetCnfDeleteEntry\nsceNetCnfDeleteEntry:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl sceNetCnfSetLatestEntry\nsceNetCnfSetLatestEntry:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl sceNetCnfAllocMem\nsceNetCnfAllocMem:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl sceNetCnfInitIFC\nsceNetCnfInitIFC:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl sceNetCnfLoadConf\nsceNetCnfLoadConf:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl sceNetCnfLoadDial\nsceNetCnfLoadDial:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl sceNetCnfMergeConf\nsceNetCnfMergeConf:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl sceNetCnfName2Address\nsceNetCnfName2Address:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl sceNetCnfAddress2String\nsceNetCnfAddress2String:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl sceNetCnfEditEntry\nsceNetCnfEditEntry:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl sceNetCnfDeleteAll\nsceNetCnfDeleteAll:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl sceNetCnfCheckCapacity\nsceNetCnfCheckCapacity:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".globl sceNetCnfConvA2S\nsceNetCnfConvA2S:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl sceNetCnfConvS2A\nsceNetCnfConvS2A:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".globl sceNetCnfCheckSpecialProvider\nsceNetCnfCheckSpecialProvider:\n.word 0x03e00008\n.word 0x24000016\n",
+    ".globl sceNetCnfSetCallback\nsceNetCnfSetCallback:\n.word 0x03e00008\n.word 0x24000017\n",
     ".word 0, 0\n",
 );
