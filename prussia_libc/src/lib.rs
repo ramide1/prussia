@@ -43,3 +43,5 @@ pub mod pthread;
 pub mod stdlib;
 /// SJIS <-> ASCII conversion (`strcpy_sjis`/`strcpy_ascii`).
 pub mod sjis;
+/// C ABI sockets + `inet_*` over `prussia_net`.
+pub mod socket;

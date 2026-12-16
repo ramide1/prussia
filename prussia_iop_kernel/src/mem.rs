@@ -59,6 +59,69 @@ pub fn total_free_mem_size() -> u32 {
     unsafe { imp::QueryTotalFreeMemSize() }
 }
 
+/// Top address of the allocation block containing `address`
+/// (`QueryBlockTopAddress`, sysmem ordinal 9); null when the
+/// address is not inside a tracked block.
+pub fn query_block_top_address(address: *mut u8) -> *mut u8 {
+    unsafe { imp::QueryBlockTopAddress(address as *mut c_void) as *mut u8 }
+}
+
+/// Size of the allocation block containing `address`
+/// (`QueryBlockSize`, sysmem ordinal 10); 0 when untracked.
+pub fn query_block_size(address: *mut u8) -> i32 {
+    unsafe { imp::QueryBlockSize(address as *mut c_void) }
+}
+
+/// `sysmem_blockinfo_t` (xsysmem.h): block query result (flag 0
+/// form of [`get_sys_memory_info`]).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SysmemBlockInfo {
+    /// Block top address.
+    pub block_address: *mut c_void,
+    /// Flags in low 8 bits (1 = empty list, 2 = allocated),
+    /// size in the remaining bits.
+    pub flags_memsize: u32,
+    /// Unused.
+    pub unused08: i32,
+    /// Owning alloc-table pointer (opaque).
+    pub table_info: *mut c_void,
+}
+
+/// `sysmem_meminfo_t` (xsysmem.h): global memory info (nonzero
+/// flag form of [`get_sys_memory_info`]).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SysmemMemInfo {
+    /// Live allocation count.
+    pub allocation_count: i32,
+    /// Total memory size.
+    pub memsize: i32,
+    /// Last alloc-table node (opaque).
+    pub memlist_last: *mut c_void,
+    /// First alloc-table node (opaque).
+    pub memlist_first: *mut c_void,
+}
+
+/// `sysmem_info_t` union filled by [`get_sys_memory_info`].
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union SysMemoryInfo {
+    /// Block form (flag == 0).
+    pub block: SysmemBlockInfo,
+    /// Global form (flag != 0).
+    pub mem: SysmemMemInfo,
+}
+
+/// `GetSysMemoryInfo(flag, info)` (sysmem ordinal 11, xsysmem):
+/// flag 0 fills the block form, nonzero the global form.
+///
+/// # Safety
+/// `info` must point to a valid `SysMemoryInfo` union.
+pub unsafe fn get_sys_memory_info(flag: i32, info: *mut SysMemoryInfo) {
+    imp::GetSysMemoryInfo(flag, info as *mut c_void);
+}
+
 /// Flush the IOP data cache (`FlushDcache`, loadcore ordinal 5).
 pub fn flush_dcache() {
     unsafe {

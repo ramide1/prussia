@@ -7,15 +7,16 @@
 //! Transliteration of ps2dev9.c in the default build (no AIF,
 //! no PSX DMA paths).
 //!
-//! AIF audit (V3.14, 2026-12-15): upstream `DEV9_ENABLE_AIF`
-//! adds the AIF register/interrupt path (PS2 TOOL AIF block at
-//! `0xBF801470`) and AIF-specific exports across ps2dev9.c;
-//! without it the T10K boot-mode path here only marks
-//! `using_aif` and continues on the direct DEV9 IRQ
-//! (documented deviation in the init code). No domestic
-//! SCPH-70012 target hardware exposes AIF (TOOL-only), so the
-//! `aif` cargo-feature implementation is deferred with that
-//! trigger; nothing in the default build changes.
+//! AIF audit (V3.14, 2026-12-15; completed 2026-12-16):
+//! upstream `DEV9_ENABLE_AIF` adds the AIF register/interrupt
+//! path (PS2 TOOL AIF block at `SPD_REGBASE + 0x4000000`, u16
+//! registers) and the separate `aifdev9` v1.1 export table.
+//! The default build keeps the domestic direct-IRQ path
+//! exactly like upstream without the define (T10K boot-mode
+//! only marks `using_aif`); the `aif` cargo feature builds
+//! the AIF flavor with its export table and register-level
+//! `aif*` functions transliterated. No domestic SCPH-70012
+//! target hardware exposes AIF (TOOL-only at runtime).
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o dev9.irx
@@ -215,6 +216,10 @@ struct Inner {
     intr_cb: Option<IntrDispatchCb>,
     intr_cbs: [Option<Dev9IntrCb>; 16],
     shutdown_cbs: [Option<Dev9ShutdownCb>; 16],
+    #[allow(dead_code)]
+    aif_intr_cbs: [Option<AifIntrCb>; 3],
+    #[allow(dead_code)]
+    aif_shutdown_cbs: [Option<Dev9ShutdownCb>; 3],
     predma_cbs: [Option<Dev9DmaCb>; 4],
     postdma_cbs: [Option<Dev9DmaCb>; 4],
     has_dvr: bool,
@@ -232,6 +237,8 @@ static mut DATA: Inner = Inner {
     intr_cb: None,
     intr_cbs: [None; 16],
     shutdown_cbs: [None; 16],
+    aif_intr_cbs: [None; 3],
+    aif_shutdown_cbs: [None; 3],
     predma_cbs: [None; 4],
     postdma_cbs: [None; 4],
     has_dvr: false,
@@ -629,6 +636,109 @@ pub extern "C" fn Dev9RegisterPowerOffHandler(idx: i32, cb: Option<Dev9ShutdownC
         }
     }
     -1
+}
+
+// ---------------------------------------------------------------------
+// AIF flavor (`DEV9_ENABLE_AIF`, `aifdev9` v1.1): TOOL-only
+// register-level interface transliterated from ps2dev9.c +
+// `aifregs.h` (u16 registers at SPD_REGBASE + 0x4000000; RTC
+// register base index 0x80, 128 entries masked).
+
+/// `aif_intr_cb_t` (`aifdev9.h`).
+pub type AifIntrCb = extern "C" fn() -> i32;
+
+/// AIF register base (`AIF_REGBASE` = SPD_REGBASE + 0x4000000;
+/// SPD_REGBASE is 0xB0000000 on IOP).
+const AIF_BASE: usize = SPD_BASE + 0x40_0000;
+/// `AIF_INTEN` register index (byte offset 0x06).
+const AIF_INTEN: usize = 3;
+/// `AIF_RTC` register base index (byte offset 0x100).
+const AIF_RTC: usize = 0x80;
+/// `AIF_INUM_COUNT`.
+const AIF_INUM_COUNT: i32 = 3;
+
+#[cfg(feature = "aif")]
+#[inline(never)]
+fn aif_reg16(idx: usize) -> u16 {
+    unsafe { core::ptr::read_volatile((AIF_BASE + idx * 2) as *const u16) }
+}
+
+#[cfg(feature = "aif")]
+#[inline(never)]
+fn aif_w_reg16(idx: usize, v: u16) {
+    unsafe { core::ptr::write_volatile((AIF_BASE + idx * 2) as *mut u16, v) }
+}
+
+/// `aifIsDetected` (aifdev9 ordinal 4).
+#[cfg(feature = "aif")]
+#[no_mangle]
+pub extern "C" fn aifIsDetected() -> i32 {
+    unsafe { (*inner()).using_aif as i32 }
+}
+
+/// `aifIntrEnable` (aifdev9 ordinal 5).
+#[cfg(feature = "aif")]
+#[no_mangle]
+pub extern "C" fn aifIntrEnable(mask: i32) {
+    unsafe {
+        let mut flags: i32 = 0;
+        CpuSuspendIntr(&mut flags);
+        let v = aif_reg16(AIF_INTEN);
+        aif_w_reg16(AIF_INTEN, v | mask as u16);
+        CpuResumeIntr(flags);
+    }
+}
+
+/// `aifIntrDisable` (aifdev9 ordinal 6).
+#[cfg(feature = "aif")]
+#[no_mangle]
+pub extern "C" fn aifIntrDisable(mask: i32) {
+    unsafe {
+        let mut flags: i32 = 0;
+        CpuSuspendIntr(&mut flags);
+        let v = aif_reg16(AIF_INTEN);
+        aif_w_reg16(AIF_INTEN, v & !(mask as u16));
+        CpuResumeIntr(flags);
+    }
+}
+
+/// `aifRegisterIntrCb` (aifdev9 ordinal 7).
+#[cfg(feature = "aif")]
+#[no_mangle]
+pub extern "C" fn aifRegisterIntrCb(intr: i32, cb: Option<AifIntrCb>) {
+    if intr < AIF_INUM_COUNT {
+        unsafe {
+            (*inner()).aif_intr_cbs[intr as usize] = cb;
+        }
+    }
+}
+
+/// `aifRegisterShutdownCb` (aifdev9 ordinal 8).
+#[cfg(feature = "aif")]
+#[no_mangle]
+pub extern "C" fn aifRegisterShutdownCb(idx: i32, cb: Option<Dev9ShutdownCb>) -> i32 {
+    if idx < AIF_INUM_COUNT {
+        unsafe {
+            (*inner()).aif_shutdown_cbs[idx as usize] = cb;
+        }
+        return 0;
+    }
+    -1
+}
+
+/// `aifRTCReadData` (aifdev9 ordinal 9): low byte of the RTC
+/// register at `address & 0x7F`.
+#[cfg(feature = "aif")]
+#[no_mangle]
+pub extern "C" fn aifRTCReadData(address: u16) -> u8 {
+    aif_reg16(AIF_RTC + (address & 0x7f) as usize) as u8
+}
+
+/// `aifRTCWriteData` (aifdev9 ordinal 10).
+#[cfg(feature = "aif")]
+#[no_mangle]
+pub extern "C" fn aifRTCWriteData(data: u8, address: u16) {
+    aif_w_reg16(AIF_RTC + (address & 0x7f) as usize, data as u16);
 }
 
 #[inline(never)]
@@ -1159,6 +1269,8 @@ fn pcmcia_init(sema_attr: u32) -> i32 {
             return 1;
         }
         let _ = RegisterLibraryEntries(modem_exp_ptr());
+        #[cfg(feature = "aif")]
+        let _ = RegisterLibraryEntries(aif_exp_ptr());
         0
     }
 }
@@ -1241,6 +1353,8 @@ fn expbay_init(sema_attr: u32) -> i32 {
             return 1;
         }
         let _ = RegisterLibraryEntries(modem_exp_ptr());
+        #[cfg(feature = "aif")]
+        let _ = RegisterLibraryEntries(aif_exp_ptr());
         0
     }
 }
@@ -1331,6 +1445,9 @@ extern "C" {
     static _exp_dev9: IrxExportTable;
     /// `modem` v1.1 export table (defined in asm below).
     static _exp_modem: IrxExportTable;
+    /// `aifdev9` v1.1 export table (`aif` feature, asm below).
+    #[cfg(feature = "aif")]
+    static _exp_aifdev9: IrxExportTable;
 }
 
 #[inline(never)]
@@ -1341,6 +1458,12 @@ fn exp_ptr() -> *const IrxExportTable {
 #[inline(never)]
 fn modem_exp_ptr() -> *const IrxExportTable {
     core::hint::black_box(core::ptr::addr_of!(_exp_modem))
+}
+
+#[cfg(feature = "aif")]
+#[inline(never)]
+fn aif_exp_ptr() -> *const IrxExportTable {
+    core::hint::black_box(core::ptr::addr_of!(_exp_aifdev9))
 }
 
 // ---------------------------------------------------------------------
@@ -1552,6 +1675,32 @@ core::arch::global_asm!(
     ".word dev9RegisterPostDmaCb\n",
     ".word dev9ControlPIO3\n",
     ".word dev9LED2Ctl\n",
+    ".word 0\n",
+);
+
+// aifdev9 v1.1 export table (upstream `DEV9_ENABLE_AIF` build).
+#[cfg(feature = "aif")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_aifdev9\n",
+    "_exp_aifdev9:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"aifdev9\\0\"\n",
+    ".word _start\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word aifIsDetected\n",
+    ".word aifIntrEnable\n",
+    ".word aifIntrDisable\n",
+    ".word aifRegisterIntrCb\n",
+    ".word aifRegisterShutdownCb\n",
+    ".word aifRTCReadData\n",
+    ".word aifRTCWriteData\n",
     ".word 0\n",
 );
 

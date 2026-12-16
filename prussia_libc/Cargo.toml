@@ -13,6 +13,7 @@ prussia_fileio = { path = "../prussia_fileio" }
 prussia_sif = { path = "../prussia_sif" }
 prussia_debug = { path = "../prussia_debug" }
 prussia_devices = { path = "../prussia_devices" }
+prussia-net = { path = "../prussia_net" }
 
 [profile.dev]
 panic = "abort"

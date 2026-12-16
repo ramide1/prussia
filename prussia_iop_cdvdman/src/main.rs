@@ -26,9 +26,10 @@
 //! (`sceCdDecSet` is a no-op in the non-DNAS build upstream too),
 //! and `sceCdReadChain`'s chained DMA (sequential reads).
 //! Streaming (`sceCdSt*`) runs internally over Read0 instead of
-//! upstream's `cdvdstm` backend module (devctl `cdrom_stm:`),
-//! so `cdvdstm.irx` itself is not ported (documented V3.6
-//! deviation; the EE-visible streaming service is the same).
+//! upstream's separate `cdvdstm` backend module (devctl
+//! `cdrom_stm:`); the `cdvdstm` v1.1 export table is registered
+//! from here as well (termcall stops the internal stream), so
+//! `cdvdstm.irx` consumers resolve against this module.
 //! The registered power-off callback is stored, queryable via
 //! `sceCdSC(-26)` and invoked from the interrupt handler,
 //! upstream-faithfully (consumed by `poffsim`).
@@ -2875,6 +2876,9 @@ fn cdrom_driver_init() {
 extern "C" {
     /// `cdvdman` v1.1 export table (defined in asm below).
     static _exp_cdvdman: IrxExportTable;
+    /// `cdvdstm` v1.1 export table (defined in asm below; the
+    /// streaming backend folded into this module, see header).
+    static _exp_cdvdstm: IrxExportTable;
 }
 
 /// Module entry (upstream `_start`).
@@ -2882,6 +2886,9 @@ extern "C" {
 pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
     unsafe {
         if RegisterLibraryEntries(core::ptr::addr_of!(_exp_cdvdman)) != 0 {
+            return MODULE_NO_RESIDENT_END;
+        }
+        if RegisterLibraryEntries(core::ptr::addr_of!(_exp_cdvdstm)) != 0 {
             return MODULE_NO_RESIDENT_END;
         }
         let _ = DelDrv(b"cdrom\0".as_ptr());
@@ -2902,6 +2909,23 @@ pub extern "C" fn _retonly() {}
 /// Zero export slot (`_retzero` in exports.tab).
 #[no_mangle]
 pub extern "C" fn _retzero() -> i32 {
+    0
+}
+
+/// `cdvdstm_dummyentry` (`cdvdstm` ordinal 4): upstream prints
+/// a verbose line and returns 0.
+#[no_mangle]
+pub extern "C" fn cdvdstm_dummyentry() -> i32 {
+    0
+}
+
+/// `cdvdstm_termcall` (`cdvdstm` ordinal 2): upstream stops the
+/// stream backend (stop command through the stream handler,
+/// then `sceCdStStop`). Our streaming runs internally over
+/// Read0, so the equivalent stop is [`sceCdStStop`] itself.
+#[no_mangle]
+pub extern "C" fn cdvdstm_termcall() -> i32 {
+    sceCdStStop();
     0
 }
 
@@ -3108,6 +3132,25 @@ core::arch::global_asm!(
     ".word _retzero\n",
     ".word _retzero\n",
     ".word _retzero\n",
-    ".word _retzero\n",
+    ".word 0\n",
+);
+
+// cdvdstm v1.1 export table (upstream cdvdstm/exports.tab; the
+// streaming backend folded into this module — see header).
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_cdvdstm\n",
+    "_exp_cdvdstm:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"cdvdstm\\0\"\n",
+    ".word _start\n",
+    ".word _retonly\n",
+    ".word cdvdstm_termcall\n",
+    ".word _retonly\n",
+    ".word cdvdstm_dummyentry\n",
     ".word 0\n",
 );

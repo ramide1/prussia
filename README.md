@@ -218,7 +218,7 @@ described under *Prerequisites: PS2* and launch it from the menu.
 ## Samples
 
 `hello-rs` contains the smoke binary (`src/main.rs`, prints loader args then
-exits) plus 123 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
+exits) plus 124 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
 diagnostics). The ps2sdk samples (graph/cube/teapot/texture/vu1, libgs
 draw/doublebuffer, font, MPEG, timers, libc regress/rewinddir/nanosleep/
 timezone, audsrv players, pad/mouse/remote/multitap, tcpip, ioprpgen, …)
@@ -273,7 +273,9 @@ EE side:
 - Audio clients: SDR/SPU2 remote + EE callback server (`prussia_sdr`),
   audsrv streaming (`prussia_audsrv`), ps2snd (`prussia_ps2snd`).
 - Network client: BSD sockets over the ps2ips RPC server (incl. DNS),
-  netman MAC/link queries, plain netcnf reader (`prussia_net`).
+  netman MAC/link queries, plain netcnf reader (`prussia_net`), plus
+  the C ABI socket/`inet_*` layer and netdb over it
+  (`prussia_libc::socket`, `prussia_net::netdb`).
 - MPEG-1/2 IPU decoding (`prussia_mpeg`), relocatable ELF loader
   (`prussia_erl`), runtime ET_EXEC loader (`prussia_elfloader`), host
   `ioprpgen` tool (`tools/ioprpgen/`), and the generated PAC crate

@@ -201,6 +201,26 @@ fn main() -> ! {
         draw2d::arc_filled(&mut packet, 0, &Point { v0: v(120.0, 150.0), color: blue }, 30.0, 45.0, 315.0);
         draw2d::disable_blending();
         draw2d::line(&mut packet, 0, &Line { v0: v(0.0, 256.0), v1: v(512.0, 256.0), color: white });
+
+        // Literal draw_prim_start/prim_end + draw_convert_rgbaq:
+        // one Gouraud triangle filled with raw reglist qwords.
+        let prim = Prim { typ: 3, shading: 1, antialiasing: 1, ..Default::default() };
+        let start = packet.prim_start(0, &prim, prussia_gs::packet::convert_rgbaq(1.0, 0.25, 0.0, 1.0, 1.0));
+        for (gx, gy, gr, gg, gb) in [
+            (-0.6f32, -0.6f32, 1.0f32, 0.25f32, 0.0f32),
+            (0.6, -0.6, 0.25, 1.0, 0.0),
+            (0.0, 0.6, 0.0, 0.25, 1.0),
+        ] {
+            packet.push_raw(prussia_gs::packet::convert_rgbaq(gr, gg, gb, 1.0, 1.0));
+            packet.push_raw(prussia_gs::packet::convert_xyz(gx, gy, 0.0, 256.0, 256.0, 32));
+        }
+        packet.prim_end(start, 2, prussia_gs::packet::DRAW_RGBAQ_REGLIST);
+
+        // make_dmatag_full (packet2_chain_set_dma_tag layout).
+        let tag = prussia_dma::make_dmatag_full(16, 0, 7, 1, 0x1000, 0);
+        if frame == 0 {
+            let _ = writeln!(out, "[draw2d] dmatag_end=0x{:x}", tag[0]);
+        }
         packet.finish();
         sender.send(&mut packet);
         display.wait_finish_flag();

@@ -1,5 +1,11 @@
 [workspace]
 
+[features]
+# DEV9_ENABLE_AIF flavor (upstream `aifdev9` library v1.1): registers
+# the AIF (TOOL) interrupt/RTC exports; the default build keeps the
+# domestic direct-IRQ path exactly like upstream without the define.
+aif = []
+
 [package]
 name = "prussia_iop_dev9"
 version = "0.1.0"

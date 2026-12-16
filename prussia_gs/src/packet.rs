@@ -272,6 +272,19 @@ pub fn convert_rgbq(r: f32, g: f32, b: f32, alpha: u8, q: f32) -> u64 {
     )
 }
 
+/// `draw_convert_rgbaq` for one vertex: like [`convert_rgbq`]
+/// but alpha comes from the vertex colour float
+/// (`(int)(a * 128.0f)` upstream, truncated to a byte).
+pub fn convert_rgbaq(r: f32, g: f32, b: f32, a: f32, q: f32) -> u64 {
+    gif_set_rgbaq(
+        (r * 128.0) as i32 as u64,
+        (g * 128.0) as i32 as u64,
+        (b * 128.0) as i32 as u64,
+        (a * 128.0) as i32 as u64,
+        q.to_bits() as u64,
+    )
+}
+
 /// `draw_convert_st` for one vertex: texture coords scaled by
 /// `q` (upstream passes `q = 1/w`).
 pub fn convert_st(s: f32, t: f32, q: f32) -> u64 {
@@ -290,6 +303,19 @@ pub fn convert_xyz(x: f32, y: f32, z: f32, center_x: f32, center_y: f32, z_bits:
     let zf = (((z + 1.0) * max_z as f32) as i32) as u32 as u64;
     gif_set_xyz(xf, yf, zf)
 }
+
+/// `DRAW_XYZ_REGLIST` (draw3d.h): XYZ2, XYZ2.
+pub const DRAW_XYZ_REGLIST: u64 = gifreg::XYZ2 | (gifreg::XYZ2 << 4);
+/// `DRAW_RGBAQ_REGLIST` (draw3d.h): RGBAQ, XYZ2.
+pub const DRAW_RGBAQ_REGLIST: u64 = gifreg::RGBAQ | (gifreg::XYZ2 << 4);
+/// `DRAW_UV_REGLIST` (draw3d.h): UV, XYZ2.
+pub const DRAW_UV_REGLIST: u64 = gifreg::UV | (gifreg::XYZ2 << 4);
+/// `DRAW_RGBAQ_UV_REGLIST` (draw3d.h): RGBAQ, UV, XYZ2.
+pub const DRAW_RGBAQ_UV_REGLIST: u64 = gifreg::RGBAQ | (gifreg::UV << 4) | (gifreg::XYZ2 << 8);
+/// `DRAW_STQ_REGLIST` (draw3d.h): RGBAQ, ST, XYZ2.
+pub const DRAW_STQ_REGLIST: u64 = gifreg::RGBAQ | (gifreg::ST << 4) | (gifreg::XYZ2 << 8);
+/// `DRAW_STQ2_REGLIST` (draw3d.h): ST, RGBAQ, XYZ2 (VU1 order).
+pub const DRAW_STQ2_REGLIST: u64 = gifreg::ST | (gifreg::RGBAQ << 4) | (gifreg::XYZ2 << 8);
 
 /// `GIF_SET_UV(U, V)` (14.2 fixed-point fields).
 pub const fn gif_set_uv(u: u64, v: u64) -> u64 {
@@ -1042,6 +1068,47 @@ impl Packet {
             ),
             gsreg::TEX0,
         );
+    }
+
+    /// `draw_prim_start`: packed PRIM + initial RGBAQ, followed by
+    /// a placeholder REGLIST giftag. Returns the placeholder
+    /// index for [`Packet::prim_end`]; the caller fills raw
+    /// vertex qwords with `push_raw` between the two calls
+    /// (upstream's cursor protocol, idx instead of `qword_t *`).
+    pub fn prim_start(&mut self, context: u32, prim: &Prim, color_rgbaq: u64) -> usize {
+        self.push(gif_set_tag(2, 0, 0, 0, 0, 1), gifreg::AD);
+        self.push(
+            gif_set_prim(
+                prim.typ as u64,
+                prim.shading as u64,
+                prim.mapping as u64,
+                prim.fogging as u64,
+                prim.blending as u64,
+                prim.antialiasing as u64,
+                prim.mapping_type as u64,
+                context as u64,
+                prim.colorfix as u64,
+            ),
+            gifreg::PRIM,
+        );
+        self.push(color_rgbaq, gifreg::RGBAQ);
+        let idx = self.len;
+        self.push_raw(0);
+        self.push_raw(0);
+        idx
+    }
+
+    /// `draw_prim_end`: backpatch the REGLIST giftag at `start`
+    /// (from [`Packet::prim_start`]): loops = vertex qwords /
+    /// `nreg` (upstream `(vertex_qwords * 2) / nreg` in 128-bit
+    /// units, identical in 64-bit qword counting).
+    pub fn prim_end(&mut self, start: usize, nreg: u64, reglist: u64) {
+        debug_assert!(nreg > 0);
+        debug_assert!(start + 1 < self.len || start + 1 == self.len);
+        let data_qwords = self.len.saturating_sub(start + 2) as u64;
+        let loops = if nreg == 0 { 0 } else { data_qwords / nreg };
+        self.patch_raw(start, gif_set_tag(loops, 1, 0, 0, 1, nreg));
+        self.patch_raw(start + 1, reglist);
     }
 
     /// Emit one vertex in reglist order: RGBAQ, ST (when textured),

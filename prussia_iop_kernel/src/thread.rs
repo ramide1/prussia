@@ -99,12 +99,103 @@ impl Thread {
         check(unsafe { imp::ChangeThreadPriority(self.id, priority) }).map(|_| ())
     }
 
-    /// Terminate without running cleanup (`TerminateThread` is not
-    /// wrapped; use exit from the thread itself). Present for parity
-    /// with the EE API shape: deletes via kernel `DeleteThread` on Drop.
-    pub fn terminate(&self) -> Result<()> {
-        check(unsafe { imp::DeleteThread(self.id) }).map(|_| ())
+    /// Start with the separate-args form (`StartThreadArgs`,
+    /// ordinal 7): `args` is the `argc`-style word, `arg` the
+    /// argument block (thread entry receives both upstream).
+    pub fn start_args(&self, args: i32, arg: *mut c_void) -> Result<()> {
+        check(unsafe { imp::StartThreadArgs(self.id, args, arg) }).map(|_| ())
     }
+
+    /// Suspend the thread (`SuspendThread`, ordinal 29).
+    pub fn suspend(&self) -> Result<()> {
+        check(unsafe { imp::SuspendThread(self.id) }).map(|_| ())
+    }
+
+    /// `iSuspendThread` (ordinal 30), from interrupt context.
+    pub fn i_suspend(&self, _token: &InInterrupt) -> Result<()> {
+        check(unsafe { imp::iSuspendThread(self.id) }).map(|_| ())
+    }
+
+    /// Resume a suspended thread (`ResumeThread`, ordinal 31).
+    pub fn resume(&self) -> Result<()> {
+        check(unsafe { imp::ResumeThread(self.id) }).map(|_| ())
+    }
+
+    /// `iResumeThread` (ordinal 32), from interrupt context.
+    pub fn i_resume(&self, _token: &InInterrupt) -> Result<()> {
+        check(unsafe { imp::iResumeThread(self.id) }).map(|_| ())
+    }
+
+    /// Cancel pending wakeups (`CancelWakeupThread`, ordinal 27):
+    /// returns the discarded wakeup count in the kernel result.
+    pub fn cancel_wakeup(&self) -> Result<i32> {
+        check(unsafe { imp::CancelWakeupThread(self.id) })
+    }
+
+    /// Terminate without running cleanup (`TerminateThread`,
+    /// ordinal 10 — fixed from the previous ordinal-7 stub in
+    /// the 2026-12-16 mechanical audit).
+    pub fn terminate(&self) -> Result<()> {
+        check(unsafe { imp::TerminateThread(self.id) }).map(|_| ())
+    }
+
+    /// `iTerminateThread` (ordinal 11), from interrupt context.
+    pub fn i_terminate(&self, _token: &InInterrupt) -> Result<()> {
+        check(unsafe { imp::iTerminateThread(self.id) }).map(|_| ())
+    }
+}
+
+/// Disable thread dispatch (`DisableDispatchThread`, ordinal 12):
+/// no context switch away from the calling thread until
+/// [`enable_dispatch_thread`].
+pub fn disable_dispatch_thread() -> Result<()> {
+    check(unsafe { imp::DisableDispatchThread() }).map(|_| ())
+}
+
+/// Enable thread dispatch (`EnableDispatchThread`, ordinal 13).
+pub fn enable_dispatch_thread() -> Result<()> {
+    check(unsafe { imp::EnableDispatchThread() }).map(|_| ())
+}
+
+/// Force a waiting thread runnable (`ReleaseWaitThread`,
+/// ordinal 18).
+pub fn release_wait_thread(thread_id: i32) -> Result<()> {
+    check(unsafe { imp::ReleaseWaitThread(thread_id) }).map(|_| ())
+}
+
+/// `iReleaseWaitThread` (ordinal 19), from interrupt context.
+pub fn i_release_wait_thread(_token: &InInterrupt, thread_id: i32) -> Result<()> {
+    check(unsafe { imp::iReleaseWaitThread(thread_id) }).map(|_| ())
+}
+
+/// Move the highest-priority thread at `priority` to the head of
+/// its ready queue (`RotateThreadReadyQueue`, ordinal 16).
+pub fn rotate_ready_queue(priority: i32) -> Result<()> {
+    check(unsafe { imp::RotateThreadReadyQueue(priority) }).map(|_| ())
+}
+
+/// `iRotateThreadReadyQueue` (ordinal 17), from interrupt context.
+pub fn i_rotate_ready_queue(_token: &InInterrupt, priority: i32) -> Result<()> {
+    check(unsafe { imp::iRotateThreadReadyQueue(priority) }).map(|_| ())
+}
+
+/// Current priority of the calling thread
+/// (`GetThreadCurrentPriority`, ordinal 42, xthbase).
+pub fn current_priority() -> i32 {
+    unsafe { imp::GetThreadCurrentPriority() }
+}
+
+/// Low 32 bits of the kernel system clock (`GetSystemTimeLow`,
+/// ordinal 43, xthbase).
+pub fn system_time_low() -> u32 {
+    unsafe { imp::GetSystemTimeLow() }
+}
+
+/// System status snapshot (`ReferSystemStatus`, ordinal 44,
+/// xthbase): fills `info` (size bytes, kernel-version dependent
+/// layout `iop_sys_status_t`) and returns the kernel result.
+pub fn refer_system_status(info: *mut c_void, size: usize) -> Result<()> {
+    check(unsafe { imp::ReferSystemStatus(info, size) }).map(|_| ())
 }
 
 impl Drop for Thread {

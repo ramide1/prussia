@@ -246,6 +246,7 @@ dependencies = [
 name = "prussia_libc"
 version = "0.1.0"
 dependencies = [
+ "prussia-net",
  "prussia_debug",
  "prussia_devices",
  "prussia_fileio",

@@ -4,6 +4,7 @@
 
 use crate::imports as imp;
 use crate::{check, InInterrupt, Result};
+use core::ffi::c_void;
 
 /// Semaphore attribute (`SA_THFIFO`): FIFO wakeup order.
 pub const SA_THFIFO: u32 = 0x000;
@@ -25,6 +26,33 @@ pub struct IopSema {
 }
 
 const _: () = assert!(core::mem::size_of::<IopSema>() == 16);
+
+/// `iop_sema_info_t` — `ReferSemaStatus` result (thsemap.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct IopSemaInfo {
+    /// Attributes.
+    pub attr: u32,
+    /// Option field.
+    pub option: u32,
+    /// Initial count.
+    pub initial: i32,
+    /// Maximum count.
+    pub max: i32,
+    /// Current count.
+    pub current: i32,
+    /// Threads currently waiting.
+    pub num_wait_threads: i32,
+    /// Reserved.
+    pub reserved: [i32; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<IopSemaInfo>() == 32);
+
+/// Mutex initial state: locked (count 0).
+pub const IOP_MUTEX_LOCKED: i32 = 0;
+/// Mutex initial state: unlocked (count 1).
+pub const IOP_MUTEX_UNLOCKED: i32 = 1;
 
 /// Semaphore creation parameters.
 #[derive(Clone, Copy)]
@@ -126,6 +154,32 @@ impl Sema {
     /// token (e.g. alarm handlers registered with `timer::set_alarm`).
     pub fn i_signal_id(id: i32) -> Result<()> {
         check(unsafe { imp::iSignalSema(id) }).map(|_| ())
+    }
+
+    /// `CreateMutex(state)` upstream inline: a binary semaphore
+    /// (attr 0, max 1, initial = `state`:
+    /// [`IOP_MUTEX_LOCKED`]/[`IOP_MUTEX_UNLOCKED`]).
+    pub fn create_mutex(state: i32) -> Result<Self> {
+        Self::create(SemaConfig {
+            attr: 0,
+            option: 0,
+            initial: state,
+            max: 1,
+        })
+    }
+
+    /// Semaphore status (`ReferSemaStatus`, ordinal 11).
+    pub fn refer_status(&self) -> Result<IopSemaInfo> {
+        let mut info = IopSemaInfo::default();
+        check(unsafe { imp::ReferSemaStatus(self.id, &mut info as *mut IopSemaInfo as *mut c_void) })?;
+        Ok(info)
+    }
+
+    /// `iReferSemaStatus` (ordinal 12), from interrupt context.
+    pub fn i_refer_status(&self, _token: &InInterrupt) -> Result<IopSemaInfo> {
+        let mut info = IopSemaInfo::default();
+        check(unsafe { imp::iReferSemaStatus(self.id, &mut info as *mut IopSemaInfo as *mut c_void) })?;
+        Ok(info)
     }
 
     /// Delete the semaphore now (`DeleteSema`, ordinal 5); also

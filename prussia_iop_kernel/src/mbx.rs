@@ -24,6 +24,26 @@ pub struct IopMbx {
 
 const _: () = assert!(core::mem::size_of::<IopMbx>() == 8);
 
+/// `iop_mbx_status_t` — `ReferMbxStatus` result (thmsgbx.h).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct IopMbxStatus {
+    /// Attributes.
+    pub attr: u32,
+    /// Option field.
+    pub option: u32,
+    /// Threads currently waiting.
+    pub num_wait_threads: i32,
+    /// Queued messages.
+    pub num_message: i32,
+    /// Oldest queued message packet (`iop_message_t *`).
+    pub top_packet: *mut c_void,
+    /// Reserved.
+    pub reserved: [i32; 2],
+}
+
+const _: () = assert!(core::mem::size_of::<IopMbxStatus>() == 28);
+
 /// An IOP message box. Dropping deletes it (`DeleteMbx`).
 pub struct Mbx {
     id: i32,
@@ -69,6 +89,20 @@ impl Mbx {
         } else {
             Err(crate::IopError(r))
         }
+    }
+
+    /// Mailbox status (`ReferMbxStatus`, ordinal 11).
+    pub fn refer_status(&self) -> Result<IopMbxStatus> {
+        let mut info = IopMbxStatus::default();
+        check(unsafe { imp::ReferMbxStatus(self.id, &mut info as *mut IopMbxStatus as *mut c_void) })?;
+        Ok(info)
+    }
+
+    /// `iReferMbxStatus` (ordinal 12), from interrupt context.
+    pub fn i_refer_status(&self, _token: &InInterrupt) -> Result<IopMbxStatus> {
+        let mut info = IopMbxStatus::default();
+        check(unsafe { imp::iReferMbxStatus(self.id, &mut info as *mut IopMbxStatus as *mut c_void) })?;
+        Ok(info)
     }
 
     /// Delete the mailbox now (`DeleteMbx`, ordinal 5).

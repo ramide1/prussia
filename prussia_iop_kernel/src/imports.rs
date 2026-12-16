@@ -123,8 +123,18 @@ extern "C" {
     pub fn DeleteThread(thread_id: c_int) -> c_int;
     /// `StartThread` (6).
     pub fn StartThread(thread_id: c_int, param: *mut c_void) -> c_int;
-    /// `TerminateThread` (7).
+    /// `StartThreadArgs` (7).
+    pub fn StartThreadArgs(thread_id: c_int, args: c_int, argp: *mut c_void) -> c_int;
+    /// `TerminateThread` (10; the stub previously carried
+    /// ordinal 7 = StartThreadArgs — fixed in the 2026-12-16
+    /// mechanical audit against threadman exports.tab).
     pub fn TerminateThread(thread_id: c_int) -> c_int;
+    /// `iTerminateThread` (11).
+    pub fn iTerminateThread(thread_id: c_int) -> c_int;
+    /// `DisableDispatchThread` (12).
+    pub fn DisableDispatchThread() -> c_int;
+    /// `EnableDispatchThread` (13).
+    pub fn EnableDispatchThread() -> c_int;
     /// `ExitThread` (8): never returns.
     pub fn ExitThread() -> !;
     /// `ExitDeleteThread` (9): never returns.
@@ -173,6 +183,30 @@ extern "C" {
     pub fn SysClock2USec(sys_clock: *const SysClock, sec: *mut c_uint, usec: *mut c_uint);
     /// `GetSystemStatusFlag` (41).
     pub fn GetSystemStatusFlag() -> c_int;
+    /// `RotateThreadReadyQueue` (16).
+    pub fn RotateThreadReadyQueue(priority: c_int) -> c_int;
+    /// `iRotateThreadReadyQueue` (17).
+    pub fn iRotateThreadReadyQueue(priority: c_int) -> c_int;
+    /// `ReleaseWaitThread` (18).
+    pub fn ReleaseWaitThread(thread_id: c_int) -> c_int;
+    /// `iReleaseWaitThread` (19).
+    pub fn iReleaseWaitThread(thread_id: c_int) -> c_int;
+    /// `CancelWakeupThread` (27).
+    pub fn CancelWakeupThread(thread_id: c_int) -> c_int;
+    /// `SuspendThread` (29).
+    pub fn SuspendThread(thread_id: c_int) -> c_int;
+    /// `iSuspendThread` (30).
+    pub fn iSuspendThread(thread_id: c_int) -> c_int;
+    /// `ResumeThread` (31).
+    pub fn ResumeThread(thread_id: c_int) -> c_int;
+    /// `iResumeThread` (32).
+    pub fn iResumeThread(thread_id: c_int) -> c_int;
+    /// `GetThreadCurrentPriority` (42, xthbase).
+    pub fn GetThreadCurrentPriority() -> c_int;
+    /// `GetSystemTimeLow` (43, xthbase).
+    pub fn GetSystemTimeLow() -> c_uint;
+    /// `ReferSystemStatus` (44, xthbase).
+    pub fn ReferSystemStatus(info: *mut c_void, size: usize) -> c_int;
 
     // ---- thsemap ----
     /// `CreateSema` (thsemap ordinal 4). Param is `iop_sema_t*`.
@@ -187,6 +221,10 @@ extern "C" {
     pub fn WaitSema(sema_id: c_int) -> c_int;
     /// `PollSema` (9).
     pub fn PollSema(sema_id: c_int) -> c_int;
+    /// `ReferSemaStatus` (11).
+    pub fn ReferSemaStatus(sema_id: c_int, info: *mut c_void) -> c_int;
+    /// `iReferSemaStatus` (12).
+    pub fn iReferSemaStatus(sema_id: c_int, info: *mut c_void) -> c_int;
 
     // ---- thevent ----
     /// `CreateEventFlag` (thevent ordinal 4). Param is `iop_event_t*`.
@@ -223,6 +261,10 @@ extern "C" {
     pub fn ReceiveMbx(mbx_id: c_int, msg: *mut *mut c_void, flag: c_int) -> c_int;
     /// `PollMbx` (9).
     pub fn PollMbx(mbx_id: c_int, msg: *mut *mut c_void) -> c_int;
+    /// `ReferMbxStatus` (11).
+    pub fn ReferMbxStatus(mbx_id: c_int, info: *mut c_void) -> c_int;
+    /// `iReferMbxStatus` (12).
+    pub fn iReferMbxStatus(mbx_id: c_int, info: *mut c_void) -> c_int;
 
     // ---- intrman ----
     /// `RegisterIntrHandler` (intrman ordinal 4).
@@ -275,6 +317,12 @@ extern "C" {
     pub fn QueryMaxFreeMemSize() -> c_uint;
     /// `QueryTotalFreeMemSize` (8).
     pub fn QueryTotalFreeMemSize() -> c_uint;
+    /// `QueryBlockTopAddress` (9).
+    pub fn QueryBlockTopAddress(address: *mut c_void) -> *mut c_void;
+    /// `QueryBlockSize` (10).
+    pub fn QueryBlockSize(address: *mut c_void) -> c_int;
+    /// `GetSysMemoryInfo` (11, xsysmem).
+    pub fn GetSysMemoryInfo(flag: c_int, info: *mut c_void);
     /// `Kprintf` (14): IOP kernel printf (variadic).
     pub fn Kprintf(fmt: *const u8, ...) -> c_int;
 
@@ -330,7 +378,11 @@ core::arch::global_asm!(
     ".globl CreateThread\nCreateThread:\n.word 0x03e00008\n.word 0x24000004\n",
     ".globl DeleteThread\nDeleteThread:\n.word 0x03e00008\n.word 0x24000005\n",
     ".globl StartThread\nStartThread:\n.word 0x03e00008\n.word 0x24000006\n",
-    ".globl TerminateThread\nTerminateThread:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl StartThreadArgs\nStartThreadArgs:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl TerminateThread\nTerminateThread:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl iTerminateThread\niTerminateThread:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl DisableDispatchThread\nDisableDispatchThread:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl EnableDispatchThread\nEnableDispatchThread:\n.word 0x03e00008\n.word 0x2400000d\n",
     ".globl ExitThread\nExitThread:\n.word 0x03e00008\n.word 0x24000008\n",
     ".globl ExitDeleteThread\nExitDeleteThread:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl ChangeThreadPriority\nChangeThreadPriority:\n.word 0x03e00008\n.word 0x2400000e\n",
@@ -351,6 +403,18 @@ core::arch::global_asm!(
     ".globl USec2SysClock\nUSec2SysClock:\n.word 0x03e00008\n.word 0x24000027\n",
     ".globl SysClock2USec\nSysClock2USec:\n.word 0x03e00008\n.word 0x24000028\n",
     ".globl GetSystemStatusFlag\nGetSystemStatusFlag:\n.word 0x03e00008\n.word 0x24000029\n",
+    ".globl RotateThreadReadyQueue\nRotateThreadReadyQueue:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl iRotateThreadReadyQueue\niRotateThreadReadyQueue:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl ReleaseWaitThread\nReleaseWaitThread:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl iReleaseWaitThread\niReleaseWaitThread:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".globl CancelWakeupThread\nCancelWakeupThread:\n.word 0x03e00008\n.word 0x2400001b\n",
+    ".globl SuspendThread\nSuspendThread:\n.word 0x03e00008\n.word 0x2400001d\n",
+    ".globl iSuspendThread\niSuspendThread:\n.word 0x03e00008\n.word 0x2400001e\n",
+    ".globl ResumeThread\nResumeThread:\n.word 0x03e00008\n.word 0x2400001f\n",
+    ".globl iResumeThread\niResumeThread:\n.word 0x03e00008\n.word 0x24000020\n",
+    ".globl GetThreadCurrentPriority\nGetThreadCurrentPriority:\n.word 0x03e00008\n.word 0x2400002a\n",
+    ".globl GetSystemTimeLow\nGetSystemTimeLow:\n.word 0x03e00008\n.word 0x2400002b\n",
+    ".globl ReferSystemStatus\nReferSystemStatus:\n.word 0x03e00008\n.word 0x2400002c\n",
     ".word 0, 0\n",
 );
 
@@ -363,6 +427,8 @@ core::arch::global_asm!(
     ".globl iSignalSema\niSignalSema:\n.word 0x03e00008\n.word 0x24000007\n",
     ".globl WaitSema\nWaitSema:\n.word 0x03e00008\n.word 0x24000008\n",
     ".globl PollSema\nPollSema:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl ReferSemaStatus\nReferSemaStatus:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl iReferSemaStatus\niReferSemaStatus:\n.word 0x03e00008\n.word 0x2400000c\n",
     ".word 0, 0\n",
 );
 
@@ -391,6 +457,8 @@ core::arch::global_asm!(
     ".globl iSendMbx\niSendMbx:\n.word 0x03e00008\n.word 0x24000007\n",
     ".globl ReceiveMbx\nReceiveMbx:\n.word 0x03e00008\n.word 0x24000008\n",
     ".globl PollMbx\nPollMbx:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl ReferMbxStatus\nReferMbxStatus:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl iReferMbxStatus\niReferMbxStatus:\n.word 0x03e00008\n.word 0x2400000c\n",
     ".word 0, 0\n",
 );
 
@@ -430,6 +498,9 @@ core::arch::global_asm!(
     ".globl QueryMaxFreeMemSize\nQueryMaxFreeMemSize:\n.word 0x03e00008\n.word 0x24000007\n",
     ".globl QueryTotalFreeMemSize\nQueryTotalFreeMemSize:\n.word 0x03e00008\n.word 0x24000008\n",
     ".globl Kprintf\nKprintf:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl QueryBlockTopAddress\nQueryBlockTopAddress:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl QueryBlockSize\nQueryBlockSize:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl GetSysMemoryInfo\nGetSysMemoryInfo:\n.word 0x03e00008\n.word 0x2400000b\n",
     ".word 0, 0\n",
 );
 
@@ -475,6 +546,97 @@ extern "C" {
     pub fn HeapChunkSize(chunk: *mut c_void) -> c_int;
 }
 
+extern "C" {
+    // ---- thfpool (threadman) ----
+    /// `CreateFpl` (thfpool ordinal 4).
+    pub fn CreateFpl(param: *const c_void) -> c_int;
+    /// `DeleteFpl` (5).
+    pub fn DeleteFpl(fpl_id: c_int) -> c_int;
+    /// `AllocateFpl` (6).
+    pub fn AllocateFpl(fpl_id: c_int) -> *mut c_void;
+    /// `pAllocateFpl` (7, poll).
+    pub fn pAllocateFpl(fpl_id: c_int) -> *mut c_void;
+    /// `ipAllocateFpl` (8).
+    pub fn ipAllocateFpl(fpl_id: c_int) -> *mut c_void;
+    /// `FreeFpl` (9).
+    pub fn FreeFpl(fpl_id: c_int, memory: *mut c_void) -> c_int;
+    /// `ReferFplStatus` (11).
+    pub fn ReferFplStatus(fpl_id: c_int, info: *mut c_void) -> c_int;
+    /// `iReferFplStatus` (12).
+    pub fn iReferFplStatus(fpl_id: c_int, info: *mut c_void) -> c_int;
+
+    // ---- thvpool (threadman) ----
+    /// `CreateVpl` (thvpool ordinal 4).
+    pub fn CreateVpl(param: *const c_void) -> c_int;
+    /// `DeleteVpl` (5).
+    pub fn DeleteVpl(vpl_id: c_int) -> c_int;
+    /// `AllocateVpl` (6).
+    pub fn AllocateVpl(vpl_id: c_int, size: c_int) -> *mut c_void;
+    /// `pAllocateVpl` (7, poll).
+    pub fn pAllocateVpl(vpl_id: c_int, size: c_int) -> *mut c_void;
+    /// `ipAllocateVpl` (8).
+    pub fn ipAllocateVpl(vpl_id: c_int, size: c_int) -> *mut c_void;
+    /// `FreeVpl` (9).
+    pub fn FreeVpl(vpl_id: c_int, memory: *mut c_void) -> c_int;
+    /// `ReferVplStatus` (11).
+    pub fn ReferVplStatus(vpl_id: c_int, info: *mut c_void) -> c_int;
+    /// `iReferVplStatus` (12).
+    pub fn iReferVplStatus(vpl_id: c_int, info: *mut c_void) -> c_int;
+
+    // ---- timrman (hard timers) ----
+    /// `GetTimersTable` (timrman ordinal 3).
+    pub fn GetTimersTable() -> *mut c_void;
+    /// `AllocHardTimer` (4).
+    pub fn AllocHardTimer(source: c_int, size: c_int, prescale: c_int) -> c_int;
+    /// `ReferHardTimer` (5).
+    pub fn ReferHardTimer(source: c_int, size: c_int, mode: c_int, modemask: c_int) -> c_int;
+    /// `FreeHardTimer` (6).
+    pub fn FreeHardTimer(timid: c_int) -> c_int;
+    /// `SetTimerMode` (7).
+    pub fn SetTimerMode(timid: c_int, mode: c_int);
+    /// `GetTimerStatus` (8).
+    pub fn GetTimerStatus(timid: c_int) -> c_uint;
+    /// `SetTimerCounter` (9).
+    pub fn SetTimerCounter(timid: c_int, count: c_uint);
+    /// `GetTimerCounter` (10).
+    pub fn GetTimerCounter(timid: c_int) -> c_uint;
+    /// `SetTimerCompare` (11).
+    pub fn SetTimerCompare(timid: c_int, compare: c_uint);
+    /// `GetTimerCompare` (12).
+    pub fn GetTimerCompare(timid: c_int) -> c_uint;
+    /// `SetHoldMode` (13).
+    pub fn SetHoldMode(holdnum: c_int, mode: c_int);
+    /// `GetHoldMode` (14).
+    pub fn GetHoldMode(holdnum: c_int) -> c_uint;
+    /// `GetHoldReg` (15).
+    pub fn GetHoldReg(holdnum: c_int) -> c_uint;
+    /// `GetHardTimerIntrCode` (16).
+    pub fn GetHardTimerIntrCode(timid: c_int) -> c_int;
+    /// `GetTimerMode` (17, xtimrman).
+    pub fn GetTimerMode(timid: c_int) -> c_uint;
+    /// `GetTimerReadFunc` (18, xtimrman).
+    pub fn GetTimerReadFunc(timid: c_int) -> *const c_void;
+    /// `SetTimerHandler` (20, xtimrman).
+    pub fn SetTimerHandler(
+        timid: c_int,
+        comparevalue: c_uint,
+        timeuphandler: extern "C" fn(*mut c_void) -> c_uint,
+        common: *mut c_void,
+    ) -> c_int;
+    /// `SetOverflowHandler` (21, xtimrman).
+    pub fn SetOverflowHandler(
+        timid: c_int,
+        handler: extern "C" fn(*mut c_void) -> c_uint,
+        common: *mut c_void,
+    ) -> c_int;
+    /// `SetupHardTimer` (22, xtimrman).
+    pub fn SetupHardTimer(timid: c_int, source: c_int, mode: c_int, prescale: c_int) -> c_int;
+    /// `StartHardTimer` (23, xtimrman).
+    pub fn StartHardTimer(timid: c_int) -> c_int;
+    /// `StopHardTimer` (24, xtimrman).
+    pub fn StopHardTimer(timid: c_int) -> c_int;
+}
+
 // heaplib import table (version 1.1): CreateHeap=4, DeleteHeap=5,
 // AllocHeapMemory=6, FreeHeapMemory=7, HeapTotalFreeSize=8,
 // HeapPrepare=11, HeapChunkSize=15 (indexes 12..14 are internal
@@ -503,5 +665,63 @@ core::arch::global_asm!(
     ".globl HeapChunkSize\nHeapChunkSize:\n.word 0x03e00008\n.word 0x2400000f\n",
     ".word 0x03e00008\n.word 0x24000010\n",
     ".word 0x03e00008\n.word 0x24000011\n",
+    ".word 0, 0\n",
+);
+
+// thfpool import table (version 1.1): CreateFpl=4 .. iReferFplStatus=12.
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_thfpool\n_imp_thfpool:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"thfpool\\0\"\n",
+    ".globl CreateFpl\nCreateFpl:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl DeleteFpl\nDeleteFpl:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl AllocateFpl\nAllocateFpl:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl pAllocateFpl\npAllocateFpl:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl ipAllocateFpl\nipAllocateFpl:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl FreeFpl\nFreeFpl:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl ReferFplStatus\nReferFplStatus:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl iReferFplStatus\niReferFplStatus:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".word 0, 0\n",
+);
+
+// thvpool import table (version 1.1): CreateVpl=4 .. iReferVplStatus=12.
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_thvpool\n_imp_thvpool:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"thvpool\\0\"\n",
+    ".globl CreateVpl\nCreateVpl:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl DeleteVpl\nDeleteVpl:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl AllocateVpl\nAllocateVpl:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl pAllocateVpl\npAllocateVpl:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl ipAllocateVpl\nipAllocateVpl:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl FreeVpl\nFreeVpl:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl ReferVplStatus\nReferVplStatus:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl iReferVplStatus\niReferVplStatus:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".word 0, 0\n",
+);
+
+// timrman import table (version 1.3): GetTimersTable=3 .. StopHardTimer=24.
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_timrman\n_imp_timrman:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0103\n.short 0\n.ascii \"timrman\\0\"\n",
+    ".globl GetTimersTable\nGetTimersTable:\n.word 0x03e00008\n.word 0x24000003\n",
+    ".globl AllocHardTimer\nAllocHardTimer:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl ReferHardTimer\nReferHardTimer:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl FreeHardTimer\nFreeHardTimer:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl SetTimerMode\nSetTimerMode:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl GetTimerStatus\nGetTimerStatus:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl SetTimerCounter\nSetTimerCounter:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl GetTimerCounter\nGetTimerCounter:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl SetTimerCompare\nSetTimerCompare:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl GetTimerCompare\nGetTimerCompare:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl SetHoldMode\nSetHoldMode:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl GetHoldMode\nGetHoldMode:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl GetHoldReg\nGetHoldReg:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl GetHardTimerIntrCode\nGetHardTimerIntrCode:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl GetTimerMode\nGetTimerMode:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl GetTimerReadFunc\nGetTimerReadFunc:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl SetTimerHandler\nSetTimerHandler:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl SetOverflowHandler\nSetOverflowHandler:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".globl SetupHardTimer\nSetupHardTimer:\n.word 0x03e00008\n.word 0x24000016\n",
+    ".globl StartHardTimer\nStartHardTimer:\n.word 0x03e00008\n.word 0x24000017\n",
+    ".globl StopHardTimer\nStopHardTimer:\n.word 0x03e00008\n.word 0x24000018\n",
     ".word 0, 0\n",
 );

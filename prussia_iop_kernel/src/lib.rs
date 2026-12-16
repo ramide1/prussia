@@ -25,6 +25,10 @@ pub mod console;
 pub mod eventflag;
 /// Message boxes (`thmsgbx`).
 pub mod mbx;
+/// Fixed-size memory pools (`thfpool`).
+pub mod fpool;
+/// Variable-size memory pools (`thvpool`).
+pub mod vpool;
 /// System memory and caches (`sysmem`, `loadcore`).
 pub mod mem;
 /// Threads (`thbase`).
