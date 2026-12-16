@@ -1,0 +1,26 @@
+[workspace]
+
+[features]
+# ROM 2.20 XPARAM database (upstream DATABASE=1).
+db220 = []
+# ROM 2.50 XPARAM database (upstream DATABASE=2).
+db250 = []
+
+[package]
+name = "prussia_iop_xparam"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP xparam (Deckard/TOOL XPARAM setter, ps2sdk iop/deckard/xparam port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt" }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false
