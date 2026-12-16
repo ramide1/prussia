@@ -14,6 +14,8 @@ use core::fmt;
 
 pub mod bootstrap;
 pub mod cmd;
+/// Runtime IOPRP image generation (`ee/ioprpgen` equivalent).
+pub mod ioprpgen;
 pub mod rpc;
 pub mod sbv;
 pub mod server;

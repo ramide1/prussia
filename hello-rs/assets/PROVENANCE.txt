@@ -2,6 +2,10 @@ IOP module binaries used by the hello-rs samples (loaded at runtime via
 prussia_sif::bootstrap::exec_module_buffer):
 
 - prussietest.irx   : custom minimal RPC test module; source in prussietest.c
+- igreeting.irx     : ps2sdk prebuilt iop/irx (embedded by ioprpgen_sample)
+- sifinit.irx       : ps2sdk prebuilt iop/irx (embedded by ioprpgen_sample)
+- timemani.irx      : ps2sdk prebuilt iop/irx, symlink target timrman.irx (embedded by ioprpgen_sample)
+- threadman.irx     : ps2sdk prebuilt iop/irx (embedded by ioprpgen_sample)
 - blink.irx         : Rust-built IOP module (prussia_iop_rt/blink), no C toolchain
 - ramfs.irx         : Rust-built IOP ramfs driver (prussia_iop_ramdrv), no C toolchain
 - sio2man.irx       : ps2sdk iop/sio/sio2man (required by padman)

@@ -16,12 +16,12 @@
 //!   `fontx` (FontX2 file/KROM loads + point-list print with
 //!   alignment incl. SJIS) and `fsfont` (FontStudio ini parse +
 //!   fixed-UV sprite print) are implemented; see those modules.
-//! - `libgs`: no separate C-ABI surface. Its operations map to this
-//!   crate's Rust API (`GsResetGraph` -> `Display::init`,
-//!   double-buffer -> `Display::flip_to`, packet tables ->
-//!   `Packet` + `GifSender`, VRAM alloc -> `vram_allocate`), which
-//!   is the V1 Rust-idiomatic decision; a symbol-for-symbol port
-//!   would duplicate state with no consumer.
+//! - `libgs`: literal transliteration in the `libgs` module
+//!   (env structs, low-level register setters, raw `dma.c`
+//!   GIF sends, packet tables, VRAM allocator, double-buffer
+//!   state), alongside the Rust-idiomatic `Display`/`Packet`
+//!   surface above. The two paths keep separate state (as
+//!   upstream `graph` vs `libgs` do); use one per program.
 //! - `packet`/`packet2`: covered by `Packet` (packed/IMAGE tags)
 //!   and `vu::VuPacket` (packet2 chain/VIF builders incl. the
 //!   `packet2_utils_vu_*` sequences the VU1 sample uses).
@@ -40,6 +40,10 @@ pub mod font;
 pub mod fontx;
 /// FontStudio ini fonts (`fontstudio_*` equivalents).
 pub mod fsfont;
+/// Literal `libgs` surface (env structs, low-level setters,
+/// packet tables, VRAM allocator) transliterated from
+/// ps2sdk `ee/libgs`.
+pub mod libgs;
 pub mod packet;
 pub mod regs;
 /// VU1/VIF1 packet building and microprogram upload.
