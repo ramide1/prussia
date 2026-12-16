@@ -1,0 +1,11 @@
+[build]
+target = "../iop.json"
+
+[unstable]
+json-target-spec = true
+build-std = ["core", "compiler_builtins"]
+
+# Relocatable partial link (-dc -r), as ps2sdk IOP module builds: the
+# output stays an ET_REL ELF with .rel.* sections for srxfixup --irx1.
+[target.'cfg(target_arch = "mips")']
+rustflags = ["-C", "llvm-args=-mgpopt=false", "-C", "link-arg=-dc", "-C", "link-arg=-r", "-C", "link-arg=--entry=_start"]
