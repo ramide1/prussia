@@ -216,7 +216,7 @@ described under *Prerequisites: PS2* and launch it from the menu.
 ## Samples
 
 `hello-rs` contains the smoke binary (`src/main.rs`, prints loader args then
-exits) plus 91 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
+exits) plus 102 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
 diagnostics). The ps2sdk samples (graph/cube/teapot/texture/vu1, font,
 MPEG, timers, libc regress/rewinddir/nanosleep/timezone, audsrv players,
 pad, tcpip, …) are ported as Prussia samples and verified against
@@ -306,7 +306,9 @@ What remains is hardware-gated:
   on a real PS2 (OPL/USB) so IOP entry points actually execute; PCSX2
   evidence so far is mostly build + load. Known open HW issues: display
   black-screen on the test slim (register-readback discriminator
-  `HW_T27` prepared, run pending) and SIF2 IOP-to-EE reads after
+  `HW_T28` built and on the pendrive, run pending: single end-of-run
+  mc0 flush + on-screen hex readout, after `HW_T27`'s per-line
+  flushes never landed a file) and SIF2 IOP-to-EE reads after
   uLaunchELF launch (confirmed again by `HW_T26` hanging on a
   `rom0:ROMVER` read; writes/flushes work).
 - **Remaining IOP ports** (all runtime-blocked on today's test setup —
