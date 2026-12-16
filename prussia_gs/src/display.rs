@@ -658,6 +658,17 @@ impl Display {
         factor * (self.disp_h.get() as f32 / self.disp_w.get() as f32)
     }
 
+    /// Arm the vsync wait (`graph_start_vsync`): writes the
+    /// current VSINT bit back to CSR (clearing a pending flag),
+    /// transliterated from upstream's
+    /// `*GS_REG_CSR |= *GS_REG_CSR & 8` read-modify-write. The
+    /// write carries only bit 3 (8 or 0), so no other CSR flag
+    /// (e.g. FINISH) can be clobbered.
+    pub fn start_vsync(&self) {
+        let v = regs::read_reg(regs::REG_CSR) & 8;
+        regs::write_reg(regs::REG_CSR, v);
+    }
+
     /// Wait for the next vertical sync (CSR VSINT poll, as graph_wait_vsync).
     pub fn wait_vsync(&self) {
         // Write only the VSINT clear bit (1-to-clear): a full CSR

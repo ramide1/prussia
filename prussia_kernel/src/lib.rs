@@ -149,6 +149,12 @@ pub fn disable_cache(cache: i32) -> i32 {
     unsafe { syscall1(NR_DISABLE_CACHE, cache) }
 }
 
+/// `KSeg0` syscall (0x60): kernel segment-mode helper
+/// (upstream returns void).
+pub fn k_seg0(arg: i32) {
+    unsafe { syscall1(NR_KSEG0, arg) };
+}
+
 /// Console machine type (`MachineType`).
 pub fn machine_type() -> i32 {
     unsafe { syscall0(NR_MACHINE_TYPE) }
@@ -379,34 +385,91 @@ pub fn i_put_tlb_entry(token: &InInterrupt, page_mask: u32, entry_hi: u32, entry
     })
 }
 
-/// Install a TLB entry by index (`_SetTLBEntry`).
+/// Install a TLB entry by index (`_SetTLBEntry`, five arguments
+/// via the stack-arg stub [`syscall5`]).
 pub fn set_tlb_entry(index: u32, page_mask: u32, entry_hi: u32, entry_lo0: u32, entry_lo1: u32) -> Result<i32> {
-    // 5 args exceed the 4-register syscall form; the kernel reads the
-    // 5th from the stack — our wrappers are 4-arg only, so index-based
-    // set is exposed via put (probe-first) semantics instead: use
-    // put_tlb_entry. This fn exists for API parity and forwards the
-    // first four via the index-less path.
-    let _ = index;
-    put_tlb_entry(page_mask, entry_hi, entry_lo0, entry_lo1)
+    check(unsafe {
+        syscall5(
+            NR_SET_TLB_ENTRY,
+            index as i32,
+            page_mask as i32,
+            entry_hi as i32,
+            entry_lo0 as i32,
+            entry_lo1 as i32,
+        )
+    })
 }
 
-/// Read a TLB entry by index (`GetTLBEntry`); returns (mask, hi, lo0, lo1).
+/// Read a TLB entry by index (`GetTLBEntry`); returns
+/// (mask, hi, lo0, lo1). All five arguments (index + four output
+/// pointers) go through [`syscall5`], so `entry_lo1` is real
+/// (an earlier 4-arg form zeroed it — fixed in the 2026-12-16
+/// mechanical audit).
 pub fn get_tlb_entry(index: u32) -> Result<(u32, u32, u32, u32)> {
     let mut out = [0u32; 4];
     let ret = unsafe {
-        syscall4(
+        syscall5(
             NR_GET_TLB_ENTRY,
             index as i32,
             out.as_mut_ptr() as i32,
             out.as_mut_ptr().add(1) as i32,
             out.as_mut_ptr().add(2) as i32,
+            out.as_mut_ptr().add(3) as i32,
         )
     };
-    // The 4th output (entry_lo1) is passed by the kernel in a register
-    // beyond our 4-arg form; recover the first three and zero the last
-    // rather than pretending. (Mirrors PS2 kernel ABI quirk.)
-    let _ = ret;
-    Ok((out[0], out[1], out[2], 0))
+    check(ret)?;
+    Ok((out[0], out[1], out[2], out[3]))
+}
+
+/// `iGetTLBEntry`: from interrupt context.
+pub fn i_get_tlb_entry(_token: &InInterrupt, index: u32) -> Result<(u32, u32, u32, u32)> {
+    let mut out = [0u32; 4];
+    let ret = unsafe {
+        syscall5(
+            NR_I_GET_TLB_ENTRY,
+            index as i32,
+            out.as_mut_ptr() as i32,
+            out.as_mut_ptr().add(1) as i32,
+            out.as_mut_ptr().add(2) as i32,
+            out.as_mut_ptr().add(3) as i32,
+        )
+    };
+    check(ret)?;
+    Ok((out[0], out[1], out[2], out[3]))
+}
+
+/// Probe for a TLB entry matching `entry_hi` (`ProbeTLBEntry`);
+/// returns the entry index (or the kernel error code via `Err`)
+/// and fills (mask, lo0, lo1) through the out-pointers' values.
+pub fn probe_tlb_entry(entry_hi: u32) -> Result<(i32, u32, u32, u32)> {
+    let mut out = [0u32; 3];
+    let ret = unsafe {
+        syscall4(
+            NR_PROBE_TLB_ENTRY,
+            entry_hi as i32,
+            out.as_mut_ptr() as i32,
+            out.as_mut_ptr().add(1) as i32,
+            out.as_mut_ptr().add(2) as i32,
+        )
+    };
+    check(ret)?;
+    Ok((ret, out[0], out[1], out[2]))
+}
+
+/// `iProbeTLBEntry`: from interrupt context.
+pub fn i_probe_tlb_entry(_token: &InInterrupt, entry_hi: u32) -> Result<(i32, u32, u32, u32)> {
+    let mut out = [0u32; 3];
+    let ret = unsafe {
+        syscall4(
+            NR_I_PROBE_TLB_ENTRY,
+            entry_hi as i32,
+            out.as_mut_ptr() as i32,
+            out.as_mut_ptr().add(1) as i32,
+            out.as_mut_ptr().add(2) as i32,
+        )
+    };
+    check(ret)?;
+    Ok((ret, out[0], out[1], out[2]))
 }
 
 /// Expand the scratchpad by `page` pages (`ExpandScratchPad`).

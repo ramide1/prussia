@@ -28,6 +28,9 @@ use prussia_sif::SifError;
 
 /// NETMAN IOP client (MAC address, link status, ioctls).
 pub mod netman;
+/// C ABI netdb (`gethostbyname`/`getaddrinfo` family) over the
+/// stub resolver, for libc-style consumers.
+pub mod netdb;
 /// PS2 `netcnf` config-file reader (plain format) + stack apply.
 pub mod netcnf;
 

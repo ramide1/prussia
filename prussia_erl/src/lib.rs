@@ -320,11 +320,7 @@ impl Erloader {
 
     /// Load and relocate an ERL image read from `path` via fileio
     /// (the `load_erl_from_file` equivalent).
-    pub fn load_file(
-        &mut self,
-        io: &prussia_fileio::FileIo,
-        path: &str,
-    ) -> Result<usize, ErlError> {
+    fn read_erl_file(io: &prussia_fileio::FileIo, path: &str) -> Result<Vec<u8>, ErlError> {
         let mut file = io
             .open(path, prussia_fileio::O_RDONLY)
             .map_err(|_| ErlError::Io)?;
@@ -352,7 +348,56 @@ impl Erloader {
         if read != size {
             return Err(ErlError::Io);
         }
+        Ok(buf)
+    }
+
+    /// Load and relocate an ERL image read from `path` via fileio
+    /// (the `load_erl_from_file` equivalent).
+    pub fn load_file(
+        &mut self,
+        io: &prussia_fileio::FileIo,
+        path: &str,
+    ) -> Result<usize, ErlError> {
+        let buf = Self::read_erl_file(io, path)?;
         self.load(&buf)
+    }
+
+    /// `load_erl_from_file_to_addr` equivalent: read the image
+    /// from `path` and load it into caller-supplied memory.
+    ///
+    /// # Safety
+    /// Same requirements as [`load_to_addr`](Self::load_to_addr).
+    pub unsafe fn load_file_to_addr(
+        &mut self,
+        io: &prussia_fileio::FileIo,
+        path: &str,
+        addr: *mut u8,
+    ) -> Result<usize, ErlError> {
+        let buf = Self::read_erl_file(io, path)?;
+        self.load_to_addr(&buf, addr)
+    }
+
+    /// `find_erl` equivalent: module id by its `erl_id` name, if
+    /// a module with that name is currently loaded.
+    pub fn find_module_by_name(&self, name: &str) -> Option<usize> {
+        self.modules.iter().position(|slot| {
+            matches!(slot, Some(m) if m.name.as_deref() == Some(name))
+        })
+    }
+
+    /// `erl_flush_symbols` equivalent: drop every resolvable
+    /// symbol (host globals plus all loaded modules' exports).
+    /// Modules stay loaded (images intact); later loads can
+    /// re-register symbols. Upstream flushes per-module on
+    /// unload and globally via the symbol hash table; here the
+    /// tables are the `globals`/`exports` vectors.
+    pub fn flush_symbols(&mut self) {
+        self.globals.clear();
+        for slot in self.modules.iter_mut() {
+            if let Some(module) = slot {
+                module.exports.clear();
+            }
+        }
     }
 
     /// Unload a module: its exports stop resolving and its image

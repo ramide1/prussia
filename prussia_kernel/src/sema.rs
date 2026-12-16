@@ -152,6 +152,56 @@ impl Drop for Sema {
     }
 }
 
+/// `WaitSemaEx_callback` (`kernel_util.c`): release the waiting
+/// thread when the timeout alarm fires.
+extern "C" fn wait_sema_ex_callback(
+    _id: i32,
+    _scheduled: u64,
+    _actual: u64,
+    arg: *mut core::ffi::c_void,
+    _pc: *mut core::ffi::c_void,
+) -> u64 {
+    unsafe { syscall1(NR_I_RELEASE_WAIT_THREAD, arg as i32) };
+    0
+}
+
+/// `WaitSemaEx` (`kernel_util.h`): semaphore wait with an
+/// optional microsecond timeout. `signal` must be 1 (other
+/// values are NYI upstream and return -100). `timeout_us`:
+/// `None` waits unbounded; `Some(0)` polls (returns the
+/// semaphore id on success, the negative poll code otherwise,
+/// exactly upstream); `Some(us)` arms a timer alarm that
+/// releases the wait after `us` microseconds (the wait then
+/// returns whatever `WaitSema` yields on release, as upstream).
+pub fn wait_sema_ex(sema: &Sema, signal: i32, timeout_us: Option<&u64>) -> i32 {
+    if signal != 1 {
+        return -100;
+    }
+    let mut timer_id: i32 = -1;
+    if let Some(&t) = timeout_us {
+        if t == 0 {
+            return match sema.try_wait() {
+                Ok(()) => sema.id(),
+                Err(e) => e.0,
+            };
+        }
+        timer_id = crate::timers::set_timer_alarm(
+            crate::timers::usec_to_busclock_approx(t),
+            wait_sema_ex_callback,
+            crate::thread::current_id() as *mut core::ffi::c_void,
+        )
+        .unwrap_or(-1);
+    }
+    let ret = match sema.wait() {
+        Ok(v) => v,
+        Err(e) => e.0,
+    };
+    if timer_id >= 0 {
+        let _ = crate::timers::release_timer_alarm(timer_id);
+    }
+    ret
+}
+
 /// `iSignalSema` by raw id, for interrupt handlers that only know the id
 /// (e.g. SIF RPC completion dispatch).
 pub fn i_signal_sema(_token: &InInterrupt, id: i32) -> Result<i32> {

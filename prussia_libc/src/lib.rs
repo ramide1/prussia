@@ -41,3 +41,5 @@ pub mod errno;
 pub mod pthread;
 /// C `exit`/`atexit`/`abort` subset.
 pub mod stdlib;
+/// SJIS <-> ASCII conversion (`strcpy_sjis`/`strcpy_ascii`).
+pub mod sjis;

@@ -240,6 +240,39 @@ pub fn remove_dmac_handler(reg: DmacHandlerRegistration) -> Result<i32> {
     Ok(ret)
 }
 
+/// SBUS interrupt handler (`void (*)(int cause)`), raw kernel
+/// registration (`AddSbusIntcHandler`): unlike INTC/DMAC there
+/// is no user argument or chaining slot in the kernel ABI.
+pub type SbusHandler = extern "C" fn(i32);
+
+/// Register an SBUS interrupt handler (`AddSbusIntcHandler`).
+pub fn add_sbus_intc_handler(cause: i32, handler: SbusHandler) -> Result<i32> {
+    check(unsafe { syscall2(NR_ADD_SBUS_INTC_HANDLER, cause, handler as usize as i32) })
+}
+
+/// Remove an SBUS interrupt handler (`RemoveSbusIntcHandler`).
+pub fn remove_sbus_intc_handler(cause: i32) -> Result<i32> {
+    check(unsafe { syscall1(NR_REMOVE_SBUS_INTC_HANDLER, cause) })
+}
+
+/// Signal an interrupt to the IOP (`Interrupt2Iop`).
+pub fn interrupt2_iop(cause: i32) -> Result<i32> {
+    check(unsafe { syscall1(NR_INTERRUPT2_IOP, cause) })
+}
+
+/// Replace a kernel syscall handler (`SetSyscall`/`setup`):
+/// patches the BIOS syscall table entry for `syscall_no` to
+/// point at `handler`. Upstream returns void.
+pub fn set_syscall(syscall_no: i32, handler: usize) {
+    unsafe { syscall2(NR_SET_SYSCALL, syscall_no, handler as i32) };
+}
+
+/// Enter PS mode (`PSMode` syscall 0x7d; DESR/PSX-related kernel
+/// mode switch). Upstream returns void.
+pub fn ps_mode() {
+    unsafe { syscall0(NR_PS_MODE) };
+}
+
 // ---------------------------------------------------------------------
 // Kernel table introspection (ps2sdk `ee/kernel/src/getkernel.c`,
 // Academic Free License 2.0): reads the BIOS syscall/exception/
@@ -289,6 +322,12 @@ pub fn get_syscall_handler(syscall_no: i32) -> usize {
 
 /// Deprecated alias of [`get_syscall_handler`] (`GetSyscall`).
 pub fn get_syscall(syscall_no: i32) -> usize {
+    get_syscall_handler(syscall_no)
+}
+
+/// Entry address of a syscall handler (`GetEntryAddress`):
+/// alias of [`get_syscall_handler`].
+pub fn get_entry_address(syscall_no: i32) -> usize {
     get_syscall_handler(syscall_no)
 }
 

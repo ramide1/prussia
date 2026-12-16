@@ -35,6 +35,7 @@
 #![no_std]
 #![allow(dead_code)]
 #![deny(missing_docs)]
+#![feature(asm_experimental_arch)]
 
 extern crate aligned;
 
@@ -212,6 +213,17 @@ impl<DEVICE: devices::WriteChannel + devices::Address, T> Transfer<DEVICE, T> {
     pub fn from_mem(dev: DEVICE, data: &'static mut Aligned<A16, [T]>) -> Transfer<DEVICE, T> {
         Transfer::transfer(TransferDirection::FromMem, dev, data)
     }
+
+    /// `dma_channel_send_normal_ucab` equivalent: like
+    /// [`Transfer::from_mem`] but programs MADR with the
+    /// uncached-segment alias (`addr | 0x20000000`) and skips
+    /// the D-cache writeback (the DMAC reads main memory
+    /// directly through the uncached alias). The buffer must
+    /// already be coherent (e.g. built through the uncached
+    /// alias or flushed by the caller).
+    pub fn from_mem_ucab(dev: DEVICE, data: &'static mut Aligned<A16, [T]>) -> Transfer<DEVICE, T> {
+        Transfer::transfer_ucab(TransferDirection::FromMem, dev, data)
+    }
 }
 
 impl<DEVICE: devices::Address, T: 'static> Transfer<DEVICE, T> {
@@ -220,7 +232,28 @@ impl<DEVICE: devices::Address, T: 'static> Transfer<DEVICE, T> {
         dev: DEVICE,
         data: &'static mut Aligned<A16, [T]>,
     ) -> Transfer<DEVICE, T> {
-        let address = data.as_ptr() as usize;
+        Self::transfer_inner(dir, dev, data, false)
+    }
+
+    fn transfer_ucab(
+        dir: TransferDirection,
+        dev: DEVICE,
+        data: &'static mut Aligned<A16, [T]>,
+    ) -> Transfer<DEVICE, T> {
+        Self::transfer_inner(dir, dev, data, true)
+    }
+
+    fn transfer_inner(
+        dir: TransferDirection,
+        dev: DEVICE,
+        data: &'static mut Aligned<A16, [T]>,
+        ucab: bool,
+    ) -> Transfer<DEVICE, T> {
+        let address = if ucab {
+            (data.as_ptr() as usize) | 0x2000_0000
+        } else {
+            data.as_ptr() as usize
+        };
         // This assumes that data is on a 16-byte boundary.
         let qword_count: usize = (data.len() * mem::size_of::<T>()) / 16;
 
@@ -243,7 +276,7 @@ impl<DEVICE: devices::Address, T: 'static> Transfer<DEVICE, T> {
             unsafe {
                 ptr::write_volatile(0x1000_e010 as *mut usize, 1usize << DEVICE::CHANNEL);
             }
-            if dir == TransferDirection::FromMem {
+            if dir == TransferDirection::FromMem && !ucab {
                 prussia_kernel::sync_dcache(
                     data.as_ptr() as *const u8,
                     unsafe { (data.as_ptr() as *const u8).add(data.len() * mem::size_of::<T>()) },
@@ -322,6 +355,46 @@ pub mod dmatag_id {
 /// transferred qword when TTE=1, and must be 0 when TTE=0.
 pub const fn make_dmatag(qwc: u64, id: u64, addr: u64) -> u64 {
     (qwc & 0xffff) | ((id & 0x7) << 28) | (((addr & 0x7fff_ffff) & 0xffff_ffff) << 32)
+}
+
+/// Full `dma_tag_t` low/high words (`packet2_chain_set_dma_tag`
+/// in ps2sdk): `QWC | PAD<<16 | PCE<<26 | ID<<28 | IRQ<<31 |
+/// ADDR<<32 | SPR<<63`, upper word zero (OPT1/OPT2 fields; the
+/// packet2 setter leaves them untouched, callers needing them
+/// patch the second word themselves).
+pub const fn make_dmatag_full(qwc: u64, pce: u64, id: u64, irq: u64, addr: u64, spr: u64) -> [u64; 2] {
+    [
+        (qwc & 0xffff)
+            | ((pce & 3) << 26)
+            | ((id & 7) << 28)
+            | ((irq & 1) << 31)
+            | (((addr & 0x7fff_ffff) & 0xffff_ffff) << 32)
+            | ((spr & 1) << 63),
+        0,
+    ]
+}
+
+/// `dma_channel_fast_waits(channel)`: set the channel's CPCOND
+/// bit in DMAC PCR (0x1000E020), so [`wait_fast`] releases as
+/// soon as the transfer progresses rather than at completion.
+pub fn channel_fast_waits(channel: usize) {
+    unsafe {
+        let pcr = 0x1000_e020 as *mut u32;
+        ptr::write_volatile(pcr, ptr::read_volatile(pcr) | (1u32 << channel));
+    }
+}
+
+/// `dma_wait_fast`: fast completion wait for channels with
+/// [`channel_fast_waits`] set (upstream spins on BC0 until the
+/// fast-wait condition releases; a compiler fence + `sync` is
+/// the portable equivalent for our polling `Transfer` model —
+/// callers awaiting exact completion should use `Transfer::wait`).
+pub fn wait_fast() {
+    atomic::compiler_fence(atomic::Ordering::SeqCst);
+    unsafe {
+        core::arch::asm!("sync", options(nostack, nomem));
+    }
+    atomic::compiler_fence(atomic::Ordering::SeqCst);
 }
 
 /// A chain-mode DMA image under construction in caller-owned memory.
@@ -537,6 +610,41 @@ impl<DEVICE: devices::WriteChannel + devices::Address> Transfer<DEVICE, u64> {
             data: buf,
             dev,
             dir: TransferDirection::FromMem,
+        }
+    }
+
+    /// `dma_channel_receive_chain` equivalent: chain-mode
+    /// receive into `data` (the device writes the leading tag
+    /// and payload stream into the buffer at MADR). Unlike
+    /// [`Transfer::chain_from_mem`] there is no prebuilt image:
+    /// QWC is the buffer capacity in qwords and MODE=1 with
+    /// DIR=0 starts the chain. `wait()` invalidates the
+    /// D-cache over the buffer (ToMem direction).
+    pub fn chain_to_mem(dev: DEVICE, data: &'static mut Aligned<A16, [u64]>) -> Transfer<DEVICE, u64> {
+        let qword_count = data.len();
+        if qword_count != 0 {
+            unsafe {
+                ptr::write_volatile(0x1000_e010 as *mut usize, 1usize << DEVICE::CHANNEL);
+            }
+            prussia_kernel::sync_dcache(
+                data.as_ptr() as *const u8,
+                unsafe { (data.as_ptr() as *const u8).add(data.len() * 8) },
+            );
+            unsafe {
+                ptr::write_volatile(DEVICE::ADDRESS, data.as_ptr() as usize);
+                ptr::write_volatile(DEVICE::COUNT, qword_count);
+            }
+            atomic::compiler_fence(atomic::Ordering::SeqCst);
+            // DIR=0 (to mem), MODE=1 (chain), TIE=1, STR=1.
+            let control = (0x1 << 2) | (1 << 7) | (1 << 8);
+            unsafe {
+                ptr::write_volatile(DEVICE::CONTROL, control);
+            }
+        }
+        Transfer {
+            data,
+            dev,
+            dir: TransferDirection::ToMem,
         }
     }
 }

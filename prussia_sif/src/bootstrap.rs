@@ -36,6 +36,44 @@ pub fn iop_get_val(addr: usize) -> Result<i32> {
     client.call(LF_F_GET_ADDR, send, recv)?;
     Ok(arg.p)
 }
+const LF_F_SET_ADDR: i32 = 2;
+
+/// Write a value to IOP memory (`SifIopSetVal`): `ty` is
+/// `LF_VAL_BYTE` (0), `LF_VAL_SHORT` (1) or `LF_VAL_LONG` (2);
+/// the value is masked to the type width server-side (upstream
+/// masks client-side too — mirrored here). Returns the IOP
+/// result word.
+pub fn iop_set_val(addr: usize, val: i32, ty: i32) -> Result<i32> {
+    #[repr(C, align(16))]
+    struct ValArg {
+        p: i32,
+        ty: i32,
+        val: i32,
+        _pad: i32,
+    }
+    let masked = match ty {
+        0 => val & 0xff,
+        1 => val & 0xffff,
+        2 => val,
+        _ => return Err(SifError(-0xd606)), // -E_LIB_INVALID_ARG (ps2lib_err.h)
+    };
+    let client = loadfile_client()?;
+    let mut arg = ValArg {
+        p: addr as i32,
+        ty,
+        val: masked,
+        _pad: 0,
+    };
+    let send = unsafe {
+        core::slice::from_raw_parts(&arg as *const ValArg as *const u8, core::mem::size_of::<ValArg>())
+    };
+    let recv = unsafe {
+        core::slice::from_raw_parts_mut(&mut arg as *mut ValArg as *mut u8, 4)
+    };
+    client.call(LF_F_SET_ADDR, send, recv)?;
+    Ok(arg.p)
+}
+
 const LF_F_MOD_BUF_LOAD: i32 = 6;
 const LF_F_MOD_STOP: i32 = 7;
 const LF_F_MOD_UNLOAD: i32 = 8;

@@ -724,6 +724,62 @@ impl FileIo {
     }
 }
 
+static mut ROMVER_CACHE: Option<[u8; 14]> = None;
+static mut ROMVER_BUF: [u8; 64] = [0; 64];
+
+/// `SetupRomInfo` equivalent: read `rom:ROMVER` through the IOP
+/// heap (`SifLoadIopHeap` + `sceSifGetOtherData`, the upstream
+/// path — not EE fileio `rom0:`, which wedges on hardware after
+/// launcher launches) and cache the 14-byte ROM version string.
+/// Returns the cached string (zero-filled when the read fails,
+/// exactly upstream's zero-initialised cache).
+pub fn setup_rom_info() -> [u8; 14] {
+    if let Some(cached) = unsafe { *ptr::addr_of!(ROMVER_CACHE) } {
+        return cached;
+    }
+    let _ = FileIo::init();
+    let read = (|| -> Result<[u8; 14]> {
+        let iop_addr = prussia_sif::bootstrap::alloc_iop_heap(256)?;
+        prussia_sif::bootstrap::load_iop_heap("rom:ROMVER", iop_addr)?;
+        // NOTE: upstream frees the IOP heap block here; skipped
+        // because PCSX2's HLE IOP never replies to the free RPC
+        // (same deviation as `prussia_gs::display::romver`). The
+        // result is cached, so the 256-byte leak is one-off.
+        let buf = unsafe { &mut *ptr::addr_of_mut!(ROMVER_BUF) };
+        prussia_sif::sbv::iop_read(iop_addr as u32, buf).map_err(|e| match e {
+            prussia_sif::sbv::SbvError::Sif(s) => s,
+            _ => prussia_sif::SifError(-1),
+        })?;
+        let mut out = [0u8; 14];
+        out.copy_from_slice(&buf[..14]);
+        Ok(out)
+    })();
+    let out = read.unwrap_or([0u8; 14]);
+    unsafe { *ptr::addr_of_mut!(ROMVER_CACHE) = Some(out) };
+    out
+}
+
+/// `GetRomName` equivalent: the cached 14-byte ROM version
+/// (see [`setup_rom_info`]).
+pub fn get_rom_name() -> [u8; 14] {
+    setup_rom_info()
+}
+
+/// `IsT10K` equivalent: TOOL machines report a ROMVER whose
+/// region byte (index 4) is `'T'` and whose next byte is not
+/// `'Z'` (upstream `rom0_info.c`).
+pub fn is_t10k() -> bool {
+    let romver = setup_rom_info();
+    romver[4] == b'T' && romver[5] != b'Z'
+}
+
+/// `IsDESRMachine` equivalent: DESR kernels (EE+CCP) expose the
+/// `ExecPSX` syscall (0x87); presence of its handler decides,
+/// exactly upstream.
+pub fn is_desr_machine() -> bool {
+    prussia_kernel::handlers::get_syscall_handler(0x87) != 0
+}
+
 /// Read the console ROM version string (`rom0:ROMVER`, as in ps2sdk's
 /// `rom0_info`/`GetRomName`); returns the first 14 bytes.
 pub fn rom_name(io: &FileIo) -> Result<[u8; 14]> {

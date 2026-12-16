@@ -233,6 +233,8 @@ pub(crate) const NR_GET_GS_DXDY_OFFSET: i32 = 0x80;
 pub(crate) const NR_SET_GS_HPARAM: i32 = 0x4e;
 /// `SetGsVParam`
 pub(crate) const NR_SET_GS_VPARAM: i32 = 0x4f;
+/// `KSeg0`
+pub(crate) const NR_KSEG0: i32 = 0x60;
 /// `EnableCache`
 pub(crate) const NR_ENABLE_CACHE: i32 = 0x61;
 /// `DisableCache`
@@ -251,6 +253,10 @@ pub(crate) const NR_I_GS_PUT_IMR: i32 = -0x71;
 pub(crate) const NR_SET_PGIF_HANDLER: i32 = 0x72;
 /// `SetVSyncFlag`
 pub(crate) const NR_SET_VSYNC_FLAG: i32 = 0x73;
+/// `SetSyscall`
+pub(crate) const NR_SET_SYSCALL: i32 = 0x74;
+/// `PSMode`
+pub(crate) const NR_PS_MODE: i32 = 0x7d;
 /// `MachineType`
 pub(crate) const NR_MACHINE_TYPE: i32 = 0x7e;
 /// `GetMemorySize`
