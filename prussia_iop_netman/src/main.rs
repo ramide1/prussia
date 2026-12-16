@@ -4,15 +4,20 @@
 //! the EE packet-ring client that feeds frames between the
 //! Network IF driver (SMAP, via the modular hook table) and
 //! the EE network stack. Transliteration of netman.c +
-//! rpc_server.c + rpc_client.c. The `netdev` (sceInet device
-//! ops) flavor is not ported (documented); instead the module
-//! wires itself to a modular SMAP driver when present.
-//! Decision (V3.7): the upstream `smap-netdev` flavor exists
-//! to plug SMAP into lwIP's NETIF glue for the `tcpip.irx`
-//! stack; since the lwIP port was evaluated and excluded in
-//! favor of the self-contained `ps2ips` stack (see its crate
-//! docs), there is no consumer for the netdev flavor — it
-//! reopens only if lwIP is ever ported.
+//! rpc_server.c + rpc_client.c. The module wires itself to a
+//! modular SMAP driver when present.
+//!
+//! The `netdev` provider (`netdev.c`, sceInet* device ops for
+//! drivers such as the USB `an986`) is also ported and
+//! registered as the second export table: registration wraps
+//! the driver into a `NetManNetIF` adaptor, packet alloc/enq/
+//! deq bridge to the registered protocol stack's packet funcs,
+//! and AllocMem/Rand/Printf keep upstream's stubbed behavior.
+//! Limitation (V3.7 decision stands): in upstream that path
+//! feeds lwIP via `tcpip.irx`, which Prussia excludes in
+//! favor of the self-contained `ps2ips` stack, so netdev
+//! drivers register and queue correctly but frames only reach
+//! an EE-registered protocol stack, not ps2ips directly.
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o
@@ -1455,9 +1460,565 @@ fn init_smap_glue() {
     }
 }
 
+// --- netdev provider (netdev.c) ---
+
+/// `sceInetPktQ_t`.
+#[repr(C)]
+pub struct SceInetPktQ {
+    /// Queue head.
+    pub head: *mut SceInetPkt,
+    /// Queue tail.
+    pub tail: *mut SceInetPkt,
+}
+
+/// `sceInetPkt_t`.
+#[repr(C)]
+pub struct SceInetPkt {
+    /// Forward link.
+    pub forw: *mut SceInetPkt,
+    /// Back link.
+    pub back: *mut SceInetPkt,
+    /// Reserved (pbuf handle for the netman bridge).
+    pub m_reserved1: *mut c_void,
+    /// Reserved.
+    pub m_reserved2: *mut c_void,
+    /// Read pointer.
+    pub rp: *mut u8,
+    /// Write pointer.
+    pub wp: *mut u8,
+}
+
+const _: () = assert!(core::mem::size_of::<SceInetPkt>() == 24);
+const _: () = assert!(core::mem::size_of::<SceInetPktQ>() == 8);
+
+/// `sceInetDevOps_t` (netdev.h; non-opaque pkt fields).
+#[repr(C)]
+pub struct SceInetDevOps {
+    /// List forward.
+    pub forw: *mut SceInetDevOps,
+    /// List back.
+    pub back: *mut SceInetDevOps,
+    /// Interface name.
+    pub interface: [u8; 9],
+    /// Module name.
+    pub module_name: *const u8,
+    /// Vendor name.
+    pub vendor_name: *const u8,
+    /// Device name.
+    pub device_name: *const u8,
+    /// Bus type.
+    pub bus_type: u8,
+    /// Bus location.
+    pub bus_loc: [u8; 31],
+    /// Protocol version.
+    pub prot_ver: u16,
+    /// Implementation version.
+    pub impl_ver: u16,
+    /// Driver private data.
+    pub priv_: *mut c_void,
+    /// Device flags.
+    pub flags: i32,
+    /// Event flag id.
+    pub evfid: i32,
+    /// Receive queue.
+    pub rcvq: SceInetPktQ,
+    /// Send queue.
+    pub sndq: SceInetPktQ,
+    /// Start callback.
+    pub start: Option<extern "C" fn(*mut c_void, i32) -> i32>,
+    /// Stop callback.
+    pub stop: Option<extern "C" fn(*mut c_void, i32) -> i32>,
+    /// Xmit callback.
+    pub xmit: Option<extern "C" fn(*mut c_void, i32) -> i32>,
+    /// Control callback.
+    pub control: Option<extern "C" fn(*mut c_void, i32, *mut c_void, i32) -> i32>,
+    /// IP address.
+    pub ip_addr: u32,
+    /// IP mask.
+    pub ip_mask: u32,
+    /// Broadcast address.
+    pub broad_addr: u32,
+    /// Gateway address.
+    pub gw_addr: u32,
+    /// DNS 1.
+    pub ns_addr1: u32,
+    /// MTU.
+    pub mtu: i32,
+    /// Hardware address.
+    pub hw_addr: [u8; 16],
+    /// DHCP hostname.
+    pub dhcp_hostname: [u8; 256],
+    /// DHCP hostname length.
+    pub dhcp_hostname_len: i32,
+    /// DHCP flags.
+    pub dhcp_flags: i32,
+    /// Reserved.
+    pub reserved: [*mut c_void; 4],
+    /// DNS 2.
+    pub ns_addr2: u32,
+    /// PPPoE private.
+    pub pppoe_priv: *mut c_void,
+}
+
+const _: () = assert!(core::mem::offset_of!(SceInetDevOps, module_name) == 20);
+const _: () = assert!(core::mem::offset_of!(SceInetDevOps, priv_) == 68);
+const _: () = assert!(core::mem::offset_of!(SceInetDevOps, rcvq) == 80);
+const _: () = assert!(core::mem::offset_of!(SceInetDevOps, start) == 96);
+const _: () = assert!(core::mem::offset_of!(SceInetDevOps, control) == 108);
+const _: () = assert!(core::mem::offset_of!(SceInetDevOps, hw_addr) == 136);
+const _: () = assert!(core::mem::size_of::<SceInetDevOps>() == 440);
+
+/// `NetManEthRuntimeStats` (netman.h).
+#[repr(C)]
+#[derive(Default)]
+struct EthRuntimeStats {
+    rx_dropped: u32,
+    rx_error: u32,
+    rx_overrun: u16,
+    rx_badlen: u16,
+    rx_badfcs: u16,
+    rx_badalign: u16,
+    tx_dropped: u32,
+    tx_error: u32,
+    tx_losscr: u16,
+    tx_edefer: u16,
+    tx_coll: u16,
+    tx_underrun: u16,
+    rx_alloc_fail: u16,
+}
+
+/// `NetManEthStatus`.
+#[repr(C)]
+#[derive(Default)]
+struct EthStatus {
+    link_status: u8,
+    link_mode: u8,
+    stats: EthRuntimeStats,
+}
+
+static mut NETDEV_OPS: *mut SceInetDevOps = core::ptr::null_mut();
+static mut NETDEV_DEQ_PKT: SceInetPkt = SceInetPkt {
+    forw: core::ptr::null_mut(),
+    back: core::ptr::null_mut(),
+    m_reserved1: core::ptr::null_mut(),
+    m_reserved2: core::ptr::null_mut(),
+    rp: core::ptr::null_mut(),
+    wp: core::ptr::null_mut(),
+};
+static mut NETDEV_ALLOC_PKT: SceInetPkt = SceInetPkt {
+    forw: core::ptr::null_mut(),
+    back: core::ptr::null_mut(),
+    m_reserved1: core::ptr::null_mut(),
+    m_reserved2: core::ptr::null_mut(),
+    rp: core::ptr::null_mut(),
+    wp: core::ptr::null_mut(),
+};
+
+#[inline(never)]
+fn netdev_ops() -> *mut SceInetDevOps {
+    core::hint::black_box(unsafe { *core::ptr::addr_of!(NETDEV_OPS) })
+}
+
+const NDCC_SET_NEGO_MODE: u32 = 0x8102_0000;
+const NDCC_GET_LINK_STATUS: u32 = 0x8003_0000;
+const NDCC_GET_RX_ERRORS: u32 = 0x8001_0004;
+const NDCC_GET_RX_OVER_ER: u32 = 0x8001_1003;
+const NDCC_GET_RX_LENGTH_ER: u32 = 0x8001_1002;
+const NDCC_GET_RX_CRC_ER: u32 = 0x8001_1004;
+const NDCC_GET_RX_FRAME_ER: u32 = 0x8001_1005;
+const NDCC_GET_TX_ERRORS: u32 = 0x8001_0005;
+const NDCC_GET_TX_CARRIER_ER: u32 = 0x8001_1009;
+const NDCC_GET_TX_WINDOW_ER: u32 = 0x8001_100C;
+const NDCC_GET_COLLISIONS: u32 = 0x8001_1001;
+const NDCC_GET_TX_FIFO_ER: u32 = 0x8001_100A;
+const NDCC_GET_RX_DROPPED: u32 = 0x8001_0006;
+
+#[inline(never)]
+fn netdev_control(ops: *mut SceInetDevOps, code: u32, ptr: *mut c_void, len: i32) -> i32 {
+    unsafe {
+        match (*ops).control {
+            Some(f) => f((*ops).priv_, code as i32, ptr, len),
+            None => -1,
+        }
+    }
+}
+
+extern "C" fn netdev_adaptor_start() -> i32 {
+    let ops = netdev_ops();
+    if ops.is_null() {
+        return 0;
+    }
+    unsafe {
+        if let Some(f) = (*ops).start {
+            f((*ops).priv_, 0);
+        }
+    }
+    0
+}
+
+extern "C" fn netdev_adaptor_stop() {
+    let ops = netdev_ops();
+    if ops.is_null() {
+        return;
+    }
+    unsafe {
+        if let Some(f) = (*ops).stop {
+            f((*ops).priv_, 0);
+        }
+    }
+}
+
+extern "C" fn netdev_adaptor_xmit() {
+    let ops = netdev_ops();
+    if ops.is_null() {
+        return;
+    }
+    unsafe {
+        if let Some(f) = (*ops).xmit {
+            f((*ops).priv_, 0);
+        }
+    }
+}
+
+extern "C" fn netdev_adaptor_ioctl(
+    command: u32,
+    args: *mut c_void,
+    _args_len: u32,
+    output: *mut c_void,
+    length: u32,
+) -> i32 {
+    const GET_MAC: u32 = 0x1000;
+    const GET_LINK_MODE: u32 = 0x1001;
+    const GET_RX_EOVERRUN: u32 = 0x1002;
+    const GET_RX_EBADLEN: u32 = 0x1003;
+    const GET_RX_EBADFCS: u32 = 0x1004;
+    const GET_RX_EBADALIGN: u32 = 0x1005;
+    const GET_TX_ELOSSCR: u32 = 0x1006;
+    const GET_TX_EEDEFER: u32 = 0x1007;
+    const GET_TX_ECOLL: u32 = 0x1008;
+    const GET_TX_EUNDERRUN: u32 = 0x1009;
+    const GET_STATUS: u32 = 0x100A;
+    const SET_LINK_MODE: u32 = 0x100B;
+    const GET_LINK_STATUS: u32 = 0x3000;
+    const GET_TX_DROPPED: u32 = 0x3001;
+    const GET_RX_DROPPED: u32 = 0x3002;
+    const MODE_10M_HDX: i32 = 1;
+    const MODE_10M_FDX: i32 = 2;
+    const MODE_100M_HDX: i32 = 3;
+    const MODE_100M_FDX: i32 = 4;
+    const DISABLE_PAUSE: i32 = 0x40;
+
+    let ops = netdev_ops();
+    if ops.is_null() {
+        return 0;
+    }
+    let mut result: i32 = 0;
+    let mut ret2: i32 = 0;
+    match command {
+        GET_MAC => {
+            let n = if (length as usize) > 16 { 16 } else { length as usize };
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    (*ops).hw_addr.as_ptr(),
+                    output as *mut u8,
+                    n,
+                )
+            };
+        }
+        GET_LINK_MODE => {
+            netdev_control(ops, 0x8002_0000, &mut ret2 as *mut i32 as *mut c_void, 4);
+            if ret2 & 0x08 != 0 {
+                result = MODE_100M_FDX;
+            }
+            if ret2 & 0x04 != 0 {
+                result = MODE_100M_HDX;
+            }
+            if ret2 & 0x02 != 0 {
+                result = MODE_10M_FDX;
+            }
+            if ret2 & 0x01 != 0 {
+                result = MODE_10M_HDX;
+            }
+            if ret2 & 0x40 == 0 {
+                result |= DISABLE_PAUSE;
+            }
+        }
+        GET_LINK_STATUS => {
+            netdev_control(ops, NDCC_GET_LINK_STATUS, &mut ret2 as *mut i32 as *mut c_void, 4);
+            result = if ret2 > 0 { 1 } else { 0 };
+        }
+        GET_TX_DROPPED => {
+            netdev_control(ops, NDCC_GET_TX_ERRORS, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_RX_DROPPED => {
+            netdev_control(ops, NDCC_GET_RX_ERRORS, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_RX_EOVERRUN => {
+            netdev_control(ops, NDCC_GET_RX_OVER_ER, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_RX_EBADLEN => {
+            netdev_control(ops, NDCC_GET_RX_LENGTH_ER, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_RX_EBADFCS => {
+            netdev_control(ops, NDCC_GET_RX_CRC_ER, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_RX_EBADALIGN => {
+            netdev_control(ops, NDCC_GET_RX_FRAME_ER, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_TX_ELOSSCR => {
+            netdev_control(ops, NDCC_GET_TX_CARRIER_ER, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_TX_EEDEFER => {
+            netdev_control(ops, NDCC_GET_TX_WINDOW_ER, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_TX_ECOLL => {
+            netdev_control(ops, NDCC_GET_COLLISIONS, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        GET_TX_EUNDERRUN => {
+            netdev_control(ops, NDCC_GET_TX_FIFO_ER, &mut result as *mut i32 as *mut c_void, 4);
+        }
+        SET_LINK_MODE => {
+            let mode = unsafe { *(args as *const i32) };
+            let base_mode = mode & !DISABLE_PAUSE;
+            let mut nego: i32 = 0x80 | 0x08 | 0x04 | 0x02 | 0x01;
+            if base_mode != 0 {
+                nego = match base_mode {
+                    MODE_10M_HDX => 0x01,
+                    MODE_10M_FDX => 0x02,
+                    MODE_100M_HDX => 0x04,
+                    MODE_100M_FDX => 0x08,
+                    _ => nego,
+                };
+            }
+            if mode & DISABLE_PAUSE == 0 {
+                nego |= 0x40;
+            }
+            netdev_control(ops, NDCC_SET_NEGO_MODE, &mut nego as *mut i32 as *mut c_void, 4);
+        }
+        GET_STATUS => {
+            let out = output as *mut EthStatus;
+            netdev_control(ops, 0x8002_0000, &mut ret2 as *mut i32 as *mut c_void, 4);
+            if ret2 & 0x08 != 0 {
+                result = MODE_100M_FDX;
+            }
+            if ret2 & 0x04 != 0 {
+                result = MODE_100M_HDX;
+            }
+            if ret2 & 0x02 != 0 {
+                result = MODE_10M_FDX;
+            }
+            if ret2 & 0x01 != 0 {
+                result = MODE_10M_HDX;
+            }
+            if ret2 & 0x40 == 0 {
+                result |= DISABLE_PAUSE;
+            }
+            unsafe { (*out).link_mode = result as u8 };
+            netdev_control(ops, NDCC_GET_LINK_STATUS, &mut ret2 as *mut i32 as *mut c_void, 4);
+            result = if ret2 > 0 { 1 } else { 0 };
+            unsafe { (*out).link_status = result as u8 };
+            let mut v: i32 = 0;
+            netdev_control(ops, NDCC_GET_RX_ERRORS, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.rx_dropped = v as u32 };
+            unsafe { (*out).stats.rx_error = 0 };
+            netdev_control(ops, NDCC_GET_RX_OVER_ER, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.rx_overrun = v as u16 };
+            netdev_control(ops, NDCC_GET_RX_LENGTH_ER, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.rx_badlen = v as u16 };
+            netdev_control(ops, NDCC_GET_RX_CRC_ER, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.rx_badfcs = v as u16 };
+            netdev_control(ops, NDCC_GET_RX_FRAME_ER, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.rx_badalign = v as u16 };
+            netdev_control(ops, NDCC_GET_TX_ERRORS, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.tx_dropped = v as u32 };
+            unsafe { (*out).stats.tx_error = 0 };
+            netdev_control(ops, NDCC_GET_TX_CARRIER_ER, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.tx_losscr = v as u16 };
+            netdev_control(ops, NDCC_GET_TX_WINDOW_ER, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.tx_edefer = v as u16 };
+            netdev_control(ops, NDCC_GET_COLLISIONS, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.tx_coll = v as u16 };
+            netdev_control(ops, NDCC_GET_TX_FIFO_ER, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.tx_underrun = v as u16 };
+            netdev_control(ops, NDCC_GET_RX_DROPPED, &mut v as *mut i32 as *mut c_void, 4);
+            unsafe { (*out).stats.rx_alloc_fail = v as u16 };
+            result = 0;
+        }
+        _ => result = -1,
+    }
+    result
+}
+
+/// Copy a module name into the 4-byte NetIF name field
+/// (upstream `strcpy` overflows into the following fields;
+/// bounded deviation, see header docs).
+#[inline(never)]
+fn netif_name4(module_name: *const u8) -> [u8; 4] {
+    let mut name = [0u8; 4];
+    let mut i = 0usize;
+    while i < 4 {
+        let c = unsafe { *module_name.add(i) };
+        name[i] = c;
+        if c == 0 {
+            break;
+        }
+        i += 1;
+    }
+    name
+}
+
+/// `sceInetRegisterNetDevice` (netdev ordinal 4).
+#[no_mangle]
+pub extern "C" fn sceInetRegisterNetDevice(ops: *mut SceInetDevOps) -> i32 {
+    if !netdev_ops().is_null() {
+        return -1;
+    }
+    let mut device = NetManNetIf {
+        name: netif_name4(unsafe { (*ops).module_name }),
+        flags: 0,
+        id: 0,
+        init: netdev_adaptor_start,
+        deinit: netdev_adaptor_stop,
+        xmit: netdev_adaptor_xmit,
+        ioctl: netdev_adaptor_ioctl,
+        event_flag_id: 0,
+    };
+    if NetManRegisterNetIF(&mut device) >= 0 {
+        unsafe { *core::ptr::addr_of_mut!(NETDEV_OPS) = ops };
+    }
+    if netdev_ops().is_null() {
+        -1
+    } else {
+        0
+    }
+}
+
+/// `sceInetUnregisterNetDevice` (5). Upstream does not clear
+/// its `g_ops` here (preserved); the slot is matched on the
+/// 4-byte name (see `netif_name4`).
+#[no_mangle]
+pub extern "C" fn sceInetUnregisterNetDevice(ops: *mut SceInetDevOps) -> i32 {
+    if netdev_ops() != ops {
+        return -1;
+    }
+    let want = netif_name4(unsafe { (*ops).module_name });
+    unsafe {
+        let d = inner();
+        io_wait();
+        let mut i = 0;
+        while i < NETMAN_MAX_NETIF_COUNT {
+            if (*d).netifs[i].flags & NETMAN_NETIF_IN_USE != 0
+                && (*d).netifs[i].name == want
+            {
+                (*d).netifs[i].flags = 0;
+                let deinit = (*d).netifs[i].deinit;
+                deinit();
+                DeleteEventFlag((*d).netifs[i].event_flag_id);
+                update_netif_status();
+                break;
+            }
+            i += 1;
+        }
+        io_signal();
+    }
+    0
+}
+
+/// `sceInetAllocMem` (6). Deviation: ps2sdk's `netdev.c`
+/// stubs this to NULL, but drivers (an986) allocate their
+/// private struct through it and the BIOS netman implements
+/// it for real; allocate via `AllocSysMemory` here.
+#[no_mangle]
+pub extern "C" fn sceInetAllocMem(_ops: *mut SceInetDevOps, size: i32) -> *mut c_void {
+    if size <= 0 {
+        return core::ptr::null_mut();
+    }
+    prussia_iop_kernel::mem::alloc(size as usize) as *mut c_void
+}
+
+/// `sceInetFreeMem` (7). Deviation: see `sceInetAllocMem`.
+#[no_mangle]
+pub extern "C" fn sceInetFreeMem(_ops: *mut SceInetDevOps, ptr: *mut c_void) {
+    if !ptr.is_null() {
+        let _ = unsafe { prussia_iop_kernel::mem::free(ptr as *mut u8) };
+    }
+}
+
+/// `sceInetPktEnQ` (8): hand the pbuf to the protocol stack.
+#[no_mangle]
+pub extern "C" fn sceInetPktEnQ(_que: *mut SceInetPktQ, pkt: *mut SceInetPkt) {
+    let handle = unsafe { (*pkt).m_reserved1 };
+    NetManNetProtStackEnQRxPacket(handle);
+}
+
+/// `sceInetPktDeQ` (9): next TX packet as a static pkt.
+#[no_mangle]
+pub extern "C" fn sceInetPktDeQ(_que: *mut SceInetPktQ) -> *mut SceInetPkt {
+    let pkt = core::hint::black_box(core::ptr::addr_of_mut!(NETDEV_DEQ_PKT));
+    unsafe {
+        core::ptr::write_bytes(pkt, 0, 1);
+        let mut data: *mut c_void = core::ptr::null_mut();
+        let len = NetManTxPacketNext(&mut data);
+        (*pkt).rp = data as *mut u8;
+        (*pkt).wp = (data as *mut u8).wrapping_add(len as usize);
+        if len != 0 {
+            pkt
+        } else {
+            core::ptr::null_mut()
+        }
+    }
+}
+
+/// `sceInetRand` (10): upstream stub (always 0).
+#[no_mangle]
+pub extern "C" fn sceInetRand() -> u32 {
+    0
+}
+
+/// `sceInetPrintf` (11): upstream stub (always 0).
+#[no_mangle]
+pub unsafe extern "C" fn sceInetPrintf(_fmt: *const u8, _: ...) -> i32 {
+    0
+}
+
+/// `sceInetAllocPkt` (12): RX payload from the protocol stack.
+#[no_mangle]
+pub extern "C" fn sceInetAllocPkt(_ops: *mut SceInetDevOps, size: i32) -> *mut SceInetPkt {
+    let pkt = core::hint::black_box(core::ptr::addr_of_mut!(NETDEV_ALLOC_PKT));
+    unsafe {
+        core::ptr::write_bytes(pkt, 0, 1);
+        let mut payload: *mut c_void = core::ptr::null_mut();
+        let pbuf = NetManNetProtStackAllocRxPacket(size as u32, &mut payload);
+        (*pkt).wp = payload as *mut u8;
+        // Deviation: ps2sdk's netdev.c leaves `rp` zeroed here,
+        // but drivers (an986) index through `rp` assuming it
+        // aliases the payload base; initialize it like `wp`.
+        (*pkt).rp = payload as *mut u8;
+        (*pkt).m_reserved1 = pbuf;
+        if pbuf.is_null() {
+            core::ptr::null_mut()
+        } else {
+            pkt
+        }
+    }
+}
+
+/// `sceInetFreePkt` (13).
+#[no_mangle]
+pub extern "C" fn sceInetFreePkt(_ops: *mut SceInetDevOps, _pkt: *mut SceInetPkt) {
+    NetManTxPacketDeQ();
+}
+
 extern "C" {
     /// `netman` v3.1 export table (defined in asm below).
     static _exp_netman: IrxExportTable;
+    /// `netdev` v1.1 export table (defined in asm below).
+    static _exp_netdev: IrxExportTable;
+}
+
+#[inline(never)]
+fn exp_netdev_ptr() -> *const IrxExportTable {
+    core::hint::black_box(core::ptr::addr_of!(_exp_netdev))
 }
 
 #[inline(never)]
@@ -1475,6 +2036,9 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
     unsafe {
         let d = inner();
         if RegisterLibraryEntries(exp_ptr()) != 0 {
+            return MODULE_NO_RESIDENT_END;
+        }
+        if RegisterLibraryEntries(exp_netdev_ptr()) != 0 {
             return MODULE_NO_RESIDENT_END;
         }
         let sp = IopSema {
@@ -1521,5 +2085,42 @@ core::arch::global_asm!(
     ".word NetManSetLinkMode\n",
     ".word NetManTxPacketNext\n",
     ".word NetManTxPacketDeQ\n",
+    ".word 0\n",
+);
+
+// netdev v1.1 export table (generated from upstream exports.tab:
+// ordinals 0..3 dummy, sceInet* at 4..13, PPPoE dummies at 14..15).
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_netdev\n",
+    "_exp_netdev:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"netdev\\0\\0\"\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word sceInetRegisterNetDevice\n",
+    ".word sceInetUnregisterNetDevice\n",
+    ".word sceInetAllocMem\n",
+    ".word sceInetFreeMem\n",
+    ".word sceInetPktEnQ\n",
+    ".word sceInetPktDeQ\n",
+    ".word sceInetRand\n",
+    ".word sceInetPrintf\n",
+    ".word sceInetAllocPkt\n",
+    ".word sceInetFreePkt\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
     ".word 0\n",
 );

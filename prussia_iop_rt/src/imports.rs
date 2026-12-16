@@ -3067,3 +3067,194 @@ core::arch::global_asm!(
     ".word 0x2400000e\n",
     ".word 0, 0\n",
 );
+
+/// `sceInetPkt_t` (netdev.h).
+#[cfg(feature = "netdev-imports")]
+#[repr(C)]
+pub struct SceInetPkt {
+    /// Forward link.
+    pub forw: *mut SceInetPkt,
+    /// Back link.
+    pub back: *mut SceInetPkt,
+    /// Reserved 1.
+    pub m_reserved1: *mut c_void,
+    /// Reserved 2.
+    pub m_reserved2: *mut c_void,
+    /// Read pointer.
+    pub rp: *mut u8,
+    /// Write pointer.
+    pub wp: *mut u8,
+}
+
+/// `sceInetPktQ_t`.
+#[cfg(feature = "netdev-imports")]
+#[repr(C)]
+pub struct SceInetPktQ {
+    /// Queue head.
+    pub head: *mut SceInetPkt,
+    /// Queue tail.
+    pub tail: *mut SceInetPkt,
+}
+
+/// Start/stop/xmit callback type (`sceInetDevOps`).
+#[cfg(feature = "netdev-imports")]
+pub type SceInetDevFn = extern "C" fn(*mut c_void, i32) -> i32;
+/// Control callback type.
+#[cfg(feature = "netdev-imports")]
+pub type SceInetControlFn = extern "C" fn(*mut c_void, i32, *mut c_void, i32) -> i32;
+
+/// `sceInetDevOps_t` (netdev.h).
+#[cfg(feature = "netdev-imports")]
+#[repr(C)]
+pub struct SceInetDevOps {
+    /// List forward.
+    pub forw: *mut SceInetDevOps,
+    /// List back.
+    pub back: *mut SceInetDevOps,
+    /// Interface name.
+    pub interface: [u8; 9],
+    /// Module name.
+    pub module_name: *const u8,
+    /// Vendor name.
+    pub vendor_name: *const u8,
+    /// Device name.
+    pub device_name: *const u8,
+    /// Bus type.
+    pub bus_type: u8,
+    /// Bus location.
+    pub bus_loc: [u8; 31],
+    /// Protocol version.
+    pub prot_ver: u16,
+    /// Implementation version.
+    pub impl_ver: u16,
+    /// Driver private data.
+    pub priv_: *mut c_void,
+    /// Device flags.
+    pub flags: i32,
+    /// Event flag id.
+    pub evfid: i32,
+    /// Receive queue.
+    pub rcvq: SceInetPktQ,
+    /// Send queue.
+    pub sndq: SceInetPktQ,
+    /// Start callback.
+    pub start: Option<SceInetDevFn>,
+    /// Stop callback.
+    pub stop: Option<SceInetDevFn>,
+    /// Xmit callback.
+    pub xmit: Option<SceInetDevFn>,
+    /// Control callback.
+    pub control: Option<SceInetControlFn>,
+    /// IP address.
+    pub ip_addr: u32,
+    /// IP mask.
+    pub ip_mask: u32,
+    /// Broadcast address.
+    pub broad_addr: u32,
+    /// Gateway address.
+    pub gw_addr: u32,
+    /// DNS 1.
+    pub ns_addr1: u32,
+    /// MTU.
+    pub mtu: i32,
+    /// Hardware address.
+    pub hw_addr: [u8; 16],
+    /// DHCP hostname.
+    pub dhcp_hostname: [u8; 256],
+    /// DHCP hostname length.
+    pub dhcp_hostname_len: i32,
+    /// DHCP flags.
+    pub dhcp_flags: i32,
+    /// Reserved.
+    pub reserved: [*mut c_void; 4],
+    /// DNS 2.
+    pub ns_addr2: u32,
+    /// PPPoE private.
+    pub pppoe_priv: *mut c_void,
+}
+
+#[cfg(feature = "netdev-imports")]
+extern "C" {
+    /// `sceInetRegisterNetDevice` (netdev ordinal 4).
+    pub fn sceInetRegisterNetDevice(ops: *mut SceInetDevOps) -> i32;
+    /// `sceInetUnregisterNetDevice` (5).
+    pub fn sceInetUnregisterNetDevice(ops: *mut SceInetDevOps) -> i32;
+    /// `sceInetAllocMem` (6).
+    pub fn sceInetAllocMem(ops: *mut SceInetDevOps, size: i32) -> *mut c_void;
+    /// `sceInetFreeMem` (7).
+    pub fn sceInetFreeMem(ops: *mut SceInetDevOps, ptr: *mut c_void);
+    /// `sceInetPktEnQ` (8).
+    pub fn sceInetPktEnQ(que: *mut SceInetPktQ, pkt: *mut SceInetPkt);
+    /// `sceInetPktDeQ` (9).
+    pub fn sceInetPktDeQ(que: *mut SceInetPktQ) -> *mut SceInetPkt;
+    /// `sceInetRand` (10).
+    pub fn sceInetRand() -> u32;
+    /// `sceInetPrintf` (11; variadic upstream).
+    pub fn sceInetPrintf(fmt: *const u8, ...) -> i32;
+    /// `sceInetAllocPkt` (12).
+    pub fn sceInetAllocPkt(ops: *mut SceInetDevOps, size: i32) -> *mut SceInetPkt;
+    /// `sceInetFreePkt` (13).
+    pub fn sceInetFreePkt(ops: *mut SceInetDevOps, pkt: *mut SceInetPkt);
+}
+
+// netdev import table (version 1.1): sceInetRegisterNetDevice=4,
+// sceInetUnregisterNetDevice=5, sceInetAllocMem=6, sceInetFreeMem=7,
+// sceInetPktEnQ=8, sceInetPktDeQ=9, sceInetRand=10, sceInetPrintf=11,
+// sceInetAllocPkt=12, sceInetFreePkt=13, PPPoE stubs at 14/15.
+#[cfg(feature = "netdev-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_netdev\n",
+    "_imp_netdev:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"netdev\\0\\0\"\n",
+    ".globl sceInetRegisterNetDevice\n",
+    "sceInetRegisterNetDevice:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl sceInetUnregisterNetDevice\n",
+    "sceInetUnregisterNetDevice:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl sceInetAllocMem\n",
+    "sceInetAllocMem:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl sceInetFreeMem\n",
+    "sceInetFreeMem:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl sceInetPktEnQ\n",
+    "sceInetPktEnQ:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl sceInetPktDeQ\n",
+    "sceInetPktDeQ:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".globl sceInetRand\n",
+    "sceInetRand:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".globl sceInetPrintf\n",
+    "sceInetPrintf:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".globl sceInetAllocPkt\n",
+    "sceInetAllocPkt:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".globl sceInetFreePkt\n",
+    "sceInetFreePkt:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".word 0, 0\n",
+);

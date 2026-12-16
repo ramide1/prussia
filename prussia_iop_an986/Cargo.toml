@@ -1,0 +1,27 @@
+[workspace]
+
+[features]
+# an986-uepcb flavor (upstream AN986_UEPCB=1, arcade System246
+# USB Ethernet PCB): 2-device table, IRX version 1.80, UEPCB
+# receive framing and extra register pokes behind cfg.
+uepcb = []
+
+[package]
+name = "prussia_iop_an986"
+version = "0.1.0"
+authors = ["Dan Ravensson <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP an986 (ADMtek Pegasus USB-Ethernet driver, ps2sdk iop/network/an986 port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["netdev-imports", "stdio-imports", "usbd-imports"] }
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false

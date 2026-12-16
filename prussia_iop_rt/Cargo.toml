@@ -61,6 +61,10 @@ atad-imports = []
 # the console. Off by default; the Prussia stdio provider is
 # not shipped as a writable module yet (BIOS stdio serves).
 stdio-imports = []
+# The netdev import table (sceInet* device ops) for consumers
+# such as an986. Off by default so the netman provider crate
+# itself can link this runtime without duplicate symbols.
+netdev-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.
