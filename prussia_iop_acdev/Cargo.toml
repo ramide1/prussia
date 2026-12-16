@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "prussia_iop_acdev"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP acdev (arcade device service: SSBUSC delay registers + arcade ROM device, ps2sdk iop/arcade/acdev port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["ssbusc-imports", "romdrv-imports"] }
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false
