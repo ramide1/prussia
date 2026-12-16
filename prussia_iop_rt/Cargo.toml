@@ -79,6 +79,14 @@ netcnf-imports = []
 # consumers such as the smap netman flavor. Off by default so the
 # netman provider crate itself can link without duplicate symbols.
 netman-imports = []
+# The iopdebug import table (IOP debug library) for consumers such as
+# iop_sbusdbg. Off by default so the iopdebug provider crate itself
+# can link this runtime without duplicate symbols.
+iopdebug-imports = []
+# The sbus import table (SBUS/SIF2 library) for consumers such as
+# iop_sbusdbg and the iLink drivers. Off by default so the sbus
+# provider crate itself can link without duplicate symbols.
+sbus-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

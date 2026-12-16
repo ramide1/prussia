@@ -3967,3 +3967,154 @@ core::arch::global_asm!(
     ".globl NetManTxPacketDeQ\nNetManTxPacketDeQ:\n.word 0x03e00008\n.word 0x24000013\n",
     ".word 0, 0\n",
 );
+
+// ---- iopdebug (IOP debug library) import table -------------------------
+
+#[cfg(feature = "iopdebug-imports")]
+extern "C" {
+    /// `iop_dbg_install` (iopdebug ordinal 5).
+    pub fn iop_dbg_install() -> i32;
+    /// `iop_dbg_remove` (6).
+    pub fn iop_dbg_remove() -> i32;
+    /// `iop_dbg_get_handler` (7): returns the handler pointer.
+    pub fn iop_dbg_get_handler(cause: i32) -> *mut c_void;
+    /// `iop_dbg_set_handler` (8): returns the previous handler.
+    pub fn iop_dbg_set_handler(cause: i32, handler: *mut c_void) -> *mut c_void;
+    /// `iop_dbg_get_reg_frames` (9).
+    pub fn iop_dbg_get_reg_frames(def_frame: *mut *mut c_void, dbg_frame: *mut *mut c_void);
+    /// `iop_dbg_get_dcic` (10).
+    pub fn iop_dbg_get_dcic() -> u32;
+    /// `iop_dbg_set_dcic` (11).
+    pub fn iop_dbg_set_dcic(v: u32);
+    /// `iop_dbg_get_bpc` (12).
+    pub fn iop_dbg_get_bpc() -> u32;
+    /// `iop_dbg_set_bpc` (13).
+    pub fn iop_dbg_set_bpc(v: u32);
+    /// `iop_dbg_get_bpcm` (14).
+    pub fn iop_dbg_get_bpcm() -> u32;
+    /// `iop_dbg_set_bpcm` (15).
+    pub fn iop_dbg_set_bpcm(v: u32);
+    /// `iop_dbg_get_bda` (16).
+    pub fn iop_dbg_get_bda() -> u32;
+    /// `iop_dbg_set_bda` (17).
+    pub fn iop_dbg_set_bda(v: u32);
+    /// `iop_dbg_get_bdam` (18).
+    pub fn iop_dbg_get_bdam() -> u32;
+    /// `iop_dbg_set_bdam` (19).
+    pub fn iop_dbg_set_bdam(v: u32);
+    /// `iop_dbg_set_bpr` (20).
+    pub fn iop_dbg_set_bpr(addr: u32, mask: u32, user_mask: u32);
+    /// `iop_dbg_set_bpw` (21).
+    pub fn iop_dbg_set_bpw(addr: u32, mask: u32, user_mask: u32);
+    /// `iop_dbg_set_bpx` (22).
+    pub fn iop_dbg_set_bpx(addr: u32, mask: u32, user_mask: u32);
+    /// `iop_dbg_clr_bps` (23).
+    pub fn iop_dbg_clr_bps();
+    /// `iop_dbg_clr_bpda` (24).
+    pub fn iop_dbg_clr_bpda();
+    /// `iop_dbg_clr_bpx` (25).
+    pub fn iop_dbg_clr_bpx();
+}
+
+#[cfg(feature = "iopdebug-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_iopdebug\n",
+    "_imp_iopdebug:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"iopdebug\\0\\0\"\n",
+    ".globl iop_dbg_install\niop_dbg_install:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl iop_dbg_remove\niop_dbg_remove:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl iop_dbg_get_handler\niop_dbg_get_handler:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl iop_dbg_set_handler\niop_dbg_set_handler:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl iop_dbg_get_reg_frames\niop_dbg_get_reg_frames:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl iop_dbg_get_dcic\niop_dbg_get_dcic:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl iop_dbg_set_dcic\niop_dbg_set_dcic:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl iop_dbg_get_bpc\niop_dbg_get_bpc:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl iop_dbg_set_bpc\niop_dbg_set_bpc:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl iop_dbg_get_bpcm\niop_dbg_get_bpcm:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl iop_dbg_set_bpcm\niop_dbg_set_bpcm:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl iop_dbg_get_bda\niop_dbg_get_bda:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl iop_dbg_set_bda\niop_dbg_set_bda:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl iop_dbg_get_bdam\niop_dbg_get_bdam:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl iop_dbg_set_bdam\niop_dbg_set_bdam:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".globl iop_dbg_set_bpr\niop_dbg_set_bpr:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl iop_dbg_set_bpw\niop_dbg_set_bpw:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".globl iop_dbg_set_bpx\niop_dbg_set_bpx:\n.word 0x03e00008\n.word 0x24000016\n",
+    ".globl iop_dbg_clr_bps\niop_dbg_clr_bps:\n.word 0x03e00008\n.word 0x24000017\n",
+    ".globl iop_dbg_clr_bpda\niop_dbg_clr_bpda:\n.word 0x03e00008\n.word 0x24000018\n",
+    ".globl iop_dbg_clr_bpx\niop_dbg_clr_bpx:\n.word 0x03e00008\n.word 0x24000019\n",
+    ".word 0, 0\n",
+);
+
+// ---- sbus (SBUS/SIF2 library) import table -----------------------------
+
+#[cfg(feature = "sbus-imports")]
+extern "C" {
+    /// `SBUS_init` (sbus ordinal 4).
+    pub fn SBUS_init() -> i32;
+    /// `SBUS_deinit` (5).
+    pub fn SBUS_deinit() -> i32;
+    /// `SBUS_set_irq_handler` (6); `func` is an `SBUS_IrqHandlerFunc`.
+    pub fn SBUS_set_irq_handler(irq: i32, func: *mut c_void, param: *mut c_void) -> *mut c_void;
+    /// `SBUS_rem_irq_handler` (7).
+    pub fn SBUS_rem_irq_handler(irq: i32) -> i32;
+    /// `SBUS_get_reg` (8).
+    pub fn SBUS_get_reg(reg_no: i32) -> u32;
+    /// `SBUS_set_reg` (9).
+    pub fn SBUS_set_reg(reg_no: i32, val: u32);
+    /// `SBUS_interrupt_remote` (10).
+    pub fn SBUS_interrupt_remote(irq: i32) -> i32;
+    /// `SBUS_check_intr` (11).
+    pub fn SBUS_check_intr();
+    /// `SIF2_init` (12).
+    pub fn SIF2_init() -> i32;
+    /// `SIF2_deinit` (13).
+    pub fn SIF2_deinit() -> i32;
+    /// `SIF2_set_dma` (14).
+    pub fn SIF2_set_dma(addr: u32, size: u32, attr: u32) -> i32;
+    /// `SIF2_sync_dma` (15).
+    pub fn SIF2_sync_dma();
+    /// `SIF2_init_cmd` (16).
+    pub fn SIF2_init_cmd() -> i32;
+    /// `SIF2_set_cmd_handler` (17); `func` is a `SIF2_CmdHandlerFunc`.
+    pub fn SIF2_set_cmd_handler(cid: i32, func: *mut c_void, param: *mut c_void) -> i32;
+    /// `SIF2_rem_cmd_handler` (18).
+    pub fn SIF2_rem_cmd_handler(cid: i32) -> i32;
+    /// `SIF2_send_cmd` (19).
+    pub fn SIF2_send_cmd(cid: u32, extra: *mut c_void, extra_size: i32);
+}
+
+#[cfg(feature = "sbus-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_sbus\n",
+    "_imp_sbus:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"sbus\\0\\0\\0\\0\"\n",
+    ".globl SBUS_init\nSBUS_init:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl SBUS_deinit\nSBUS_deinit:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl SBUS_set_irq_handler\nSBUS_set_irq_handler:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl SBUS_rem_irq_handler\nSBUS_rem_irq_handler:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl SBUS_get_reg\nSBUS_get_reg:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl SBUS_set_reg\nSBUS_set_reg:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl SBUS_interrupt_remote\nSBUS_interrupt_remote:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl SBUS_check_intr\nSBUS_check_intr:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl SIF2_init\nSIF2_init:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl SIF2_deinit\nSIF2_deinit:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl SIF2_set_dma\nSIF2_set_dma:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl SIF2_sync_dma\nSIF2_sync_dma:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl SIF2_init_cmd\nSIF2_init_cmd:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl SIF2_set_cmd_handler\nSIF2_set_cmd_handler:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl SIF2_rem_cmd_handler\nSIF2_rem_cmd_handler:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl SIF2_send_cmd\nSIF2_send_cmd:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".word 0, 0\n",
+);
