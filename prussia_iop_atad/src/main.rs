@@ -2,20 +2,20 @@
 //! low-level ATA driver over the DEV9 (SPD) ATA interface —
 //! PIO and UDMA4 sector I/O with 28/48-bit LBA, IDENTIFY-driven
 //! capability detection, SCE security commands, SMART helpers,
-//! and (enabled here, upstream Makefile default off) `bdm`
-//! block devices `ata0`/`ata1` for the storage stack.
 //! Transliteration of ps2atad.c with `ATA_USE_DEV9`,
 //! `ATA_GAMESTAR_WORKAROUND`, no MWDMA, max UDMA mode 4.
+//!
+//! Flavors (upstream Makefile defines), all from this one source:
+//! - default: upstream `atad.irx` (no BDM registration);
+//! - `--features bdm` (upstream `ata_bd.irx`, ATA_ENABLE_BDM=1):
+//!   registers the `ata0:`/`ata1:` BDM block devices.
 //!
 //! AIF audit (V3.14, 2026-12-15): upstream `ATA_USE_AIFDEV9`
 //! swaps the DEV9 register/DMA transport for the AIFDEV9
 //! interface (the `aifatad` variant, TOOL hardware only); the
 //! domestic build here always uses the direct DEV9 transport.
 //! Deferred with the dev9-side `aif` feature trigger (TOOL
-//! hardware absent on the SCPH-70012 target). `ata_bd`
-//! equivalence: upstream `ata_bd` is this same source built
-//! with BDM enabled — which is the default here (`ata0:`/
-//! `ata1:` BDM devices), so no separate crate is needed.
+//! hardware absent on the SCPH-70012 target).
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o atad.irx
@@ -38,8 +38,10 @@ use prussia_iop_kernel::imports::{
 use prussia_iop_kernel::eventflag::IopEvent;
 use prussia_iop_rt::imports::{
     Dev9RegisterPowerOffHandler, SpdDmaTransfer, SpdIntrDisable, SpdIntrEnable, SpdRegisterIntrHandler,
-    SpdSetLED, dev9RegisterPostDmaCb, dev9RegisterPreDmaCb, bdm_connect_bd, BlockDevice,
+    SpdSetLED, dev9RegisterPostDmaCb, dev9RegisterPreDmaCb,
 };
+#[cfg(feature = "bdm")]
+use prussia_iop_rt::imports::{bdm_connect_bd, BlockDevice};
 use prussia_iop_rt::imports::IrxExportTable;
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
@@ -162,9 +164,11 @@ struct Inner {
     cmd_state: CmdState,
     search_command: i32,
     search_type: i32,
+    #[cfg(feature = "bdm")]
     ata_bd: [BlockDevice; 2],
 }
 
+#[cfg(feature = "bdm")]
 const EMPTY_BD: BlockDevice = BlockDevice {
     priv_: core::ptr::null_mut(),
     name: core::ptr::null(),
@@ -213,6 +217,7 @@ static mut DATA: Inner = Inner {
     },
     search_command: 0,
     search_type: 0,
+    #[cfg(feature = "bdm")]
     ata_bd: [EMPTY_BD, EMPTY_BD],
 };
 
@@ -1471,9 +1476,12 @@ fn ata_init_devices() -> i32 {
                 (*di).total_sectors = total28;
                 (*di).total_sectors_lba48 = total28;
             }
-            let bd = (*d).ata_bd.as_mut_ptr().add(i);
-            (*bd).sector_count = (*di).total_sectors_lba48 as u64;
-            bdm_connect_bd(bd);
+            #[cfg(feature = "bdm")]
+            {
+                let bd = (*d).ata_bd.as_mut_ptr().add(i);
+                (*bd).sector_count = (*di).total_sectors_lba48 as u64;
+                bdm_connect_bd(bd);
+            }
             i += 1;
         }
     }
@@ -1496,7 +1504,7 @@ pub extern "C" fn sceAtaInit(device: i32) -> *mut AtaDevInfo {
 }
 
 // --- bdm glue ---
-
+#[cfg(feature = "bdm")]
 extern "C" fn ata_bd_read(bd: *mut BlockDevice, sector: u64, buffer: *mut c_void, count: u16) -> i32 {
     let dev = unsafe { (*bd).dev_nr as i32 };
     if ata_device_sector_io64(dev, buffer, sector, count as u32, ATA_DIR_READ) != 0 {
@@ -1505,6 +1513,7 @@ extern "C" fn ata_bd_read(bd: *mut BlockDevice, sector: u64, buffer: *mut c_void
     count as i32
 }
 
+#[cfg(feature = "bdm")]
 extern "C" fn ata_bd_write(bd: *mut BlockDevice, sector: u64, buffer: *const c_void, count: u16) -> i32 {
     let dev = unsafe { (*bd).dev_nr as i32 };
     if ata_device_sector_io64(dev, buffer as *mut c_void, sector, count as u32, ATA_DIR_WRITE) != 0 {
@@ -1513,11 +1522,13 @@ extern "C" fn ata_bd_write(bd: *mut BlockDevice, sector: u64, buffer: *const c_v
     count as i32
 }
 
+#[cfg(feature = "bdm")]
 extern "C" fn ata_bd_flush(bd: *mut BlockDevice) {
     let dev = unsafe { (*bd).dev_nr as i32 };
     sceAtaFlushCache(dev);
 }
 
+#[cfg(feature = "bdm")]
 extern "C" fn ata_bd_stop(bd: *mut BlockDevice) -> i32 {
     let dev = unsafe { (*bd).dev_nr as i32 };
     ata_device_standby_immediate(dev);
@@ -1595,23 +1606,26 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
         }
         Dev9RegisterPowerOffHandler(15, Some(ata_shutdown_cb));
         // BDM devices setup (ATA_ENABLE_BDM enabled in this port)
-        let mut i = 0;
-        while i < 2 {
-            let bd = (*d).ata_bd.as_mut_ptr().add(i);
-            (*bd).priv_ = (*d).devinfo.as_mut_ptr().add(i) as *mut c_void;
-            (*bd).name = b"ata\0".as_ptr();
-            (*bd).path = b"ata\0".as_ptr();
-            (*bd).dev_nr = i as u32;
-            (*bd).par_nr = 0;
-            (*bd).par_id = 0;
-            (*bd).sector_size = 512;
-            (*bd).sector_offset = 0;
-            (*bd).sector_count = 0;
-            (*bd).read = Some(ata_bd_read);
-            (*bd).write = Some(ata_bd_write);
-            (*bd).flush = Some(ata_bd_flush);
-            (*bd).stop = Some(ata_bd_stop);
-            i += 1;
+        #[cfg(feature = "bdm")]
+        {
+            let mut i = 0;
+            while i < 2 {
+                let bd = (*d).ata_bd.as_mut_ptr().add(i);
+                (*bd).priv_ = (*d).devinfo.as_mut_ptr().add(i) as *mut c_void;
+                (*bd).name = b"ata\0".as_ptr();
+                (*bd).path = b"ata\0".as_ptr();
+                (*bd).dev_nr = i as u32;
+                (*bd).par_nr = 0;
+                (*bd).par_id = 0;
+                (*bd).sector_size = 512;
+                (*bd).sector_offset = 0;
+                (*bd).sector_count = 0;
+                (*bd).read = Some(ata_bd_read);
+                (*bd).write = Some(ata_bd_write);
+                (*bd).flush = Some(ata_bd_flush);
+                (*bd).stop = Some(ata_bd_stop);
+                i += 1;
+            }
         }
         sceAtaInit(0);
         sceAtaInit(1);

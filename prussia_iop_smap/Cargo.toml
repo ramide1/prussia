@@ -17,6 +17,19 @@ none = []
 # behavior (documented flavor marker; see inventory).
 modular-none = []
 
+# netman flavor (upstream BUILDING_SMAP_NETMAN): the classic
+# `smap` v1.1 IRX — packets flow through the netman table
+# (NetManTxPacketNext/DeQ, NetManNetProtStack*RxPacket,
+# NetManToggleNetIFLinkState) and the device is registered with
+# NetManRegisterNetIF. Build with `--no-default-features
+# --features netman`.
+netman = ["prussia_iop_rt/netman-imports"]
+# NOTE: the upstream netdev flavor (BUILDING_SMAP_NETDEV, `smap`
+# v1.1 bound to the sceInet* device-ops table with its own ioctl
+# signature, SceInetDevOps queues and RuntimeStats_NetDev counters)
+# is not built yet: it needs the netdev glue in ipstack.c/smap.c
+# transliterated (rt already ships the netdev import table).
+
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["dev9-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }

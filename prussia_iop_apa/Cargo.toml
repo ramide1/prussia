@@ -1,14 +1,32 @@
 [workspace]
 
 [features]
-# apa-gpt flavor (upstream APA_SUPPORT_GPT): at the MBR sector,
+# Upstream default flavor: ps2hdd.irx over ATA (APA_USE_ATAD=1).
+# Blocks the ata_bd-independent sceAta* transport.
+default = ["atad"]
+atad = ["prussia_iop_rt/atad-imports"]
+# ps2hdd-bdm.irx (APA_USE_BDM=1 + APA_POSIX_VER): BDM filesystem.
+bdm = ["prussia_iop_rt/bdm-imports", "posix"]
+# APA_POSIX_VER (upstream ps2hdd-bdm build flags).
+posix = []
+# ps2hdd-iomanx.irx (APA_USE_IOMANX=1): vhdd image files; no BDM
+# registration; volumes are vhdd image files opened through iomanX
+# at mount.
+iomanx = []
+# APA_SUPPORT_GPT (upstream ps2hdd-gpt.irx): at the MBR sector,
 # headers whose full 256-word checksum fails are accepted on the
 # first-128-words checksum (protective-GPT journals). The GPT
 # format/OSD-start write paths stay rejected (read-only port).
 gpt = []
-# apa-iomanx flavor (upstream APA_USE_IOMANX): no BDM registration;
-# volumes are vhdd image files opened through iomanX at mount.
-iomanx = []
+# APA_OSD_VER (upstream ps2hdd-osd.irx): stat private_5 returns
+# the partition start LBA, MBR format locked, partitions made.
+osd = []
+# APA_XOSD_VER (upstream ps2hdd-xosd.irx): implies OSD_VER +
+# APA_SUPPORT_BHDD (the "bhdd" alias device) + format wipes only
+# the __common partition.
+xosd = ["osd", "bhdd"]
+# APA_SUPPORT_BHDD: register the second "bhdd" device name.
+bhdd = []
 
 [package]
 name = "prussia_iop_apa"
@@ -19,7 +37,7 @@ description = "Rust IOP apa (APA partition layer over BDM, ps2hdd-bdm equivalent
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-prussia_iop_rt = { path = "../prussia_iop_rt", features = ["bdm-imports"] }
+prussia_iop_rt = { path = "../prussia_iop_rt" }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
 panic-halt = "0.2"
 

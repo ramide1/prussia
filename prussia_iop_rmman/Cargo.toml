@@ -16,6 +16,10 @@ rsio2 = ["prussia_iop_rt/sio2-imports"]
 # SCMD backend instead of sio2 transfers. Build with
 # `--no-default-features --features rmman2`.
 rmman2 = ["prussia_iop_rt/cdvdman-imports"]
+# rmmanx flavor (upstream RMMAN_BUILDING_RMMAN2 + RMMANX): same
+# rmman2 CDVD backend, but the export table/module is named
+# `rmmanx` v1.1 (upstream rmmanx.irx).
+rmmanx = ["rmman2"]
 
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt" }

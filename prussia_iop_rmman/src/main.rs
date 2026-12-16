@@ -3,8 +3,10 @@
 //! upstream): the *original* variant (IRX `rmman` v1.16)
 //! by default; the `rmman2` cargo feature builds the
 //! `BUILDING_RMMAN2` flavor (IRX `rmman2` v2.4, CDVD
-//! SCMD backend, SID `0x80000C01`). The `RMMANX` flavor
-//! is excluded (PSX `dvr_misc:` device, V3.20).
+//! SCMD backend, SID `0x80000C01`); the `rmmanx` cargo
+//! feature adds the `BUILDING_RMMANX` flavor on top
+//! (IRX `rmmanx` v1.1: same CDVD backend, PSX
+//! `dvr_misc:` consumer, SID `0x80000C01`).
 //! Original flavor: polls the IR receiver plugged into a
 //! pad port over rsio2man once per vblank
 //! (`sio2_rm_transfer_init` + `sio2_transfer`), and DMAs
@@ -67,8 +69,10 @@ use prussia_iop_rt::imports::{
 use prussia_iop_rt::imports::sceCdApplySCmd;
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
-#[cfg(feature = "rmman2")]
+#[cfg(all(feature = "rmman2", not(feature = "rmmanx")))]
 irx_id!("rmman2", 2, 4);
+#[cfg(feature = "rmmanx")]
+irx_id!("rmmanx", 1, 1);
 #[cfg(not(feature = "rmman2"))]
 irx_id!("rmman", 1, 16);
 
@@ -999,7 +1003,7 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
 
 // rmman v1.1 export table (upstream exports.tab). The
 // rmman2 flavor only renames the table.
-#[cfg(feature = "rmman2")]
+#[cfg(all(feature = "rmman2", not(feature = "rmmanx")))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
@@ -1010,6 +1014,27 @@ core::arch::global_asm!(
     ".short 0x0101\n",
     ".short 0\n",
     ".ascii \"rmman2\\0\\0\"\n",
+    ".word _start\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word rmmanInit\n",
+    ".word rmmanOpen\n",
+    ".word rmmanClose\n",
+    ".word rmmanEnd\n",
+    ".word 0\n",
+);
+#[cfg(feature = "rmmanx")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_rmman\n",
+    "_exp_rmman:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"rmmanx\\0\"\n",
     ".word _start\n",
     ".word _retonly\n",
     ".word _retonly\n",

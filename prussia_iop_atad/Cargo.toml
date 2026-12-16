@@ -1,5 +1,12 @@
 [workspace]
 
+[features]
+# ata_bd flavor (upstream ATA_ENABLE_BDM=1): registers the
+# `ata0:`/`ata1:` BDM block devices plus the bdm_connect_bd
+# import (upstream ata_bd.irx). Off by default so the plain
+# build matches the upstream atad.irx default (no BDM).
+bdm = ["prussia_iop_rt/bdm-imports"]
+
 [package]
 name = "prussia_iop_atad"
 version = "0.1.0"
@@ -9,7 +16,7 @@ description = "Rust IOP atad (ATA hard-disk driver over DEV9 SPD, sceAta* librar
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-prussia_iop_rt = { path = "../prussia_iop_rt", features = ["dev9-imports", "bdm-imports"] }
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["dev9-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
 panic-halt = "0.2"
 

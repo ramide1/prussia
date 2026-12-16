@@ -75,6 +75,10 @@ netdev-imports = []
 # so the netcnf provider crate itself can link this runtime
 # without duplicate symbols.
 netcnf-imports = []
+# The netman import table (netman v3.1 ordinals 4..19) for
+# consumers such as the smap netman flavor. Off by default so the
+# netman provider crate itself can link without duplicate symbols.
+netman-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

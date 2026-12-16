@@ -1,5 +1,14 @@
 [workspace]
 
+[features]
+# ps2fs-osd.irx flavor (upstream PFS_OSD_VER): stat returns the
+# inode LBA fields and ioctl2 PIOCINVINODE (0x7032) is handled.
+osd = []
+# ps2fs-xosd.irx flavor (upstream PFS_XOSD_VER): the OSD flavour
+# plus the bhdd read-only device checks (this port refuses every
+# mutating operation anyway, so the behaviour matches upstream).
+xosd = ["osd"]
+
 [package]
 name = "prussia_iop_pfs"
 version = "0.1.0"

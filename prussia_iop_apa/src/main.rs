@@ -1,11 +1,21 @@
-//! `hdd_driver` IOP module (ps2sdk `iop/hdd/apa` port, BDM
-//! variant — the `apa-bdm` build, upstream `ps2hdd-bdm.irx`):
-//! the APA partition layer over the Block Device Manager.
-//! Registers a BDM filesystem (`ps2hdd`) that claims APA-formatted
-//! block devices and an iomanX block device `hdd:` through which
-//! partitions are enumerated (`dopen`/`dread`/`getstat`), opened
-//! by name, and read sector-wise (the surface an IOP PFS driver
-//! or the EE `libhdd` client consumes).
+//! `hdd_driver` IOP module (ps2sdk `iop/hdd/apa` port):
+//! the APA partition layer. Registers the iomanX block device
+//! `hdd:` through which partitions are enumerated
+//! (`dopen`/`dread`/`getstat`), opened by name, and read
+//! sector-wise (the surface an IOP PFS driver or the EE
+//! `libhdd` client consumes).
+//!
+//! Flavors (upstream Makefile defines), all from this source:
+//! - default `ps2hdd.irx`: ATA transport (`APA_USE_ATAD`),
+//!   `BLKIO_MAX_VOLUMES = 2`, no BDM registration;
+//! - `bdm`/`posix` → `ps2hdd-bdm.irx`: BDM filesystem
+//!   (`APA_USE_BDM` + `APA_POSIX_VER`), 10 volume slots;
+//! - `iomanx` → `ps2hdd-iomanx.irx`: vhdd image files;
+//! - `gpt` → `ps2hdd-gpt.irx` (protective-GPT journals);
+//! - `osd` → `ps2hdd-osd.irx` (`APA_OSD_VER`: stat `private_5`
+//!   returns the partition start LBA, format locks the MBR);
+//! - `xosd` → `ps2hdd-xosd.irx` (OSD + `bhdd` alias device +
+//!   `__common`-only format wipe).
 //!
 //! Phase A scope (this port) — READ-ONLY:
 //! - partition-table walk (MBR header at sector 0, `next` chain,
@@ -49,14 +59,39 @@ use prussia_iop_kernel::ioman::{
     IOP_DT_FSEXT,
 };
 use prussia_iop_kernel::sema::IopSema;
+#[cfg(feature = "bdm")]
 use prussia_iop_rt::imports::{bdm_connect_fs, BlockDevice, FileSystem};
+#[cfg(feature = "atad")]
+use prussia_iop_rt::imports::{sceAtaDmaTransfer, sceAtaInit};
+/// Mirror of upstream `ata_devinfo_t` (atad.h) — the rt import
+/// table returns it opaque, consumers mirror the layout.
+#[cfg(feature = "atad")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct AtaDevInfo {
+    /// Was successfully probed.
+    exists: i32,
+    /// Supports the PACKET command set.
+    has_packet: i32,
+    /// Total number of user sectors.
+    total_sectors: u32,
+    /// Word 0x100 of the identify info.
+    security_status: u32,
+    /// Supports the 48-bit LBA command set (unofficial).
+    lba48: u32,
+    /// Total number of 48-bit LBA user sectors (unofficial).
+    total_sectors_lba48: u32,
+}
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
 irx_id!("hdd_driver", 2, 5);
 
-/// Max block-device volumes (upstream `BLKIO_MAX_VOLUMES` for
-/// the BDM variant).
+/// Max block-device volumes: upstream `BLKIO_MAX_VOLUMES` is 2
+/// for the ATA/iomanX flavors and 10 for the BDM flavor.
+#[cfg(feature = "bdm")]
 const MAX_VOLUMES: usize = 10;
+#[cfg(not(feature = "bdm"))]
+const MAX_VOLUMES: usize = 2;
 /// Open file slots (upstream `apaMaxOpen`, default-sized here).
 const MAX_OPEN: usize = 8;
 /// APA constants (`libapa.h` / `hdd-ioctl.h`).
@@ -147,6 +182,9 @@ const HIOCGETPARTERROR: i32 = 0x6835;
 /// One claimed block device (upstream mount-info slot).
 struct Vol {
     mounted: bool,
+    /// volume index = ATA/BDM unit (upstream `hddDevices[i]`).
+    unit: i32,
+    #[cfg(feature = "bdm")]
     bd: *mut BlockDevice,
     /// vhdd file descriptor (iomanx flavor; -1 = BDM backend).
     fd: i32,
@@ -157,6 +195,8 @@ struct Vol {
 
 const VOL_EMPTY: Vol = Vol {
     mounted: false,
+    unit: 0,
+    #[cfg(feature = "bdm")]
     bd: core::ptr::null_mut(),
     fd: -1,
     total: 0,
@@ -232,6 +272,7 @@ fn rd32(p: *const u8) -> u32 {
     }
 }
 
+#[cfg(feature = "bdm")]
 #[inline(never)]
 fn bd_read_sectors(bd: *mut BlockDevice, lba: u64, buf: *mut u8, count: u16) -> i32 {
     unsafe {
@@ -267,7 +308,31 @@ fn vol_read_sectors(v: *const Vol, lba: u64, buf: *mut u8, count: u16) -> i32 {
             return count as i32;
         }
     }
-    unsafe { bd_read_sectors((*v).bd, lba, buf, count) }
+    #[cfg(any(feature = "atad", feature = "bdm"))]
+    unsafe {
+        #[cfg(feature = "atad")]
+        {
+            // upstream blkIoDmaTransfer() -> sceAtaDmaTransfer(),
+            // with the volume index as the ATA device.
+            let n = sceAtaDmaTransfer((*v).unit, buf as *mut c_void, lba as u32, count as u32, 0);
+            if n != 0 {
+                return -1;
+            }
+            return count as i32;
+        }
+        #[cfg(all(feature = "bdm", not(feature = "atad")))]
+        {
+            bd_read_sectors((*v).bd, lba, buf, count)
+        }
+    }
+    #[cfg(not(any(feature = "atad", feature = "bdm")))]
+    unsafe {
+        let _ = v;
+        let _ = lba;
+        let _ = buf;
+        let _ = count;
+        -1
+    }
 }
 
 /// Parsed fields of one APA header (offsets per `apa_header_t`).
@@ -443,6 +508,7 @@ fn vol_at(unit: i32) -> *mut Vol {
     }
 }
 
+#[cfg(feature = "bdm")]
 extern "C" fn connect_bd(bd: *mut BlockDevice) -> i32 {
     unsafe {
         let d = inner();
@@ -456,6 +522,8 @@ extern "C" fn connect_bd(bd: *mut BlockDevice) -> i32 {
             let buf = (*d).hdr.0.as_mut_ptr();
             let tmp_vol = Vol {
                 mounted: false,
+                unit: idx,
+                #[cfg(feature = "bdm")]
                 bd,
                 fd: -1,
                 total: 0,
@@ -477,8 +545,12 @@ extern "C" fn connect_bd(bd: *mut BlockDevice) -> i32 {
                 }
                 if mbr_ok {
                     let v = (*d).vols.as_mut_ptr().add(idx as usize);
-                    (*v).bd = bd;
-                    (*v).total = (*bd).sector_count as u32;
+                    (*v).unit = idx;
+                    #[cfg(feature = "bdm")]
+                    {
+                        (*v).bd = bd;
+                        (*v).total = (*bd).sector_count as u32;
+                    }
                     (*v).part_max = apa_partition_max((*v).total);
                     (*v).format_ver = rd32(buf.add(288));
                     (*v).mounted = true;
@@ -502,6 +574,7 @@ fn vol_clear(v: *mut Vol) {
     }
 }
 
+#[cfg(feature = "bdm")]
 extern "C" fn disconnect_bd(bd: *mut BlockDevice) {
     unsafe {
         let d = inner();
@@ -519,6 +592,7 @@ extern "C" fn disconnect_bd(bd: *mut BlockDevice) {
     }
 }
 
+#[cfg(feature = "bdm")]
 static mut G_FS: FileSystem = FileSystem {
     priv_: core::ptr::null_mut(),
     name: b"ps2hdd\0".as_ptr(),
@@ -815,6 +889,12 @@ fn fill_stat(info: &HdrInfo, subs_total: u64, stat: *mut IoxStat) {
             s.private_1 = (subs_total & 0xFFFF_FFFF) as u32;
             s.private_2 = (subs_total >> 32) as u32;
         }
+        // APA_STAT_RETURN_PART_LBA (OSD/XOSD/POSIX flavors):
+        // private_5 carries the partition start LBA instead of 0.
+        #[cfg(any(feature = "osd", feature = "posix"))]
+        {
+            s.private_5 = info.start;
+        }
     }
 }
 
@@ -1047,8 +1127,11 @@ extern "C" fn apa_devctl(
                     -ENODEV
                 } else {
                     if cmd == HDIOC_FLUSH {
-                        if let Some(f) = (*(*vol).bd).flush {
-                            f((*vol).bd);
+                        #[cfg(feature = "bdm")]
+                        {
+                            if let Some(f) = (*(*vol).bd).flush {
+                                f((*vol).bd);
+                            }
                         }
                     }
                     0
@@ -1102,8 +1185,11 @@ extern "C" fn apa_ioctl2(
                 if slot.is_null() || vol.is_null() {
                     return -ENXIO;
                 }
-                if let Some(f) = (*(*vol).bd).flush {
-                    f((*vol).bd);
+                #[cfg(feature = "bdm")]
+                {
+                    if let Some(f) = (*(*vol).bd).flush {
+                        f((*vol).bd);
+                    }
                 }
                 0
             }
@@ -1386,15 +1472,59 @@ fn init_apa() -> i32 {
     0
 }
 
-/// Module entry (upstream `_start`, BDM variant).
+/// ATA flavor volume probe (upstream `hdd.c` `_start` loop):
+/// `sceAtaInit(i)` per unit, then totalLBA/partitionMaxSize for
+/// existing non-packet devices.
+#[cfg(feature = "atad")]
+#[inline(never)]
+fn init_volumes_atad() {
+    unsafe {
+        let d = inner();
+        let mut i = 0i32;
+        while (i as usize) < MAX_VOLUMES {
+            let v = (*d).vols.as_mut_ptr().add(i as usize);
+            let info = sceAtaInit(i);
+            if !info.is_null() {
+                let di = &*(info as *const AtaDevInfo);
+                if di.exists != 0 && di.has_packet == 0 {
+                    (*v).mounted = true;
+                    (*v).unit = i;
+                    (*v).total = di.total_sectors;
+                    (*v).part_max = apa_partition_max((*v).total);
+                }
+            }
+            i += 1;
+        }
+    }
+}
+
+#[cfg(feature = "bhdd")]
+static mut BHDD_DEVICE: IopDevice = IopDevice {
+    name: b"bhdd\0".as_ptr(),
+    device_type: IOP_DT_BLOCK | IOP_DT_FSEXT,
+    version: 1,
+    desc: b"HDD\0".as_ptr(),
+    ops: core::ptr::addr_of!(APA_OPS_X) as *const IopDeviceOps,
+};
+
+/// Module entry (upstream `_start`).
 #[no_mangle]
 pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
     if init_apa() != 0 {
         return MODULE_NO_RESIDENT_END;
     }
-    #[cfg(not(feature = "iomanx"))]
+    #[cfg(feature = "atad")]
+    init_volumes_atad();
+    #[cfg(feature = "bdm")]
     unsafe {
         bdm_connect_fs(core::ptr::addr_of_mut!(G_FS));
+    }
+    #[cfg(feature = "bhdd")]
+    unsafe {
+        let _ = DelDrv(b"bhdd\0".as_ptr());
+        if AddDrv(core::ptr::addr_of!(BHDD_DEVICE) as *const c_void) != 0 {
+            return MODULE_NO_RESIDENT_END;
+        }
     }
     MODULE_RESIDENT_END
 }

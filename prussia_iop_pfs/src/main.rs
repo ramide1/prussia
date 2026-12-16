@@ -32,6 +32,18 @@
 //! the `bhdd` block-device flavor is unsupported
 //! (`-ENXIO` at mount, like an unknown device).
 //!
+//! Flavors (upstream Makefile defines):
+//! - default: upstream `ps2fs.irx`;
+//! - `osd` (upstream `ps2fs-osd.irx`, PFS_OSD_VER): stat
+//!   `private_4`/`private_5` return the inode's sub number and
+//!   block address, and ioctl2 `PIOCINVINODE` (0x7032) is
+//!   handled;
+//! - `xosd` (upstream `ps2fs-xosd.irx`, PFS_XOSD_VER): the OSD
+//!   behaviour plus the `bhdd` read-only device checks (upstream
+//!   refuses create/write/rename/remove/devctl/sync on `bhdd`
+//!   mounts — this port already refuses every mutating
+//!   operation, so the observable set is identical).
+//!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o
 //! pfs.irx target/iop/release/prussia_iop_pfs`.
@@ -875,6 +887,15 @@ fn fill_stat(ino: &Inode, stat: *mut IoxStat) {
         s.private_1 = ino.gid as u32;
         s.private_2 = ino.number_blocks;
         s.private_3 = ino.number_data;
+        // PFS_STAT_RETURN_INODE_LBA (OSD/XOSD flavors): private_4
+        // is the inode's sub number and private_5 its block
+        // address in bytes (upstream `clink->sub` /
+        // `clink->block << pfsBlockSize` with pfsBlockSize = 1).
+        #[cfg(feature = "osd")]
+        {
+            s.private_4 = ino.inode_block.subpart as u32;
+            s.private_5 = ino.inode_block.number << 1;
+        }
     }
 }
 
@@ -1551,6 +1572,13 @@ extern "C" fn pfs_ioctl2(
                 }
             }
             PIOCALLOC | PIOCFREE | PIOCATTRADD | PIOCATTRDEL => -EACCES,
+            // PIOCINVINODE (PFS_IOCTL2_INC_CHECKSUM, OSD/XOSD
+            // only): upstream bumps the inode checksum and writes
+            // the inode back. This port is read-only (see crate
+            // docs), so the write-back is refused instead of
+            // silently reporting success.
+            #[cfg(feature = "osd")]
+            PIOCINVINODE => -EACCES,
             _ => -EINVAL,
         };
         fs_unlock();

@@ -3885,3 +3885,85 @@ core::arch::global_asm!(
     ".globl sceNetCnfSetCallback\nsceNetCnfSetCallback:\n.word 0x03e00008\n.word 0x24000017\n",
     ".word 0, 0\n",
 );
+
+// --- netman import table (version 3.1) ---
+// netman v3.1 exports (upstream exports.tab): 4 RegisterNetworkStack,
+// 5 UnregisterNetworkStack, 6 NetIFXmit, 7 Ioctl,
+// 8 NetProtStackAllocRxPacket, 9 NetProtStackFreeRxPacket,
+// 10 NetProtStackEnQRxPacket, 11 RegisterNetIF, 12 UnregisterNetIF,
+// 13 ToggleNetIFLinkState, 14 GetGlobalNetIFLinkState,
+// 15 SetMainIF, 16 QueryMainIF, 17 SetLinkMode, 18 TxPacketNext,
+// 19 TxPacketDeQ. Off by default so the netman provider crate
+// itself can link this runtime without duplicate symbols.
+#[cfg(feature = "netman-imports")]
+extern "C" {
+    /// `NetManRegisterNetworkStack` (netman ordinal 4).
+    pub fn NetManRegisterNetworkStack(stack: *const c_void) -> i32;
+    /// `NetManUnregisterNetworkStack` (5).
+    pub fn NetManUnregisterNetworkStack();
+    /// `NetManNetIFXmit` (6).
+    pub fn NetManNetIFXmit();
+    /// `NetManIoctl` (7).
+    pub fn NetManIoctl(
+        fd: i32,
+        command: i32,
+        arg: *mut c_void,
+        arglen: i32,
+        buf: *mut c_void,
+        buflen: i32,
+    ) -> i32;
+    /// `NetManNetProtStackAllocRxPacket` (8).
+    pub fn NetManNetProtStackAllocRxPacket(length: u32, payload: *mut *mut c_void) -> *mut c_void;
+    /// `NetManNetProtStackFreeRxPacket` (9).
+    pub fn NetManNetProtStackFreeRxPacket(packet: *mut c_void);
+    /// `NetManNetProtStackEnQRxPacket` (10).
+    pub fn NetManNetProtStackEnQRxPacket(packet: *mut c_void);
+    /// `NetManRegisterNetIF` (11).
+    pub fn NetManRegisterNetIF(netif: *const c_void) -> i32;
+    /// `NetManUnregisterNetIF` (12).
+    pub fn NetManUnregisterNetIF(name: *const u8);
+    /// `NetManToggleNetIFLinkState` (13).
+    pub fn NetManToggleNetIFLinkState(netif_id: i32, state: u8);
+    /// `NetManGetGlobalNetIFLinkState` (14).
+    pub fn NetManGetGlobalNetIFLinkState() -> i32;
+    /// `NetManSetMainIF` (15).
+    pub fn NetManSetMainIF(interface_name: *const u8) -> i32;
+    /// `NetManQueryMainIF` (16).
+    pub fn NetManQueryMainIF(name: *mut u8, len: i32) -> i32;
+    /// `NetManSetLinkMode` (17).
+    pub fn NetManSetLinkMode(interface_name: *const u8, mode: i32) -> i32;
+    /// `NetManTxPacketNext` (18).
+    pub fn NetManTxPacketNext(payload: *mut *mut c_void) -> i32;
+    /// `NetManTxPacketDeQ` (19).
+    pub fn NetManTxPacketDeQ();
+}
+
+#[cfg(feature = "netman-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_netman\n",
+    "_imp_netman:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0301\n",
+    ".short 0\n",
+    ".ascii \"netman\\0\\0\"\n",
+    ".globl NetManRegisterNetworkStack\nNetManRegisterNetworkStack:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl NetManUnregisterNetworkStack\nNetManUnregisterNetworkStack:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl NetManNetIFXmit\nNetManNetIFXmit:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl NetManIoctl\nNetManIoctl:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl NetManNetProtStackAllocRxPacket\nNetManNetProtStackAllocRxPacket:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl NetManNetProtStackFreeRxPacket\nNetManNetProtStackFreeRxPacket:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl NetManNetProtStackEnQRxPacket\nNetManNetProtStackEnQRxPacket:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl NetManRegisterNetIF\nNetManRegisterNetIF:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl NetManUnregisterNetIF\nNetManUnregisterNetIF:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl NetManToggleNetIFLinkState\nNetManToggleNetIFLinkState:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl NetManGetGlobalNetIFLinkState\nNetManGetGlobalNetIFLinkState:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl NetManSetMainIF\nNetManSetMainIF:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl NetManQueryMainIF\nNetManQueryMainIF:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl NetManSetLinkMode\nNetManSetLinkMode:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl NetManTxPacketNext\nNetManTxPacketNext:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl NetManTxPacketDeQ\nNetManTxPacketDeQ:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".word 0, 0\n",
+);

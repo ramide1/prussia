@@ -1,12 +1,23 @@
 //! `SMAP_driver` IOP module (ps2sdk `iop/network/smap` port,
-//! v2.26.0, modular flavor): the SMAP Ethernet chip driver —
+//! v2.26.0): the SMAP Ethernet chip driver —
 //! EMAC3/PHY initialization and link management, TX/RX buffer
 //! descriptor rings with SPD DMA FIFO transfers, and the
 //! interrupt thread dispatching to the host stack through the
 //! modular hook table (`SmapModularGetExportTable`, used by
 //! our `netman`). Transliteration of smap.c + xfer.c +
-//! ipstack.c (modular paths) + main.c (modular entry).
+//! ipstack.c + main.c.
 //!
+//! Flavors (upstream Makefile defines):
+//! - default `smapmodular-netman`: hook-table registration;
+//! - `netman`: upstream `smap.irx` — packets flow through the
+//!   netman table (NetManTxPacketNext/DeQ, NetManNetProtStack*,
+//!   NetManToggleNetIFLinkState), the device registers with
+//!   NetManRegisterNetIF, and the plain `smap` v1.1 export
+//!   table is emitted;
+//! - `none` / `modular-none`: no bound consumer (hook
+//!   registration refused / no default consumer).
+//! The upstream `netdev` and `ps2ip` flavors are not built yet
+//! (see Cargo.toml note).
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o smap.irx
 //! target/iop/release/prussia_iop_smap`.
@@ -34,6 +45,11 @@ use prussia_iop_rt::imports::{
 };
 use prussia_iop_kernel::imports::RegisterLibraryEntries;
 use prussia_iop_rt::imports::IrxExportTable;
+#[cfg(feature = "netman")]
+use prussia_iop_rt::imports::{
+    NetManNetProtStackAllocRxPacket, NetManNetProtStackEnQRxPacket, NetManRegisterNetIF,
+    NetManToggleNetIFLinkState, NetManTxPacketDeQ, NetManTxPacketNext,
+};
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
 irx_id!("SMAP_driver", 2, 0x1A);
@@ -57,6 +73,9 @@ const SMAP_EVENT_XMIT: u32 = 0x08;
 const SMAP_EVENT_LINK_CHECK: u32 = 0x10;
 /// WEF_OR.
 const WEF_OR: i32 = 1;
+/// `NETMAN_NETIF_ETH_LINK_DISABLE_PAUSE` (netman.h).
+#[cfg(feature = "netman")]
+const NETMAN_NETIF_ETH_LINK_DISABLE_PAUSE: i32 = 0x40;
 /// WEF_CLEAR.
 const WEF_CLEAR: i32 = 0x10;
 
@@ -164,6 +183,9 @@ struct DriverData {
     net_dev_stop_flag: u8,
     enable_link_check_timer: u8,
     link_status: u8,
+    /// NetMan netIF id (netman/dev flavors, upstream `NetIFID`).
+    #[cfg(feature = "netman")]
+    netif_id: i32,
     link_mode: u8,
     link_check_timer: SysClock,
     runtime_stats: RuntimeStats,
@@ -188,6 +210,8 @@ static mut DATA: DriverData = DriverData {
     net_dev_stop_flag: 0,
     enable_link_check_timer: 0,
     link_status: 0,
+    #[cfg(feature = "netman")]
+    netif_id: 0,
     link_mode: 0,
     link_check_timer: SysClock { lo: 0, hi: 0 },
     runtime_stats: RuntimeStats {
@@ -735,12 +759,21 @@ fn handle_tx_intr() -> i32 {
 #[inline(never)]
 fn common_link_state_down() {
     unsafe {
-        let d = inner();
-        let ht = (*d).hook_table[0];
-        if !ht.is_null() {
-            if let Some(f) = (*ht).link_state_down {
-                if f() != 0 {
-                    return;
+        #[cfg(feature = "netman")]
+        {
+            let d = inner();
+            NetManToggleNetIFLinkState((*d).netif_id, 0);
+            return;
+        }
+        #[cfg(not(feature = "netman"))]
+        {
+            let d = inner();
+            let ht = (*d).hook_table[0];
+            if !ht.is_null() {
+                if let Some(f) = (*ht).link_state_down {
+                    if f() != 0 {
+                        return;
+                    }
                 }
             }
         }
@@ -750,12 +783,21 @@ fn common_link_state_down() {
 #[inline(never)]
 fn common_link_state_up() {
     unsafe {
-        let d = inner();
-        let ht = (*d).hook_table[0];
-        if !ht.is_null() {
-            if let Some(f) = (*ht).link_state_up {
-                if f() != 0 {
-                    return;
+        #[cfg(feature = "netman")]
+        {
+            let d = inner();
+            NetManToggleNetIFLinkState((*d).netif_id, 1);
+            return;
+        }
+        #[cfg(not(feature = "netman"))]
+        {
+            let d = inner();
+            let ht = (*d).hook_table[0];
+            if !ht.is_null() {
+                if let Some(f) = (*ht).link_state_up {
+                    if f() != 0 {
+                        return;
+                    }
                 }
             }
         }
@@ -967,7 +1009,7 @@ pub extern "C" fn SMAPXmit() {
 }
 
 #[inline(never)]
-fn smap_start() -> i32 {
+extern "C" fn smap_start() -> i32 {
     unsafe {
         let d = inner();
         SetEventFlag((*d).dev9_intr_event_flag, SMAP_EVENT_START);
@@ -976,7 +1018,7 @@ fn smap_start() -> i32 {
 }
 
 #[inline(never)]
-fn smap_stop() {
+extern "C" fn smap_stop() {
     unsafe {
         let d = inner();
         SetEventFlag((*d).dev9_intr_event_flag, SMAP_EVENT_STOP);
@@ -1115,17 +1157,25 @@ fn copy_to_fifo(buffer: *const u8, length: u32) {
 #[inline(never)]
 fn common_tx_packet_next(data: *mut *mut c_void, pbuf: *mut *mut c_void) -> i32 {
     unsafe {
-        let d = inner();
-        let ht = (*d).hook_table[0];
-        if !ht.is_null() {
-            if let Some(f) = (*ht).tx_packet_next {
-                let res = f(data);
-                if res > 0 {
-                    return res;
+        #[cfg(feature = "netman")]
+        {
+            let _ = pbuf;
+            return NetManTxPacketNext(data);
+        }
+        #[cfg(not(feature = "netman"))]
+        {
+            let d = inner();
+            let ht = (*d).hook_table[0];
+            if !ht.is_null() {
+                if let Some(f) = (*ht).tx_packet_next {
+                    let res = f(data);
+                    if res > 0 {
+                        return res;
+                    }
                 }
             }
+            let _ = pbuf;
         }
-        let _ = pbuf;
     }
     0
 }
@@ -1133,12 +1183,21 @@ fn common_tx_packet_next(data: *mut *mut c_void, pbuf: *mut *mut c_void) -> i32 
 #[inline(never)]
 fn common_tx_packet_deq(data: *mut *mut c_void, _pbuf: *mut *mut c_void) {
     unsafe {
-        let d = inner();
-        let ht = (*d).hook_table[0];
-        if !ht.is_null() {
-            if let Some(f) = (*ht).tx_packet_deq {
-                if f(data) != 0 {
-                    return;
+        #[cfg(feature = "netman")]
+        {
+            let _ = data;
+            NetManTxPacketDeQ();
+            return;
+        }
+        #[cfg(not(feature = "netman"))]
+        {
+            let d = inner();
+            let ht = (*d).hook_table[0];
+            if !ht.is_null() {
+                if let Some(f) = (*ht).tx_packet_deq {
+                    if f(data) != 0 {
+                        return;
+                    }
                 }
             }
         }
@@ -1148,29 +1207,44 @@ fn common_tx_packet_deq(data: *mut *mut c_void, _pbuf: *mut *mut c_void) {
 #[inline(never)]
 fn common_alloc_rx_packet(length_rounded: u16, payload: *mut *mut c_void) -> *mut c_void {
     unsafe {
-        let d = inner();
-        let ht = (*d).hook_table[0];
-        if !ht.is_null() {
-            if let Some(f) = (*ht).stack_alloc_rx_packet {
-                let res = f(length_rounded, payload);
-                if !res.is_null() {
-                    return res;
+        #[cfg(feature = "netman")]
+        {
+            return NetManNetProtStackAllocRxPacket(length_rounded as u32, payload);
+        }
+        #[cfg(not(feature = "netman"))]
+        {
+            let d = inner();
+            let ht = (*d).hook_table[0];
+            if !ht.is_null() {
+                if let Some(f) = (*ht).stack_alloc_rx_packet {
+                    let res = f(length_rounded, payload);
+                    if !res.is_null() {
+                        return res;
+                    }
                 }
             }
+            core::ptr::null_mut()
         }
     }
-    core::ptr::null_mut()
 }
 
 #[inline(never)]
 fn common_enq_rx_packet(pbuf: *mut c_void) {
     unsafe {
-        let d = inner();
-        let ht = (*d).hook_table[0];
-        if !ht.is_null() {
-            if let Some(f) = (*ht).enq_rx_packet {
-                if f(pbuf) != 0 {
-                    return;
+        #[cfg(feature = "netman")]
+        {
+            NetManNetProtStackEnQRxPacket(pbuf);
+            return;
+        }
+        #[cfg(not(feature = "netman"))]
+        {
+            let d = inner();
+            let ht = (*d).hook_table[0];
+            if !ht.is_null() {
+                if let Some(f) = (*ht).enq_rx_packet {
+                    if f(pbuf) != 0 {
+                        return;
+                    }
                 }
             }
         }
@@ -1325,9 +1399,222 @@ fn setup_net_dev() -> i32 {
             DeleteEventFlag((*d).dev9_intr_event_flag);
             return r;
         }
+        // upstream registers the network interface after the
+        // interrupt thread is running (smap.c, BUILDING_SMAP_NETMAN).
+        #[cfg(feature = "netman")]
+        {
+            (*d).netif_id = NetManRegisterNetIF(netman_netif_ptr() as *const c_void);
+            if (*d).netif_id < 0 {
+                TerminateThread((*d).intr_handler_thread_id);
+                DeleteThread((*d).intr_handler_thread_id);
+                DeleteEventFlag((*d).dev9_intr_event_flag);
+                return -6;
+            }
+        }
     }
     0
 }
+
+/// `struct NetManNetIF` (netman.h) for the netman flavor.
+#[cfg(feature = "netman")]
+#[repr(C)]
+struct NetManNetIF {
+    /// Interface name (NUL-padded to 16 bytes).
+    name: [u8; 16],
+    /// Flags.
+    flags: u16,
+    /// netMan-assigned id.
+    id: i16,
+    /// init callback.
+    init: extern "C" fn() -> i32,
+    /// deinit callback.
+    deinit: extern "C" fn(),
+    /// xmit callback.
+    xmit: extern "C" fn(),
+    /// ioctl callback.
+    ioctl: extern "C" fn(u32, *mut c_void, u32, *mut c_void, u32) -> i32,
+    /// Event flag id.
+    event_flag_id: i32,
+}
+
+#[cfg(feature = "netman")]
+static mut NETMAN_NETIF: NetManNetIF = NetManNetIF {
+    name: *b"SMAP\0\0\0\0\0\0\0\0\0\0\0\0",
+    flags: 0,
+    id: 0,
+    init: smap_start,
+    deinit: smap_stop,
+    xmit: SMAPXmit,
+    ioctl: smap_ioctl_netman,
+    event_flag_id: 0,
+};
+
+/// `black_box` accessor: the struct address must be materialized
+/// with a single HI/LO pair for srxfixup IRX1.
+#[cfg(feature = "netman")]
+#[inline(never)]
+fn netman_netif_ptr() -> *mut NetManNetIF {
+    core::hint::black_box(core::ptr::addr_of_mut!(NETMAN_NETIF))
+}
+
+/// `SMAPGetLinkStatus` (smap.c, netman flavor).
+#[cfg(feature = "netman")]
+#[inline(never)]
+fn smap_get_link_status() -> i32 {
+    unsafe {
+        let d = inner();
+        if (*d).smap_is_initialized != 0 && (*d).link_status != 0 {
+            return 1;
+        }
+    }
+    0
+}
+
+/// `SMAPGetLinkMode` (smap.c, netman flavor).
+#[cfg(feature = "netman")]
+#[inline(never)]
+fn smap_get_link_mode() -> i32 {
+    unsafe {
+        let d = inner();
+        let mut result = -1;
+        if (*d).smap_is_initialized != 0 && (*d).link_status != 0 {
+            let value = (*d).link_mode;
+            if value & 0x08 != 0 {
+                result = 2; // NETMAN_NETIF_ETH_LINK_MODE_100M_FDX
+            }
+            if value & 0x04 != 0 {
+                result = 3; // 100M_HDX
+            }
+            if value & 0x02 != 0 {
+                result = 0; // 10M_FDX
+            }
+            if value & 0x01 != 0 {
+                result = 1; // 10M_HDX
+            }
+            if value & 0x40 == 0 {
+                result |= NETMAN_NETIF_ETH_LINK_DISABLE_PAUSE;
+            }
+        }
+        result
+    }
+}
+
+/// `SMAPSetLinkMode` (smap.c, netman flavor).
+#[cfg(feature = "netman")]
+#[inline(never)]
+fn smap_set_link_mode(mode: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        let mut result;
+        if (*d).smap_is_initialized != 0 {
+            let base_mode = mode & !NETMAN_NETIF_ETH_LINK_DISABLE_PAUSE;
+            if base_mode != 0 {
+                (*d).auto_negotiation = false;
+                match base_mode {
+                    0x10 => {
+                        (*d).configuration = 0x020;
+                        result = 0;
+                    }
+                    0x20 => {
+                        (*d).configuration = 0x040;
+                        result = 0;
+                    }
+                    0x08 => {
+                        (*d).configuration = 0x080;
+                        result = 0;
+                    }
+                    0x04 => {
+                        (*d).configuration = 0x100;
+                        result = 0;
+                    }
+                    _ => result = -1,
+                }
+            } else {
+                // NETMAN_NETIF_ETH_LINK_MODE_AUTO (0).
+                (*d).configuration = 0x1E0;
+                (*d).auto_negotiation = true;
+                result = 0;
+            }
+            if result == 0 {
+                if mode & NETMAN_NETIF_ETH_LINK_DISABLE_PAUSE == 0 {
+                    (*d).configuration |= 0x400;
+                }
+                SetEventFlag((*d).dev9_intr_event_flag, SMAP_EVENT_STOP | SMAP_EVENT_START);
+                (*d).net_dev_stop_flag = 1;
+            }
+        } else {
+            result = -6; // -ENXIO
+        }
+        result
+    }
+}
+
+/// `SMAPIoctl` transliteration for the netman flavor (smap.c).
+#[cfg(feature = "netman")]
+#[inline(never)]
+extern "C" fn smap_ioctl_netman(
+    command: u32,
+    args: *mut c_void,
+    _args_len: u32,
+    output: *mut c_void,
+    _length: u32,
+) -> i32 {
+    unsafe {
+        let d = inner();
+        match command {
+            // NETMAN_NETIF_IOCTL_ETH_GET_MAC: 6 bytes of MAC.
+            0x1000 => SMAPGetMACAddress(output as *mut u8),
+            // ETH_GET_LINK_MODE.
+            0x1001 => smap_get_link_mode(),
+            // ETH_GET_RX_EOVERRUN_CNT.
+            0x1002 => (*d).runtime_stats.rx_frame_overrun_count as i32,
+            // ETH_GET_RX_EBADLEN_CNT.
+            0x1003 => (*d).runtime_stats.rx_frame_bad_length_count as i32,
+            // ETH_GET_RX_EBADFCS_CNT.
+            0x1004 => (*d).runtime_stats.rx_frame_bad_fcs_count as i32,
+            // ETH_GET_RX_EBADALIGN_CNT.
+            0x1005 => (*d).runtime_stats.rx_frame_bad_alignment_count as i32,
+            // ETH_GET_TX_ELOSSCR_CNT.
+            0x1006 => (*d).runtime_stats.tx_frame_loss_cr_count as i32,
+            // ETH_GET_TX_EEDEFER_CNT.
+            0x1007 => (*d).runtime_stats.tx_frame_edefer_count as i32,
+            // ETH_GET_TX_ECOLL_CNT.
+            0x1008 => (*d).runtime_stats.tx_frame_collision_count as i32,
+            // ETH_GET_TX_EUNDERRUN_CNT.
+            0x1009 => (*d).runtime_stats.tx_frame_underrun_count as i32,
+            // ETH_GET_STATUS: struct NetManEthStatus { u8 LinkStatus,
+            // u8 LinkMode; NetManEthRuntimeStats stats; }.
+            0x100A => {
+                let out = output as *mut u8;
+                if out.is_null() {
+                    -1
+                } else {
+                    *out = smap_get_link_status() as u8;
+                    *out.add(1) = smap_get_link_mode() as u8;
+                    let st = out.add(2) as *mut RuntimeStats;
+                    core::ptr::write_volatile(st, core::ptr::read_volatile(core::ptr::addr_of!((*d).runtime_stats)));
+                    0
+                }
+            }
+            // ETH_SET_LINK_MODE (input = int mode).
+            0x100B => {
+                if args.is_null() {
+                    -1
+                } else {
+                    smap_set_link_mode(*(args as *const i32))
+                }
+            }
+            // GET_LINK_STATUS.
+            0x3000 => smap_get_link_status(),
+            // GET_TX_DROPPED_COUNT.
+            0x3001 => (*d).runtime_stats.tx_dropped_frame_count as i32,
+            // GET_RX_DROPPED_COUNT.
+            0x3002 => (*d).runtime_stats.rx_dropped_frame_count as i32,
+            _ => -1,
+        }
+    }
+}
+
 
 #[inline(never)]
 fn str_eq(a: *const u8, b: &[u8]) -> bool {
@@ -1543,14 +1830,27 @@ pub extern "C" fn SmapModularGetExportTable() -> *const ExportTable {
 #[no_mangle]
 pub extern "C" fn _retonly() {}
 
+#[cfg(not(feature = "netman"))]
 extern "C" {
     /// `smapmodu` v1.1 export table (defined in asm below).
     static _exp_smapmodu: IrxExportTable;
 }
+#[cfg(feature = "netman")]
+extern "C" {
+    /// `smap` v1.1 export table (defined in asm below).
+    static _exp_smap: IrxExportTable;
+}
 
 #[inline(never)]
 fn exp_ptr() -> *const IrxExportTable {
-    core::hint::black_box(core::ptr::addr_of!(_exp_smapmodu))
+    #[cfg(feature = "netman")]
+    unsafe {
+        return core::hint::black_box(core::ptr::addr_of!(_exp_smap));
+    }
+    #[cfg(not(feature = "netman"))]
+    unsafe {
+        core::hint::black_box(core::ptr::addr_of!(_exp_smapmodu))
+    }
 }
 
 /// Module entry (upstream modular `_start`).
@@ -1606,7 +1906,28 @@ pub extern "C" fn iop_main(argc: i32, argv: *mut u8) -> i32 {
     }
 }
 
+// smap v1.1 export table (upstream exports.tab, netman/netdev
+// flavors: four _retonly slots, no real exports).
+#[cfg(feature = "netman")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_smap\n",
+    "_exp_smap:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"smap\\0\0\0\"\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word _retonly\n",
+    ".word 0\n",
+);
+
 // smapmodu v1.1 export table (upstream exports.tab modular).
+#[cfg(not(feature = "netman"))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
