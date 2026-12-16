@@ -48,3 +48,5 @@ pub mod sjis;
 pub mod socket;
 /// EE on-screen debug console (`ee/debug` scr_* + callstack).
 pub mod scr;
+/// Sampling/arc profiler (`ee/libprofglue` gmon.out + `_mcount`).
+pub mod prof;

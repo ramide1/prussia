@@ -8,7 +8,9 @@ SECTIONS {
      * of memory for internal use.
      */
     .text 0x00100000: {
+        _ftext = .;
         *(.text .text.*);
+        _etext = .;
     }
 
     /* The .data segment contains mutable globals initialised with a non-zero value. */

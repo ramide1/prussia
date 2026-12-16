@@ -3,16 +3,21 @@
 //! clear/set helpers over [`crate::hwbp`], plus eedebug's own
 //! level-1/level-2 handler tables and dispatchers.
 //!
-//! Deviation (install/remove): upstream `ee_dbg_install`
-//! hijacks the EE debug exception vector with asm stubs
-//! (`__ee_level1_ex_vector`/`__ee_level2_ex_vector` in
-//! `ee_exceptions.S`) that fill the register frames and call
-//! the dispatchers here. Prussia EE programs run under the
-//! BIOS/OSD exception vectors, which this crate deliberately
-//! does not own, so `install`/`remove` return -1 (not
-//! installed) instead of taking over the vectors. The tables
-//! and dispatchers are fully usable by code that wires its
-//! own exception entry to them.
+//! Install/remove transliterate upstream exactly (2026-12-16
+//! fifth pass): level 2 copies the 32-byte
+//! `__ee_level2_ex_vector` stub over the kernel debug vector
+//! at 0x80000100 under `ee_set_opmode(0)` (original 128 bytes
+//! saved); level 1 patches the per-cause kernel handler table
+//! entries (VTLB refill 1..=3, common 4..=7 and 10..=13) to
+//! `__ee_level1_ex_vector`, saving the old entries. The asm
+//! stubs live in `prussia_rt::routines.S`; frames/stacks are
+//! the statics below. **Warning**: after install, exceptions
+//! reach these dispatchers instead of the BIOS handlers for
+//! the hooked causes — handlers registered via
+//! `set_level1_handler` must handle or safely ignore every
+//! hooked cause, or the program will misbehave. The stub
+//! epilogue re-enters via `eret` with the loaded frame, it
+//! does not chain to the old BIOS handler (upstream design).
 
 use crate::hwbp::*;
 
@@ -212,17 +217,181 @@ pub fn set_level2_handler(cause: i32, handler: Option<ExceptionHandler>) -> Opti
     })
 }
 
-/// `ee_dbg_install(levels)`: **not installed** — see the module
-/// deviation note (Prussia does not own the EE exception
-/// vectors). Always returns -1.
-pub fn install(_levels: i32) -> i32 {
-    -1
+/// Level-1 register frame (asm stub target; `__ee_ex_l1_frame`).
+#[no_mangle]
+pub static mut __ee_ex_l1_frame: RegFrame = unsafe { core::mem::zeroed() };
+/// Level-2 register frame (asm stub target; `__ee_ex_l2_frame`).
+#[no_mangle]
+pub static mut __ee_ex_l2_frame: RegFrame = unsafe { core::mem::zeroed() };
+/// Level-1 exception stack (8 KiB; `__ee_ex_l1_stack`).
+#[no_mangle]
+pub static mut __ee_ex_l1_stack: [u128; 512] = [0; 512];
+/// Level-2 exception stack (16 KiB; `__ee_ex_l2_stack`).
+#[no_mangle]
+pub static mut __ee_ex_l2_stack: [u128; 1024] = [0; 1024];
+
+static mut SAVED_DBG_VECTOR: [u8; 128] = [0; 128];
+static mut OLD_L1_HANDLERS: [usize; 16] = [0; 16];
+static mut INSTALLED_LEVELS: i32 = 0;
+
+extern "C" {
+    static __ee_level1_ex_vector: u8;
+    static __ee_level2_ex_vector: u8;
 }
 
-/// `ee_dbg_remove(levels)`: counterpart of [`install`]; always
-/// returns -1 (nothing was installed).
-pub fn remove(_levels: i32) -> i32 {
-    -1
+/// C ABI dispatcher entry used by the asm level-1 stub
+/// (`ee_level1_ex_dispatcher` in ee_debug.c).
+#[no_mangle]
+pub extern "C" fn ee_level1_ex_dispatcher(frame: *mut RegFrame) {
+    if !frame.is_null() {
+        level1_dispatcher(unsafe { &mut *frame });
+    }
+}
+
+/// C ABI dispatcher entry used by the asm level-2 stub.
+#[no_mangle]
+pub extern "C" fn ee_level2_ex_dispatcher(frame: *mut RegFrame) {
+    if !frame.is_null() {
+        level2_dispatcher(unsafe { &mut *frame });
+    }
+}
+
+fn intr_was_enabled() -> bool {
+    prussia_rt::cop0::Status::load().contains(prussia_rt::cop0::Status::IE)
+}
+
+/// `ee_dbg_install(levels)` (ee_debug.c): bit 1 installs the
+/// level-1 table hook, bit 2 the level-2 vector. Returns 0 on
+/// success, -1 when any requested level is already installed.
+pub fn install(levels: i32) -> i32 {
+    if unsafe { *core::ptr::addr_of!(INSTALLED_LEVELS) } & levels != 0 {
+        return -1;
+    }
+    if levels & 1 != 0 {
+        prussia_rt::interrupts::free(|| unsafe {
+            *core::ptr::addr_of_mut!(L1_HANDLERS) = [None; 16];
+        });
+    }
+    if levels & 2 != 0 {
+        prussia_rt::interrupts::free(|| unsafe {
+            *core::ptr::addr_of_mut!(L2_HANDLERS) = [None; 4];
+        });
+        let oldintr = intr_was_enabled();
+        prussia_rt::interrupts::disable();
+        let oldop = crate::ee_set_opmode(0);
+        clr_bps();
+        // Save the original debug vector (0x80 bytes at
+        // 0x80000100), then copy our 32-byte stub over its head.
+        unsafe {
+            let src = 0x8000_0100usize as *const u8;
+            let saved = core::ptr::addr_of_mut!(SAVED_DBG_VECTOR) as *mut u8;
+            for i in 0..128 {
+                *saved.add(i) = core::ptr::read_volatile(src.add(i));
+            }
+            let stub = core::ptr::addr_of!(__ee_level2_ex_vector);
+            let dst = 0x8000_0100usize as *mut u8;
+            for i in 0..32 {
+                core::ptr::write_volatile(dst.add(i), core::ptr::read(stub.add(i)));
+            }
+        }
+        crate::ee_set_opmode(oldop);
+        if oldintr {
+            prussia_rt::interrupts::enable();
+        }
+    }
+    if levels & 1 != 0 {
+        let vec1 = unsafe { core::ptr::addr_of!(__ee_level1_ex_vector) as *const u8 };
+        for i in 1..=3i32 {
+            unsafe {
+                (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] =
+                    crate::handlers::get_exception_handler(i);
+            }
+            crate::set_vtlb_refill_handler(i, vec1);
+        }
+        for i in 4..=7i32 {
+            unsafe {
+                (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] =
+                    crate::handlers::get_exception_handler(i);
+            }
+            crate::set_vcommon_handler(i, vec1);
+        }
+        for i in 10..=13i32 {
+            unsafe {
+                (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] =
+                    crate::handlers::get_exception_handler(i);
+            }
+            crate::set_vcommon_handler(i, vec1);
+        }
+    }
+    crate::flush_cache(0);
+    crate::flush_cache(2);
+    unsafe { *core::ptr::addr_of_mut!(INSTALLED_LEVELS) |= levels };
+    0
+}
+
+/// `ee_dbg_remove(levels)` (ee_debug.c), including upstream's
+/// `_installed_levels &= other_bit` bookkeeping quirks.
+pub fn remove(levels: i32) -> i32 {
+    if !(1..=3).contains(&levels) {
+        return -1;
+    }
+    let installed = unsafe { *core::ptr::addr_of!(INSTALLED_LEVELS) };
+    if installed & levels == 0 {
+        return -1;
+    }
+    if levels & installed & 2 != 0 {
+        let oldintr = intr_was_enabled();
+        prussia_rt::interrupts::disable();
+        let oldop = crate::ee_set_opmode(0);
+        clr_bps();
+        unsafe {
+            let saved = core::ptr::addr_of!(SAVED_DBG_VECTOR) as *const u8;
+            let dst = 0x8000_0100usize as *mut u8;
+            for i in 0..128 {
+                core::ptr::write_volatile(dst.add(i), *saved.add(i));
+            }
+        }
+        crate::ee_set_opmode(oldop);
+        if oldintr {
+            prussia_rt::interrupts::enable();
+        }
+        crate::flush_cache(0);
+        crate::flush_cache(2);
+        unsafe { *core::ptr::addr_of_mut!(INSTALLED_LEVELS) &= 1 };
+    }
+    if levels & installed & 1 != 0 {
+        for i in 1..=3i32 {
+            let old = unsafe { (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] };
+            if old != 0 {
+                crate::set_vtlb_refill_handler(i, old as *const u8);
+                unsafe {
+                    (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] = 0;
+                }
+            }
+        }
+        for i in 4..=7i32 {
+            let old = unsafe { (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] };
+            if old != 0 {
+                crate::set_vcommon_handler(i, old as *const u8);
+                unsafe {
+                    (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] = 0;
+                }
+            }
+        }
+        for i in 10..=13i32 {
+            let old = unsafe { (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] };
+            if old != 0 {
+                crate::set_vcommon_handler(i, old as *const u8);
+                unsafe {
+                    (*core::ptr::addr_of_mut!(OLD_L1_HANDLERS))[i as usize] = 0;
+                }
+            }
+        }
+        crate::flush_cache(0);
+        crate::flush_cache(2);
+        unsafe { *core::ptr::addr_of_mut!(INSTALLED_LEVELS) &= 2 };
+    }
+    0
 }
 
 /// `ee_dbg_get_bpc` (alias of [`get_bpc`]).

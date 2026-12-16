@@ -556,19 +556,19 @@ pub fn i_disable_dmac_handler(_token: &InInterrupt, channel: u32) -> Result<i32>
     check(unsafe { syscall1(NR_I_DISABLE_DMAC_HANDLER, channel as i32) })
 }
 
-/// Install the VTLB refill handler (`SetVTLBRefillHandler`).
-pub fn set_vtlb_refill_handler(handler: *const u8) {
-    unsafe { syscall2(NR_SET_VTLB_REFILL_HANDLER, 0, handler as i32) };
+/// Install a VTLB refill handler (`SetVTLBRefillHandler`).
+pub fn set_vtlb_refill_handler(handler_num: i32, handler: *const u8) {
+    unsafe { syscall2(NR_SET_VTLB_REFILL_HANDLER, handler_num, handler as i32) };
 }
 
-/// Install the common exception handler (`SetVCommonHandler`).
-pub fn set_vcommon_handler(handler: *const u8) {
-    unsafe { syscall2(NR_SET_V_COMMON_HANDLER, 0, handler as i32) };
+/// Install a common exception handler (`SetVCommonHandler`).
+pub fn set_vcommon_handler(handler_num: i32, handler: *const u8) {
+    unsafe { syscall2(NR_SET_V_COMMON_HANDLER, handler_num, handler as i32) };
 }
 
-/// Install the interrupt exception handler (`SetVInterruptHandler`).
-pub fn set_vinterrupt_handler(handler: *const u8) {
-    unsafe { syscall2(NR_SET_V_INTERRUPT_HANDLER, 0, handler as i32) };
+/// Install an interrupt exception handler (`SetVInterruptHandler`).
+pub fn set_vinterrupt_handler(handler_num: i32, handler: *const u8) {
+    unsafe { syscall2(NR_SET_V_INTERRUPT_HANDLER, handler_num, handler as i32) };
 }
 
 /// Jump to an already-loaded EE entry point (`_ExecPS2`): returns only
