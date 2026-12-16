@@ -5,6 +5,8 @@ use prussia_rt::atomic;
 
 /// PMODE register.
 pub const REG_PMODE: usize = 0x1200_0000;
+/// SMODE1 register.
+pub const REG_SMODE1: usize = 0x1200_0010;
 /// DISPFB1 register.
 pub const REG_DISPFB1: usize = 0x1200_0070;
 /// DISPLAY1 register.
@@ -63,6 +65,55 @@ pub const fn set_dispfb(fbp: u64, fbw: u64, psm: u64, dbx: u64, dby: u64) -> u64
 /// `GS_SET_BGCOLOR(r, g, b)`.
 pub const fn set_bgcolor(r: u64, g: u64, b: u64) -> u64 {
     (r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16)
+}
+
+/// `GS_SET_SMODE1(...)` (sync-generator control; fields in
+/// `gs_privileged.h` order).
+#[allow(clippy::too_many_arguments)]
+pub const fn set_smode1(
+    rc: u64,
+    lc: u64,
+    t1248: u64,
+    slck: u64,
+    cmod: u64,
+    ex: u64,
+    prst: u64,
+    sint: u64,
+    xpck: u64,
+    pck2: u64,
+    spml: u64,
+    gcont: u64,
+    phs: u64,
+    pvs: u64,
+    pehs: u64,
+    pevs: u64,
+    clksel: u64,
+    nvck: u64,
+    slck2: u64,
+    vcksell: u64,
+    vhp: u64,
+) -> u64 {
+    (rc & 7)
+        | ((lc & 0x7f) << 3)
+        | ((t1248 & 3) << 10)
+        | ((slck & 1) << 12)
+        | ((cmod & 3) << 13)
+        | ((ex & 1) << 15)
+        | ((prst & 1) << 16)
+        | ((sint & 1) << 17)
+        | ((xpck & 1) << 18)
+        | ((pck2 & 3) << 19)
+        | ((spml & 0xf) << 21)
+        | ((gcont & 1) << 25)
+        | ((phs & 1) << 26)
+        | ((pvs & 1) << 27)
+        | ((pehs & 1) << 28)
+        | ((pevs & 1) << 29)
+        | ((clksel & 3) << 30)
+        | ((nvck & 1) << 32)
+        | ((slck2 & 1) << 33)
+        | ((vcksell & 3) << 34)
+        | ((vhp & 3) << 36)
 }
 
 /// `GS_SET_CSR(...)` with all-zero fields (used for GS reset sequence).

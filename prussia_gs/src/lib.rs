@@ -8,10 +8,16 @@
 //! V3.18 audit vs upstream (see `tasks/ee-remaining-audit-v318.md`):
 //! - `draw`: environment/clear/finish/texture-transfer, primitive
 //!   start/end + line/triangle/strip/points/sprites, `convert_rgbq/st/xyz`,
-//!   enable/disable tests, framebuffer/texture-sampling setters are
-//!   implemented. Remaining 2D shape helpers (arc/round-rect packet
-//!   emitters in `draw2d`) have no in-tree sample consumer
-//!   beyond what `prim_*` already covers and stay excluded.
+//!   enable/disable tests, and the full `draw_environment` setter
+//!   set (blending, buffers/TEX0/TEX2, dithering, fog, masking,
+//!   prim override, mipmap, scissor, pixel test, wrapping, TEXA)
+//!   are implemented on `Packet`; the 2D shape helpers live in
+//!   the `draw2d` module (transliteration of `draw2d.c`).
+//! - `graph_config` (`graph_make/get/set/load/save_config`) is
+//!   implemented in the `graph_config` module, including
+//!   upstream's `strcpy`-overwrite bug in `graph_make_config`
+//!   (output collapses to `"<y>:"`) transliterated verbatim and
+//!   documented there.
 //! - `libfont`/`fontx`/`fontstudio`: `font` (KROM atlas),
 //!   `fontx` (FontX2 file/KROM loads + point-list print with
 //!   alignment incl. SJIS) and `fsfont` (FontStudio ini parse +
@@ -34,6 +40,10 @@
 #![feature(asm_experimental_arch)]
 
 pub mod display;
+/// 2D shape helpers (`draw2d.c` transliteration over `Packet`).
+pub mod draw2d;
+/// `graph_config` mode-string helpers (`graph_make/get/set/load/save_config`).
+pub mod graph_config;
 /// Bitmap font (KROM) with VRAM glyph atlas.
 pub mod font;
 /// FontX2 fonts (`fontx_load`/`fontx_print_*` equivalents).

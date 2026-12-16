@@ -1,10 +1,10 @@
 //! DualShock pad client over SIF RPC (ps2sdk `libpad` equivalent).
 //!
 //! Legacy `input`/`inputx` (ps2sdk `ee/input`, a pre-libpad API
-//! surface) are deliberately not shimmed (V3.18 audit): no in-tree
-//! sample consumes `input.h`, and `inputx` is the same code built
-//! with `-D_XINPUT` for multitap. This crate's modern API covers
-//! the same hardware; a shim reopens only with a real consumer.
+//! surface over this same client) are shimmed in the `legacy`
+//! module (`LegacyPad`, transliteration of `input.c`; the
+//! multitap `_XINPUT` variant collapses onto the same code
+//! path here — slot handling goes through `PadPort`).
 //!
 //! Supports both padman protocol generations: OLD (rom0 padman,
 //! sids 0x8000010f/0x8000011f) and NEW (padman.irx, sids
@@ -16,6 +16,8 @@
 
 #![no_std]
 #![deny(missing_docs)]
+
+pub mod legacy;
 
 use prussia_sif::rpc::Client;
 use prussia_sif::{Result, SifError};
@@ -85,6 +87,30 @@ impl PadReqState {
             2 => Self::Busy,
             _ => Self::Unknown,
         }
+    }
+}
+
+/// `padStateInt2String`: name of a pad-state raw value (indices
+/// 3 and 4 are empty upstream; out-of-range yields `""`).
+pub fn state_int_to_string(state: i32) -> &'static str {
+    match state {
+        0 => "DISCONNECT",
+        1 => "FINDPAD",
+        2 => "FINDCTP1",
+        5 => "EXECCMD",
+        6 => "STABLE",
+        7 => "ERROR",
+        _ => "",
+    }
+}
+
+/// `padReqStateInt2String`: name of a pad-request-state raw value.
+pub fn req_state_int_to_string(state: i32) -> &'static str {
+    match state {
+        0 => "COMPLETE",
+        1 => "FAILED",
+        2 => "BUSY",
+        _ => "",
     }
 }
 
@@ -294,6 +320,17 @@ impl Pad {
         };
         buf_set_word(&mut buffer, 0, cmd);
         self.call_buffer(&mut buffer)
+    }
+
+    /// Pad connection query (`padGetConnection`): NEW protocol
+    /// reads the shared open-slot bitmap; OLD (and any
+    /// out-of-range query) reports connected (1), as upstream.
+    pub fn connection(&self, port: u32, slot: u32) -> i32 {
+        if self.proto != Proto::New || port >= 2 || slot >= 32 {
+            return 1;
+        }
+        let open = unsafe { &*core::ptr::addr_of!(OPEN_SLOT) };
+        ((open.open_slots[port as usize] >> slot) & 1) as i32
     }
 
     /// Open a pad port/slot. The returned [`PadPort`] owns the 256-byte
@@ -672,6 +709,100 @@ impl<'a> PadPort<'a> {
             Proto::New => area.data[off + 113] = 2,
             Proto::Old => area.data[off + 5] = 2,
         }
+    }
+
+    /// Actuator information (`padInfoAct`): OLD goes through RPC
+    /// (result at word 5, reqState marked busy on success); NEW
+    /// reads the pad area (`actData[actuator][cmd]` at offset 48,
+    /// actuator -1 = actuator count). Returns 0 on any invalid
+    /// query, exactly upstream.
+    pub fn info_act(&mut self, actuator: i32, cmd: i32) -> i32 {
+        match self.pad.proto {
+            Proto::Old => {
+                let mut buffer = unsafe { &mut (*core::ptr::addr_of_mut!(RPC_BUF)).0 };
+                for b in buffer.iter_mut() {
+                    *b = 0;
+                }
+                buf_set_word(&mut buffer, 0, 0x8000_0102u32 as i32);
+                buf_set_word(&mut buffer, 1, self.port as i32);
+                buf_set_word(&mut buffer, 2, self.slot as i32);
+                buf_set_word(&mut buffer, 3, actuator);
+                buf_set_word(&mut buffer, 4, cmd);
+                let send = unsafe { core::slice::from_raw_parts(buffer.as_ptr(), 128) };
+                let recv = unsafe { core::slice::from_raw_parts_mut(buffer.as_mut_ptr(), 128) };
+                if self.pad.client0.call(1, send, recv).is_err() {
+                    return 0;
+                }
+                let result = buf_word(&buffer, 5);
+                if result == 1 {
+                    self.set_req_state_busy();
+                }
+                result
+            }
+            Proto::New => {
+                let half = self.newest();
+                if half[114] != 1 {
+                    return 0;
+                }
+                if half[100] < 2 {
+                    return 0;
+                }
+                let nr = half[106] as i32;
+                if actuator >= nr {
+                    return 0;
+                }
+                if actuator == -1 {
+                    return nr;
+                }
+                if !(0..8).contains(&actuator) || !(0..4).contains(&cmd) {
+                    return 0;
+                }
+                half[48 + actuator as usize * 4 + cmd as usize] as i32
+            }
+        }
+    }
+
+    fn set_act(&mut self, align: &[i8; 6], direct: bool) -> Result<i32> {
+        // PAD_RPCCMD_SET_ACTDIR/SET_ACTALIGN (NEW 0x07/0x08,
+        // OLD 0x80000106/0x80000107); align bytes at offset 12,
+        // result at word 5. Only align marks reqState busy
+        // upstream (direct does not) — preserved.
+        let cmd = match (self.pad.proto, direct) {
+            (Proto::New, true) => 0x07,
+            (Proto::New, false) => 0x08,
+            (Proto::Old, true) => 0x8000_0106u32 as i32,
+            (Proto::Old, false) => 0x8000_0107u32 as i32,
+        };
+        let mut buffer = unsafe { &mut (*core::ptr::addr_of_mut!(RPC_BUF)).0 };
+        for b in buffer.iter_mut() {
+            *b = 0;
+        }
+        buf_set_word(&mut buffer, 0, cmd);
+        buf_set_word(&mut buffer, 1, self.port as i32);
+        buf_set_word(&mut buffer, 2, self.slot as i32);
+        for (i, &v) in align.iter().enumerate() {
+            buffer[12 + i] = v as u8;
+        }
+        let send = unsafe { core::slice::from_raw_parts(buffer.as_ptr(), 128) };
+        let recv = unsafe { core::slice::from_raw_parts_mut(buffer.as_mut_ptr(), 128) };
+        self.pad.client0.call(1, send, recv)?;
+        let result = buf_word(&buffer, 5);
+        if !direct && result == 1 {
+            self.set_req_state_busy();
+        }
+        Ok(result)
+    }
+
+    /// Set actuator alignment (`padSetActAlign`): 6 status bytes
+    /// describing the actuator combination to configure.
+    pub fn set_act_align(&mut self, align: &[i8; 6]) -> Result<i32> {
+        self.set_act(align, false)
+    }
+
+    /// Set actuator direct values (`padSetActDirect`): 6 status
+    /// bytes driven to the pad immediately.
+    pub fn set_act_direct(&mut self, align: &[i8; 6]) -> Result<i32> {
+        self.set_act(align, true)
     }
 
     /// Close this port (`padPortClose`).

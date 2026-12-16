@@ -15,6 +15,8 @@ pub mod gifreg {
     pub const RGBAQ: u64 = 0x01;
     /// ST (texture coordinates, with Q in RGBAQ)
     pub const ST: u64 = 0x02;
+    /// UV (texture coordinates, fixed point)
+    pub const UV: u64 = 0x03;
     /// XYZF2 (with fog, drawing kick)
     pub const XYZF2: u64 = 0x04;
     /// XYZ2
@@ -53,6 +55,14 @@ pub mod gsreg {
     pub const TEX0: u64 = 0x06;
     /// TEX1_1 (sampling/LOD)
     pub const TEX1: u64 = 0x14;
+    /// TEX2_1 (CLUT-only texture register)
+    pub const TEX2: u64 = 0x16;
+    /// SCANMSK
+    pub const SCANMSK: u64 = 0x22;
+    /// MIPTBP1_1
+    pub const MIPTBP1: u64 = 0x34;
+    /// MIPTBP2_1
+    pub const MIPTBP2: u64 = 0x36;
     /// CLAMP_1
     pub const CLAMP: u64 = 0x08;
     /// XYOFFSET_1
@@ -281,6 +291,48 @@ pub fn convert_xyz(x: f32, y: f32, z: f32, center_x: f32, center_y: f32, z_bits:
     gif_set_xyz(xf, yf, zf)
 }
 
+/// `GIF_SET_UV(U, V)` (14.2 fixed-point fields).
+pub const fn gif_set_uv(u: u64, v: u64) -> u64 {
+    (u & 0x3fff) | ((v & 0x3fff) << 16)
+}
+
+/// `GS_SET_TEX2(PSM, CBA, CPSM, CSM, CSA, CLD)`.
+pub const fn gs_set_tex2(psm: u64, cba: u64, cpsm: u64, csm: u64, csa: u64, cld: u64) -> u64 {
+    ((psm & 0x3f) << 20)
+        | ((cba & 0x3fff) << 37)
+        | ((cpsm & 0xf) << 51)
+        | ((csm & 1) << 55)
+        | ((csa & 0x1f) << 56)
+        | ((cld & 7) << 61)
+}
+
+/// `GS_SET_MIPTBP1`/`GS_SET_MIPTBP2` (identical field layout).
+pub const fn gs_set_miptbp(tba1: u64, tbw1: u64, tba2: u64, tbw2: u64, tba3: u64, tbw3: u64) -> u64 {
+    (tba1 & 0x3fff)
+        | ((tbw1 & 0x3f) << 14)
+        | ((tba2 & 0x3fff) << 20)
+        | ((tbw2 & 0x3f) << 34)
+        | ((tba3 & 0x3fff) << 40)
+        | ((tbw3 & 0x3f) << 54)
+}
+
+/// `GS_SET_FOGCOL(R, G, B)`.
+pub const fn gs_set_fogcol(r: u64, g: u64, b: u64) -> u64 {
+    (r & 0xff) | ((g & 0xff) << 8) | ((b & 0xff) << 16)
+}
+
+/// `GS_SET_PRMODE(IIP, TME, FGE, ABE, AA1, FST, CTXT, FIX)`.
+pub const fn gs_set_prmode(iip: u64, tme: u64, fge: u64, abe: u64, aa1: u64, fst: u64, ctxt: u64, fix: u64) -> u64 {
+    ((iip & 1) << 3)
+        | ((tme & 1) << 4)
+        | ((fge & 1) << 5)
+        | ((abe & 1) << 6)
+        | ((aa1 & 1) << 7)
+        | ((fst & 1) << 8)
+        | ((ctxt & 1) << 9)
+        | ((fix & 1) << 10)
+}
+
 /// `GS_SET_TEXCLUT(CBW, CU, CV)`.
 pub const fn gs_set_texclut(cbw: u64, cu: u64, cv: u64) -> u64 {
     (cbw & 0x3f) | ((cu & 0x3f) << 6) | ((cv & 0xfff) << 12)
@@ -346,6 +398,181 @@ impl Vertex {
             q: 1.0,
         }
     }
+}
+
+/// `blend_t` (`draw_alpha_blending`): colour = (c1-c2)*a>>7 + c3.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Blend {
+    /// Colour 1 (`BLEND_COLOR_*`).
+    pub color1: u64,
+    /// Colour 2 (`BLEND_COLOR_*`).
+    pub color2: u64,
+    /// Alpha source (`BLEND_ALPHA_*`).
+    pub alpha: u64,
+    /// Colour 3 (`BLEND_COLOR_*`).
+    pub color3: u64,
+    /// Fixed alpha value (when `alpha` is FIXED).
+    pub fixed_alpha: u8,
+}
+
+/// `prim_t` (`draw_primitive_override_setting`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Prim {
+    /// Primitive type (`PRIM_*`).
+    pub typ: u8,
+    /// Shading (`PRIM_SHADE_*`).
+    pub shading: u8,
+    /// Texture mapping on/off.
+    pub mapping: u8,
+    /// Fogging on/off.
+    pub fogging: u8,
+    /// Blending on/off.
+    pub blending: u8,
+    /// Antialiasing on/off.
+    pub antialiasing: u8,
+    /// Mapping type (`PRIM_MAP_*`).
+    pub mapping_type: u8,
+    /// Fixed colour value (`PRIM_FIXED`/`PRIM_UNFIXED`).
+    pub colorfix: u8,
+}
+
+/// `lod_t` (`draw_texture_sampling`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Lod {
+    /// Calculation (`LOD_FORMULAIC`/`LOD_USE_K`).
+    pub calculation: u8,
+    /// Max mipmap level.
+    pub max_level: u8,
+    /// Magnification filter (`LOD_MAG_*`).
+    pub mag_filter: u8,
+    /// Minification filter (`LOD_MIN_*`).
+    pub min_filter: u8,
+    /// Mipmap register select (`LOD_MIPMAP_*`).
+    pub mipmap_select: u8,
+    /// L value.
+    pub l: u8,
+    /// K value (scaled by 16 when encoded, as upstream).
+    pub k: f32,
+}
+
+/// `mipmap_t` (`draw_mipmap1`/`draw_mipmap2` use the same fields
+/// for levels 1-3 and 4-6 respectively, upstream quirk preserved).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Mipmap {
+    /// Level 1/4 buffer address (already shifted, as upstream).
+    pub address1: u32,
+    /// Level 1/4 buffer width (log-ish raw value, as upstream).
+    pub width1: i8,
+    /// Level 2/5 buffer address.
+    pub address2: u32,
+    /// Level 2/5 buffer width.
+    pub width2: i8,
+    /// Level 3/6 buffer address.
+    pub address3: u32,
+    /// Level 3/6 buffer width.
+    pub width3: i8,
+}
+
+/// `texwrap_t` (`draw_texture_wrapping`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TexWrap {
+    /// Horizontal wrap (`WRAP_*`).
+    pub horizontal: u64,
+    /// Vertical wrap (`WRAP_*`).
+    pub vertical: u64,
+    /// Minimum U (region modes).
+    pub minu: u64,
+    /// Maximum U (region modes).
+    pub maxu: u64,
+    /// Minimum V (region modes).
+    pub minv: u64,
+    /// Maximum V (region modes).
+    pub maxv: u64,
+}
+
+/// `atest_t` (`draw_pixel_test`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Atest {
+    /// Alpha test enable.
+    pub enable: u64,
+    /// Method (`ATEST_METHOD_*`).
+    pub method: u64,
+    /// Comparison value.
+    pub compval: u64,
+    /// Keep method (`ATEST_KEEP_*`).
+    pub keep: u64,
+}
+
+/// `dtest_t` (`draw_pixel_test`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Dtest {
+    /// Destination alpha test enable.
+    pub enable: u64,
+    /// Pass mode (`DTEST_METHOD_*`).
+    pub pass: u64,
+}
+
+/// `ztest_t` (`draw_pixel_test`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ztest {
+    /// Z test enable.
+    pub enable: u64,
+    /// Method (`ZTEST_METHOD_*`).
+    pub method: u64,
+}
+
+/// `zbuffer_t` subset used by `draw_zbuffer` (upstream `enable`
+/// is not consulted by that function).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ZBuffer {
+    /// Byte address of the Z buffer.
+    pub address: u32,
+    /// Z pixel storage mode (`GS_ZBUF_*`).
+    pub zsm: u64,
+    /// Mask.
+    pub mask: u32,
+}
+
+/// `texinfo_t` (`draw_texturebuffer`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TexInfo {
+    /// log2 width.
+    pub width: u8,
+    /// log2 height.
+    pub height: u8,
+    /// Components (`TEXTURE_COMPONENTS_*`).
+    pub components: u8,
+    /// Function (`TEXTURE_FUNCTION_*`).
+    pub function: u8,
+}
+
+/// `texbuffer_t` (`draw_texturebuffer`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TexBuffer {
+    /// Byte address.
+    pub address: u32,
+    /// Width in pixels.
+    pub width: u32,
+    /// Pixel storage mode.
+    pub psm: u64,
+    /// Texture info.
+    pub info: TexInfo,
+}
+
+/// `clutbuffer_t` (`draw_texturebuffer`/`draw_clutbuffer`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClutBuffer {
+    /// Byte address.
+    pub address: u32,
+    /// CLUT pixel storage mode.
+    pub psm: u64,
+    /// Storage mode (`CLUT_STORAGE_MODE1`/`2`).
+    pub storage_mode: u64,
+    /// CLUT start index (forced to 0 by the draw setters when
+    /// `storage_mode == CLUT_STORAGE_MODE2`, as upstream).
+    pub start: u64,
+    /// Load method (`CLUT_LOAD_*` etc.).
+    pub load_method: u64,
 }
 
 /// Pixel coordinate to GS 12.4 fixed point with the 2048 origin:
@@ -508,6 +735,256 @@ impl Packet {
     pub fn set_xyoffset1(&mut self, x_px: u32, y_px: u32) {
         self.tag_packed(1);
         self.push(gs_set_xyoffset((x_px as u64) << 4, (y_px as u64) << 4), gsreg::XYOFFSET);
+    }
+
+    /// Patch one already-emitted qword at `index` (for REGLIST
+    /// giftag backpatching in `draw2d` strips/arcs).
+    pub(crate) fn patch_raw(&mut self, index: usize, value: u64) {
+        debug_assert!(index < self.len);
+        let base = unsafe { core::ptr::addr_of_mut!(PACKET_DATA) as *mut u64 };
+        unsafe {
+            core::ptr::write_volatile(base.add(index), value);
+        }
+    }
+
+    fn ctx_reg(base: u64, context: u32) -> u64 {
+        debug_assert!((1..=2).contains(&context));
+        base + (context as u64).saturating_sub(1)
+    }
+
+    /// `draw_pixel_alpha_control`: PABE (per-pixel alpha MSB).
+    pub fn pixel_alpha_control(&mut self, enable: u64) {
+        self.tag_packed(1);
+        self.push(enable & 1, gsreg::PABE);
+    }
+
+    /// `draw_alpha_blending` for drawing context `context` (1 or 2).
+    pub fn alpha_blending(&mut self, context: u32, blend: &Blend) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_alpha(blend.color1, blend.color2, blend.alpha, blend.color3, blend.fixed_alpha as u64),
+            Self::ctx_reg(gsreg::ALPHA, context),
+        );
+    }
+
+    /// `draw_alpha_correction` for context `context` (FBA register;
+    /// `alpha` 0 = RGBA32, 1 = RGBA16).
+    pub fn alpha_correction(&mut self, context: u32, alpha: u64) {
+        self.tag_packed(1);
+        self.push(alpha & 1, Self::ctx_reg(gsreg::FBA, context));
+    }
+
+    /// `draw_framebuffer` for context `context`, with explicit mask
+    /// (the framebuffer `mask` field; `set_framebuffer` is the
+    /// context-1/mask-0 shortcut).
+    pub fn set_framebuffer_ctx(&mut self, context: u32, fb: &Framebuffer, mask: u32) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_frame((fb.address >> 11) as u64, (fb.width >> 6) as u64, fb.psm as u64, mask as u64),
+            Self::ctx_reg(gsreg::FRAME, context),
+        );
+    }
+
+    /// `draw_zbuffer` for context `context`.
+    pub fn set_zbuffer(&mut self, context: u32, z: &ZBuffer) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_zbuf((z.address >> 11) as u64, z.zsm, z.mask as u64),
+            Self::ctx_reg(gsreg::ZBUF, context),
+        );
+    }
+
+    /// `draw_texturebuffer` for context `context`: TEX0 with CLUT
+    /// fields from `clut`. Mutates `clut.start` to 0 when the
+    /// storage mode is MODE2, exactly as upstream.
+    pub fn set_texturebuffer(&mut self, context: u32, tex: &TexBuffer, clut: &mut ClutBuffer) {
+        if clut.storage_mode == 1 {
+            clut.start = 0;
+        }
+        self.tag_packed(1);
+        self.push(
+            gs_set_tex0(
+                (tex.address >> 6) as u64,
+                (tex.width >> 6) as u64,
+                tex.psm,
+                tex.info.width as u64,
+                tex.info.height as u64,
+                tex.info.components as u64,
+                tex.info.function as u64,
+                (clut.address >> 6) as u64,
+                clut.psm,
+                clut.storage_mode,
+                clut.start,
+                clut.load_method,
+            ),
+            Self::ctx_reg(gsreg::TEX0, context),
+        );
+    }
+
+    /// `draw_clutbuffer` for context `context`: TEX2 register with
+    /// CLUT fields from `clut` (same MODE2 start mutation).
+    pub fn set_clutbuffer(&mut self, context: u32, psm: u64, clut: &mut ClutBuffer) {
+        if clut.storage_mode == 1 {
+            clut.start = 0;
+        }
+        self.tag_packed(1);
+        self.push(
+            gs_set_tex2(psm, (clut.address >> 6) as u64, clut.psm, clut.storage_mode, clut.start, clut.load_method),
+            Self::ctx_reg(gsreg::TEX2, context),
+        );
+    }
+
+    /// `draw_clut_offset`: TEXCLUT register.
+    pub fn clut_offset(&mut self, cbw: u64, u: u64, v: u64) {
+        self.tag_packed(1);
+        self.push(gs_set_texclut(cbw, u, v), gsreg::TEXCLUT);
+    }
+
+    /// `draw_dithering`: DTHE register.
+    pub fn set_dithering(&mut self, enable: u64) {
+        self.tag_packed(1);
+        self.push(enable & 1, gsreg::DTHE);
+    }
+
+    /// `draw_dither_matrix`: DIMX register from 16 dither values
+    /// (upstream `char dm[16]`, each masked to 2 bits).
+    pub fn dither_matrix(&mut self, dm: &[u8; 16]) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_dimx(
+                dm[0] as u64, dm[1] as u64, dm[2] as u64, dm[3] as u64,
+                dm[4] as u64, dm[5] as u64, dm[6] as u64, dm[7] as u64,
+                dm[8] as u64, dm[9] as u64, dm[10] as u64, dm[11] as u64,
+                dm[12] as u64, dm[13] as u64, dm[14] as u64, dm[15] as u64,
+            ),
+            gsreg::DIMX,
+        );
+    }
+
+    /// `draw_fog_color`: FOGCOL register.
+    pub fn fog_color(&mut self, r: u8, g: u8, b: u8) {
+        self.tag_packed(1);
+        self.push(gs_set_fogcol(r as u64, g as u64, b as u64), gsreg::FOGCOL);
+    }
+
+    /// `draw_scan_masking`: SCANMSK register.
+    pub fn scan_masking(&mut self, mask: u64) {
+        self.tag_packed(1);
+        self.push(mask & 3, gsreg::SCANMSK);
+    }
+
+    /// `draw_color_clamping`: COLCLAMP register.
+    pub fn color_clamping(&mut self, enable: u64) {
+        self.tag_packed(1);
+        self.push(enable & 1, gsreg::COLCLAMP);
+    }
+
+    /// `draw_primitive_override`: PRMODECONT register (1 =
+    /// PRMODE values apply, 0 = PRIM register values apply).
+    pub fn primitive_override(&mut self, mode: u64) {
+        self.tag_packed(1);
+        self.push(mode & 1, gsreg::PRMODECONT);
+    }
+
+    /// `draw_primitive_override_setting`: PRMODE register from
+    /// `prim`; `context` is the CTXT field (1 or 2), as upstream.
+    pub fn primitive_override_setting(&mut self, context: u32, prim: &Prim) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_prmode(
+                prim.shading as u64,
+                prim.mapping as u64,
+                prim.fogging as u64,
+                prim.blending as u64,
+                prim.antialiasing as u64,
+                prim.mapping_type as u64,
+                context as u64,
+                prim.colorfix as u64,
+            ),
+            gsreg::PRMODE,
+        );
+    }
+
+    /// `draw_primitive_xyoffset` for context `context`: XYOFFSET
+    /// from float pixel coordinates (stored 12.4).
+    pub fn primitive_xyoffset(&mut self, context: u32, x: f32, y: f32) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_xyoffset(((x * 16.0) as i32) as u64, ((y * 16.0) as i32) as u64),
+            Self::ctx_reg(gsreg::XYOFFSET, context),
+        );
+    }
+
+    /// `draw_mipmap1` for context `context` (levels 1-3 fields).
+    pub fn set_mipmap1(&mut self, context: u32, m: &Mipmap) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_miptbp(
+                m.address1 as u64,
+                m.width1 as u64,
+                m.address2 as u64,
+                m.width2 as u64,
+                m.address3 as u64,
+                m.width3 as u64,
+            ),
+            Self::ctx_reg(gsreg::MIPTBP1, context),
+        );
+    }
+
+    /// `draw_mipmap2` for context `context` (same struct fields,
+    /// levels 4-6, upstream quirk preserved).
+    pub fn set_mipmap2(&mut self, context: u32, m: &Mipmap) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_miptbp(
+                m.address1 as u64,
+                m.width1 as u64,
+                m.address2 as u64,
+                m.width2 as u64,
+                m.address3 as u64,
+                m.width3 as u64,
+            ),
+            Self::ctx_reg(gsreg::MIPTBP2, context),
+        );
+    }
+
+    /// `draw_scissor_area` for context `context`.
+    pub fn scissor_area(&mut self, context: u32, x0: u64, x1: u64, y0: u64, y1: u64) {
+        self.tag_packed(1);
+        self.push(gs_set_scissor(x0, x1, y0, y1), Self::ctx_reg(gsreg::SCISSOR, context));
+    }
+
+    /// `draw_pixel_test` for context `context`.
+    pub fn pixel_test(&mut self, context: u32, atest: &Atest, dtest: &Dtest, ztest: &Ztest) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_test(
+                atest.enable,
+                atest.method,
+                atest.compval,
+                atest.keep,
+                dtest.enable,
+                dtest.pass,
+                ztest.enable,
+                ztest.method,
+            ),
+            Self::ctx_reg(gsreg::TEST, context),
+        );
+    }
+
+    /// `draw_texture_wrapping` for context `context` (CLAMP).
+    pub fn texture_wrapping(&mut self, context: u32, wrap: &TexWrap) {
+        self.tag_packed(1);
+        self.push(
+            gs_set_clamp(wrap.horizontal, wrap.vertical, wrap.minu, wrap.maxu, wrap.minv, wrap.maxv),
+            Self::ctx_reg(gsreg::CLAMP, context),
+        );
+    }
+
+    /// `draw_texture_expand_alpha`: TEXA register.
+    pub fn texture_expand_alpha(&mut self, zero_value: u8, expand: u64, one_value: u8) {
+        self.tag_packed(1);
+        self.push(gs_set_texa(zero_value as u64, expand, one_value as u64), gsreg::TEXA);
     }
 
     /// Fill a rectangle with a sprite primitive (sample-style coords:

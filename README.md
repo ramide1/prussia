@@ -218,7 +218,7 @@ described under *Prerequisites: PS2* and launch it from the menu.
 ## Samples
 
 `hello-rs` contains the smoke binary (`src/main.rs`, prints loader args then
-exits) plus 121 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
+exits) plus 122 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
 diagnostics). The ps2sdk samples (graph/cube/teapot/texture/vu1, libgs
 draw/doublebuffer, font, MPEG, timers, libc regress/rewinddir/nanosleep/
 timezone, audsrv players, pad/mouse/remote/multitap, tcpip, ioprpgen, …)
@@ -256,16 +256,20 @@ EE side:
   IOP bootstrap (loadfile/iopheap/reset, `exec_module_buffer`), SBV patches,
   `iop_reboot` and EE runtime IOPRP generation (`prussia_sif::ioprpgen`)
   (`prussia_sif`).
-- File I/O client (`prussia_fileio`); pad OLD+NEW protocols (`prussia_pad`);
+- File I/O client (`prussia_fileio`); pad OLD+NEW protocols incl.
+  actuators and the legacy `input`/`inputx` shim (`prussia_pad`,
+  `prussia_pad::legacy`);
   device clients for CDVD (+EE callback thread), memory card (fileio subset
   and full libmc RPC), HDD/APA over fileXio, USB camera, SECR, SIOR server,
   poweroff (`prussia_devices`).
 - GS: display init (full 22-mode table incl. HDTV/VGA codes, aspect
   ratio), VRAM allocator, GIF packed-mode packets, primitives and
   texture upload, vsync, KROM bitmap font with VRAM atlas, VU1/VIF1
-  packet transport, literal `libgs` surface and `libvux` helpers
-  (`prussia_gs`, `prussia_gs::libgs`, `prussia_gs::vux`); math3d port
-  (`prussia_math3d`).
+  packet transport, literal `libgs` surface, `libvux` helpers,
+  full `draw` environment setters, `draw2d` 2D shape helpers and
+  `graph_config`/`graph_set_smode1` (`prussia_gs`,
+  `prussia_gs::libgs`, `prussia_gs::vux`, `prussia_gs::draw2d`,
+  `prussia_gs::graph_config`); math3d port (`prussia_math3d`).
 - Audio clients: SDR/SPU2 remote + EE callback server (`prussia_sdr`),
   audsrv streaming (`prussia_audsrv`), ps2snd (`prussia_ps2snd`).
 - Network client: BSD sockets over the ps2ips RPC server (incl. DNS),

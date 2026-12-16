@@ -2,6 +2,7 @@
 //! Behavioural port of ps2sdk `ee/graph/src/graph{,_mode,_vram}.c`.
 
 use crate::regs;
+use core::cell::Cell;
 use prussia_kernel::handlers::{
     add_intc_handler, enable_intc, remove_intc_handler, IntcHandler, IntcHandlerRegistration,
 };
@@ -244,6 +245,44 @@ pub fn vram_clear() {
     }
 }
 
+/// `smode1_values[22]` from `graph_mode.c` (index 0 = AUTO, unused):
+/// per-mode `GS_SET_SMODE1` rows, "old bios has GCONT enabled".
+const SMODE1_VALUES: [u64; 22] = [
+    0,
+    regs::set_smode1(4, 32, 1, 0, 2, 0, 1, 1, 0, 0, 4, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0), // 0x02 NTSC
+    regs::set_smode1(4, 32, 1, 0, 3, 0, 1, 1, 0, 0, 4, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0), // 0x03 PAL
+    regs::set_smode1(4, 32, 1, 0, 0, 0, 1, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1), // 0x50 480P
+    regs::set_smode1(4, 32, 1, 0, 0, 0, 1, 1, 0, 1, 2, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1), // 0x53 576P
+    regs::set_smode1(2, 22, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x52 720P
+    regs::set_smode1(2, 22, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0), // 0x51 1080I
+    regs::set_smode1(2, 15, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x1A
+    regs::set_smode1(3, 28, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x1B
+    regs::set_smode1(3, 28, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x1C
+    regs::set_smode1(3, 16, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x1D
+    regs::set_smode1(3, 16, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x2A
+    regs::set_smode1(6, 71, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x2B
+    regs::set_smode1(5, 74, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x2C
+    regs::set_smode1(3, 44, 1, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x2D
+    regs::set_smode1(3, 25, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x2E
+    regs::set_smode1(3, 29, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x3B
+    regs::set_smode1(6, 67, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x3C
+    regs::set_smode1(3, 35, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x3D
+    regs::set_smode1(1, 7, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x3E
+    regs::set_smode1(1, 8, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x4A
+    regs::set_smode1(1, 10, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 0, 1), // 0x4B
+];
+
+/// `__udelay` equivalent (EE busy loop, ~148 iterations per usec at
+/// the EE clock upstream; approximate — only reachable from
+/// `set_smode1`'s dead-code branch, see there).
+fn udelay(usecs: u32) {
+    let mut i = usecs.saturating_mul(148);
+    while i > 0 {
+        core::hint::black_box(i);
+        i -= 1;
+    }
+}
+
 fn sync_p() {
     // EE_SYNCP() in ps2sdk; LLVM asm only accepts the plain `sync` form.
     unsafe {
@@ -322,6 +361,16 @@ pub struct Display {
     mode: VideoMode,
     interlace: bool,
     frame_mode: bool,
+    /// Last PMODE value written by `set_output` (upstream
+    /// `graph_pmode`); interior cell because the output setters
+    /// take `&self` like upstream's global writers.
+    pmode: Cell<u64>,
+    /// Screen offset/size from the last `set_screen` call
+    /// (upstream `graph_x/y/width/height`).
+    disp_x: Cell<i32>,
+    disp_y: Cell<i32>,
+    disp_w: Cell<u32>,
+    disp_h: Cell<u32>,
 }
 
 impl Display {
@@ -363,43 +412,184 @@ impl Display {
             mode,
             interlace,
             frame_mode,
+            pmode: Cell::new(0),
+            disp_x: Cell::new(0),
+            disp_y: Cell::new(0),
+            disp_w: Cell::new(framebuffer.width),
+            disp_h: Cell::new(framebuffer.height),
         };
-        display.set_screen(0, 0);
+        display.set_screen(0, 0, framebuffer.width, framebuffer.height);
         display.set_bgcolor(0, 0, 0);
         display.set_framebuffer_filtered(&framebuffer);
         display.enable_output();
         display
     }
 
-    fn set_screen(&self, x: u32, y: u32) {
-        let fb = self.framebuffer;
-        let (mut dy, mut dh) = (self.mode.y(), self.mode.height());
-        let dw = self.mode.width();
+    /// `graph_mode` table index of the current mode (0 = AUTO /
+    /// unknown CRT code), as upstream's `graph_crtmode`.
+    pub fn mode_index(&self) -> u32 {
+        match self.mode.crt_code() {
+            0x02 => 1,
+            0x03 => 2,
+            0x50 => 3,
+            0x53 => 4,
+            0x52 => 5,
+            0x51 => 6,
+            0x1a => 7,
+            0x1b => 8,
+            0x1c => 9,
+            0x1d => 10,
+            0x2a => 11,
+            0x2b => 12,
+            0x2c => 13,
+            0x2d => 14,
+            0x2e => 15,
+            0x3b => 16,
+            0x3c => 17,
+            0x3d => 18,
+            0x3e => 19,
+            0x4a => 20,
+            0x4b => 21,
+            _ => 0,
+        }
+    }
+
+    /// Whether the current mode is interlaced (`graph_interlace`).
+    pub fn is_interlaced(&self) -> bool {
+        self.interlace
+    }
+
+    /// Whether the current field mode is FRAME (`graph_ffmd`).
+    pub fn is_frame_mode(&self) -> bool {
+        self.frame_mode
+    }
+
+    /// Whether the flicker filter is enabled (`graph_filter`).
+    pub fn flicker_filter_enabled(&self) -> bool {
+        self.filter
+    }
+
+    /// Screen X offset from the last [`Display::set_screen`].
+    pub fn screen_x(&self) -> i32 {
+        self.disp_x.get()
+    }
+
+    /// Screen Y offset from the last [`Display::set_screen`].
+    pub fn screen_y(&self) -> i32 {
+        self.disp_y.get()
+    }
+
+    /// Apply a new CRT mode (`graph_set_mode`): 576P downgrades to
+    /// PAL on pre-2.20 BIOS, 1080I is forced interlaced, and a
+    /// non-interlaced mode disables the flicker filter — exactly
+    /// upstream. Unlike [`Display::init_with`] this does not reset
+    /// the GS; it reprograms `SetGsCrt`, the screen registers
+    /// (at the stored offset/size) and the output PMODE.
+    pub fn set_mode(&mut self, interlace: bool, mode: VideoMode, frame_mode: bool, flicker_filter: bool) {
+        let mut mode = mode;
+        let mut interlace = interlace;
+        let mut flicker_filter = flicker_filter;
+        if mode.crt_code() == 0x53 && bios_before_220() {
+            mode = VideoMode::PAL;
+        }
+        if mode.crt_code() == 0x51 {
+            interlace = true;
+        }
+        if !interlace {
+            flicker_filter = false;
+        }
+        self.mode = mode;
+        self.interlace = interlace;
+        self.frame_mode = frame_mode;
+        self.filter = flicker_filter;
+        prussia_kernel::set_gs_crt(interlace as i16, mode.crt_code(), frame_mode as i16);
+        let (x, y, w, h) = (self.disp_x.get(), self.disp_y.get(), self.disp_w.get(), self.disp_h.get());
+        self.set_screen(x, y, w, h);
+        self.enable_output();
+    }
+
+    /// Screen geometry (`graph_set_screen`): stores the offset and
+    /// size (used by [`Display::aspect_ratio`]), then programs
+    /// DISPLAY1/2 from the mode table with magnification
+    /// `mode.width/width` x `mode.height/height` (minimum 1).
+    /// Returns -1 without programming anything when the current
+    /// mode index is AUTO (0), like upstream.
+    pub fn set_screen(&self, x: i32, y: i32, width: u32, height: u32) -> i32 {
+        self.disp_x.set(x);
+        self.disp_y.set(y);
+        self.disp_w.set(width);
+        self.disp_h.set(height);
+        if self.mode_index() == 0 {
+            return -1;
+        }
+        let (mut dy, mut dh) = (self.mode.y() as i64, self.mode.height() as i64);
+        let dw = self.mode.width() as i64;
         // Interlaced + FIELD: double Y offset (minus 1) and mode height.
         if self.interlace && !self.frame_mode {
             dy = (dy - 1) * 2;
             dh *= 2;
         }
-        dy += y as u64;
-        let magh = core::cmp::max(1, dw / fb.width as u64);
-        let magv = core::cmp::max(1, dh / fb.height as u64);
-        let dx = self.mode.x() + x as u64;
+        dy += y as i64;
+        let magh = core::cmp::max(1i64, if width == 0 { 1 } else { dw / width as i64 });
+        let magv = core::cmp::max(1i64, if height == 0 { 1 } else { dh / height as i64 });
+        let dx = self.mode.x() as i64 + x as i64;
         let d1 = regs::set_display(
-            dx,
-            dy,
-            magh - 1,
-            magv - 1,
-            dw - 1,
-            fb.height as u64 - 1,
+            dx as u64,
+            dy as u64,
+            (magh - 1) as u64,
+            (magv - 1) as u64,
+            (dw - 1) as u64,
+            height as u64 - 1,
         );
         regs::write_reg(regs::REG_DISPLAY1, d1);
         let dh2 = if self.filter {
-            fb.height as u64 - 2
+            height as u64 - 2
         } else {
-            fb.height as u64 - 1
+            height as u64 - 1
         };
-        let d2 = regs::set_display(dx, dy, magh - 1, magv - 1, dw - 1, dh2);
+        let d2 = regs::set_display(dx as u64, dy as u64, (magh - 1) as u64, (magv - 1) as u64, (dw - 1) as u64, dh2);
         regs::write_reg(regs::REG_DISPLAY2, d2);
+        0
+    }
+
+    /// `graph_set_smode1(cmod, gcont)` — **use at own risk**:
+    /// upstream declares it "Doesn't work..." with the prototype
+    /// commented out in `graph.h`; the definition in
+    /// `graph_mode.c` is transliterated here faithfully, including
+    /// its index-vs-code comparisons (`graph_crtmode` is the
+    /// 0..21 table index, so the `> 0x50` and `>= 0x1A` branches
+    /// are unreachable — preserved verbatim). `cmod`: 2 = NTSC,
+    /// 3 = PAL subcarrier; `gcont`: 0 = RGB, 1 = RGB->YCrCb.
+    /// Programs PMODE (read circuits off) and SMODE1 with PRST
+    /// sequencing, then restores PMODE.
+    pub fn set_smode1(&self, cmod: i32, gcont: i32) {
+        let crt = self.mode_index() as i32;
+        let mut smode1_val = SMODE1_VALUES[self.mode_index() as usize];
+        if smode1_val == 0 {
+            return;
+        }
+        let pmode_val = self.pmode.get();
+        if crt < 0x04 || crt > 0x50 {
+            smode1_val |= ((gcont & 1) as u64) << 25;
+        }
+        if crt < 0x04 && cmod > 0x01 && cmod < 0x04 {
+            smode1_val |= ((cmod & 3) as u64) << 13;
+        }
+        // Turn off read circuits.
+        regs::write_reg(regs::REG_PMODE, pmode_val & !3);
+        // PRST on (TV modes) / enabled for other modes.
+        regs::write_reg(regs::REG_SMODE1, smode1_val | (1 << 16));
+        sync_p();
+        // Unreachable with table indices 0..21 (upstream bug,
+        // preserved): VESA/1080I/720P PRST-off + 2.5ms delay.
+        if crt >= 0x1A && crt != 0x50 && crt != 0x53 {
+            regs::write_reg(regs::REG_SMODE1, smode1_val & !(1 << 16));
+            udelay(2500);
+        }
+        // PRST + SINT off, read circuits back on.
+        regs::write_reg(regs::REG_SMODE1, smode1_val & !(1 << 16) & !(1 << 17));
+        regs::write_reg(regs::REG_PMODE, pmode_val);
+        sync_p();
     }
 
     /// Current framebuffer.
@@ -432,19 +622,28 @@ impl Display {
         regs::write_reg(regs::REG_BGCOLOR, regs::set_bgcolor(r as u64, g as u64, b as u64));
     }
 
-    /// Enable display output (PMODE; flicker-filter blend when filtered).
+    /// Output control (`graph_set_output`): stores the PMODE value
+    /// (later restored by [`Display::set_smode1`]) and writes it.
+    pub fn set_output(&self, rc1: u64, rc2: u64, alpha_select: u64, alpha_output: u64, blend_method: u64, alpha: u64) {
+        let v = regs::set_pmode(rc1, rc2, alpha_select, alpha_output, blend_method, alpha);
+        self.pmode.set(v);
+        regs::write_reg(regs::REG_PMODE, v);
+    }
+
+    /// Enable display output (`graph_enable_output`; flicker-filter
+    /// blend when filtered).
     pub fn enable_output(&self) {
         if self.filter {
             // graph_set_output(1,1, GRAPH_VALUE_ALPHA=1, GRAPH_RC1_ALPHA=0, GRAPH_BLEND_RC2=0, 0x70)
-            regs::write_reg(regs::REG_PMODE, regs::set_pmode(1, 1, 1, 0, 0, 0x70));
+            self.set_output(1, 1, 1, 0, 0, 0x70);
         } else {
-            regs::write_reg(regs::REG_PMODE, regs::set_pmode(0, 1, 0, 1, 0, 0x80));
+            self.set_output(0, 1, 0, 1, 0, 0x80);
         }
     }
 
-    /// Disable display output.
+    /// Disable display output (`graph_disable_output`).
     pub fn disable_output(&self) {
-        regs::write_reg(regs::REG_PMODE, regs::set_pmode(0, 0, 0, 0, 0, 0));
+        self.set_output(0, 0, 0, 0, 0, 0);
     }
 
     /// Display aspect ratio (`graph_aspect_ratio`): 1.78 for a 16:9
@@ -456,7 +655,7 @@ impl Display {
         } else {
             1.33
         };
-        factor * (self.framebuffer.height as f32 / self.framebuffer.width as f32)
+        factor * (self.disp_h.get() as f32 / self.disp_w.get() as f32)
     }
 
     /// Wait for the next vertical sync (CSR VSINT poll, as graph_wait_vsync).
