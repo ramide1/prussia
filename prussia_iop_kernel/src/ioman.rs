@@ -18,6 +18,7 @@
 //! 17-slot table (iomanX would read past it).
 
 use crate::imports as imp;
+use prussia_iop_rt::imports as rt_imp;
 use crate::Result;
 use core::ffi::c_void;
 
@@ -543,6 +544,200 @@ pub unsafe fn add_driver(device: *const IopDevice) -> Result<()> {
 /// present.
 pub unsafe fn add_ext_driver(device: *const IopDevice) -> Result<()> {
     crate::check(imp::AddDrv(device as *const c_void)).map(|_| ())
+}
+
+fn cpath(path: &str) -> ([u8; 256], *const u8) {
+    let mut buf = [0u8; 256];
+    let n = core::cmp::min(path.len(), 255);
+    buf[..n].copy_from_slice(&path.as_bytes()[..n]);
+    buf[n] = 0;
+    let p = buf.as_ptr();
+    (buf, p)
+}
+
+/// `iomanX_AddDrv` (iomanx ordinal 20): register a device through
+/// the extended ioman entry point (same FSEXT requirements as
+/// [`add_ext_driver`]).
+///
+/// # Safety
+/// Same requirements as [`add_ext_driver`].
+pub unsafe fn iomanx_add_driver(device: *const IopDevice) -> Result<()> {
+    crate::check(rt_imp::iomanX_AddDrv(device as *const c_void)).map(|_| ())
+}
+
+/// `iomanX_DelDrv` (iomanx ordinal 21): unregister by name.
+pub fn iomanx_del_driver(name: &str) -> Result<()> {
+    let (_buf, p) = cpath(name);
+    crate::check(unsafe { rt_imp::iomanX_DelDrv(p) }).map(|_| ())
+}
+
+/// `iomanX_GetDevType` (iomanx ordinal 22): device type word of
+/// an open fd (`IOP_DT_*` bits).
+pub fn iomanx_get_dev_type(fd: i32) -> u32 {
+    unsafe { rt_imp::iomanX_GetDevType(fd) }
+}
+
+/// `iomanX_StdioInit` (iomanx ordinal 23): (re)initialise the
+/// IOP stdio device table the way upstream's StdioInit does.
+pub fn iomanx_stdio_init(mode: i32) {
+    unsafe { rt_imp::iomanX_StdioInit(mode) }
+}
+
+/// `iomanX_GetDeviceList` (iomanx ordinal 3): pointer to the
+/// kernel device-pointer array (opaque elements).
+pub fn iomanx_get_device_list() -> *mut c_void {
+    unsafe { rt_imp::iomanX_GetDeviceList() as *mut c_void }
+}
+
+/// `iomanX_open` (iomanx ordinal 4). `mode` is the optional
+/// create-mode argument upstream passes variadically.
+pub fn iomanx_open(path: &str, flags: i32, mode: i32) -> Result<i32> {
+    let (_buf, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_open(p, flags, mode) })
+}
+
+/// `iomanX_close` (5).
+pub fn iomanx_close(fd: i32) -> Result<()> {
+    crate::check(unsafe { rt_imp::iomanX_close(fd) }).map(|_| ())
+}
+
+/// `iomanX_read` (6): returns bytes read.
+pub fn iomanx_read(fd: i32, buf: &mut [u8]) -> Result<i32> {
+    crate::check(unsafe { rt_imp::iomanX_read(fd, buf.as_mut_ptr() as *mut c_void, buf.len() as i32) })
+}
+
+/// `iomanX_write` (7): returns bytes written.
+pub fn iomanx_write(fd: i32, buf: &[u8]) -> Result<i32> {
+    crate::check(unsafe { rt_imp::iomanX_write(fd, buf.as_ptr() as *const c_void, buf.len() as i32) })
+}
+
+/// `iomanX_lseek` (8).
+pub fn iomanx_lseek(fd: i32, pos: i32, mode: i32) -> Result<i32> {
+    crate::check(unsafe { rt_imp::iomanX_lseek(fd, pos, mode) })
+}
+
+/// `iomanX_ioctl` (9).
+pub fn iomanx_ioctl(fd: i32, cmd: i32, param: *mut c_void) -> Result<i32> {
+    crate::check(unsafe { rt_imp::iomanX_ioctl(fd, cmd, param) })
+}
+
+/// `iomanX_remove` (10).
+pub fn iomanx_remove(path: &str) -> Result<()> {
+    let (_buf, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_remove(p) }).map(|_| ())
+}
+
+/// `iomanX_mkdir` (11).
+pub fn iomanx_mkdir(path: &str, mode: i32) -> Result<()> {
+    let (_buf, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_mkdir(p, mode) }).map(|_| ())
+}
+
+/// `iomanX_rmdir` (12).
+pub fn iomanx_rmdir(path: &str) -> Result<()> {
+    let (_buf, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_rmdir(p) }).map(|_| ())
+}
+
+/// `iomanX_dopen` (13): returns a directory fd.
+pub fn iomanx_dopen(path: &str) -> Result<i32> {
+    let (_buf, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_dopen(p) })
+}
+
+/// `iomanX_dclose` (14).
+pub fn iomanx_dclose(fd: i32) -> Result<()> {
+    crate::check(unsafe { rt_imp::iomanX_dclose(fd) }).map(|_| ())
+}
+
+/// `iomanX_dread` (15): >0 entry valid.
+pub fn iomanx_dread(fd: i32, ent: &mut IoxDirent) -> Result<i32> {
+    crate::check(unsafe { rt_imp::iomanX_dread(fd, ent as *mut IoxDirent as *mut rt_imp::IoxDirent) })
+}
+
+/// `iomanX_getstat` (16).
+pub fn iomanx_getstat(path: &str, stat: &mut IoxStat) -> Result<()> {
+    let (_buf, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_getstat(p, stat as *mut IoxStat as *mut rt_imp::IoxStat) }).map(|_| ())
+}
+
+/// `iomanX_chstat` (17).
+pub fn iomanx_chstat(path: &str, stat: &IoxStat, mask: u32) -> Result<()> {
+    let (_buf, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_chstat(p, stat as *const IoxStat as *const rt_imp::IoxStat, mask) }).map(|_| ())
+}
+
+/// `iomanX_format` (18).
+pub fn iomanx_format(dev: &str, blockdev: &str, arg: *mut c_void, arglen: i32) -> Result<()> {
+    let (_b1, p1) = cpath(dev);
+    let (_b2, p2) = cpath(blockdev);
+    crate::check(unsafe { rt_imp::iomanX_format(p1, p2, arg, arglen) }).map(|_| ())
+}
+
+/// `iomanX_rename` (25).
+pub fn iomanx_rename(old: &str, new: &str) -> Result<()> {
+    let (_b1, p1) = cpath(old);
+    let (_b2, p2) = cpath(new);
+    crate::check(unsafe { rt_imp::iomanX_rename(p1, p2) }).map(|_| ())
+}
+
+/// `iomanX_chdir` (26).
+pub fn iomanx_chdir(path: &str) -> Result<()> {
+    let (_buf, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_chdir(p) }).map(|_| ())
+}
+
+/// `iomanX_sync` (27).
+pub fn iomanx_sync(dev: &str, flag: i32) -> Result<()> {
+    let (_buf, p) = cpath(dev);
+    crate::check(unsafe { rt_imp::iomanX_sync(p, flag) }).map(|_| ())
+}
+
+/// `iomanX_mount` (28).
+pub fn iomanx_mount(fsname: &str, devname: &str, flag: i32, arg: *mut c_void, arglen: i32) -> Result<()> {
+    let (_b1, p1) = cpath(fsname);
+    let (_b2, p2) = cpath(devname);
+    crate::check(unsafe { rt_imp::iomanX_mount(p1, p2, flag, arg, arglen) }).map(|_| ())
+}
+
+/// `iomanX_umount` (29).
+pub fn iomanx_umount(fsname: &str) -> Result<()> {
+    let (_buf, p) = cpath(fsname);
+    crate::check(unsafe { rt_imp::iomanX_umount(p) }).map(|_| ())
+}
+
+/// `iomanX_lseek64` (30).
+pub fn iomanx_lseek64(fd: i32, offset: i64, whence: i32) -> Result<i64> {
+    let r = unsafe { rt_imp::iomanX_lseek64(fd, offset, whence) };
+    if r < 0 {
+        Err(crate::IopError(r as i32))
+    } else {
+        Ok(r)
+    }
+}
+
+/// `iomanX_devctl` (31).
+pub fn iomanx_devctl(name: &str, cmd: i32, arg: *mut c_void, arglen: u32, buf: *mut c_void, buflen: u32) -> Result<()> {
+    let (_buf, p) = cpath(name);
+    crate::check(unsafe { rt_imp::iomanX_devctl(p, cmd, arg, arglen, buf, buflen) }).map(|_| ())
+}
+
+/// `iomanX_symlink` (32).
+pub fn iomanx_symlink(old: &str, new: &str) -> Result<()> {
+    let (_b1, p1) = cpath(old);
+    let (_b2, p2) = cpath(new);
+    crate::check(unsafe { rt_imp::iomanX_symlink(p1, p2) }).map(|_| ())
+}
+
+/// `iomanX_readlink` (33): returns bytes written.
+pub fn iomanx_readlink(path: &str, buf: &mut [u8]) -> Result<i32> {
+    let (_b, p) = cpath(path);
+    crate::check(unsafe { rt_imp::iomanX_readlink(p, buf.as_mut_ptr(), buf.len() as u32) })
+}
+
+/// `iomanX_ioctl2` (34).
+pub fn iomanx_ioctl2(fd: i32, cmd: i32, arg: *mut c_void, arglen: u32, buf: *mut c_void, buflen: u32) -> Result<()> {
+    crate::check(unsafe { rt_imp::iomanX_ioctl2(fd, cmd, arg, arglen, buf, buflen) }).map(|_| ())
 }
 
 /// Unregister a device by name (`DelDrv`, ioman ordinal 21).

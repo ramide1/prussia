@@ -422,11 +422,49 @@ extern "C" {
     pub fn dmac_set_dpcr2(val: u32) -> ();
     /// Get DMA priority control register 2 (`dmac_get_dpcr2`, 17).
     pub fn dmac_get_dpcr2() -> u32;
+    /// Get a channel's block-count register (`dmac_ch_get_bcr`, 7).
+    pub fn dmac_ch_get_bcr(channel: u32) -> u32;
+    /// Set a channel's tag-address register (`dmac_ch_set_tadr`, 10).
+    pub fn dmac_ch_set_tadr(channel: u32, val: u32) -> ();
+    /// Get a channel's tag-address register (`dmac_ch_get_tadr`, 11).
+    pub fn dmac_ch_get_tadr(channel: u32) -> u32;
+    /// Set register 4/9 A (`dmac_set_4_9_a`, 12).
+    pub fn dmac_set_4_9_a(channel: u32, val: u32) -> ();
+    /// Get register 4/9 A (`dmac_get_4_9_a`, 13).
+    pub fn dmac_get_4_9_a(channel: u32) -> u32;
+    /// Set DMA priority control register 3 (`dmac_set_dpcr3`, 18).
+    pub fn dmac_set_dpcr3(val: u32) -> ();
+    /// Get DMA priority control register 3 (`dmac_get_dpcr3`, 19).
+    pub fn dmac_get_dpcr3() -> u32;
+    /// Set the interrupt control register (`dmac_set_dicr`, 20).
+    pub fn dmac_set_dicr(val: u32) -> ();
+    /// Get the interrupt control register (`dmac_get_dicr`, 21).
+    pub fn dmac_get_dicr() -> u32;
+    /// Set interrupt control register 2 (`dmac_set_dicr2`, 22).
+    pub fn dmac_set_dicr2(val: u32) -> ();
+    /// Get interrupt control register 2 (`dmac_get_dicr2`, 23).
+    pub fn dmac_get_dicr2() -> u32;
+    /// Set register BF80157C (`dmac_set_BF80157C`, 24).
+    pub fn dmac_set_BF80157C(val: u32) -> ();
+    /// Get register BF80157C (`dmac_get_BF80157C`, 25).
+    pub fn dmac_get_BF80157C() -> u32;
+    /// Set register BF801578 (`dmac_set_BF801578`, 26).
+    pub fn dmac_set_BF801578(val: u32) -> ();
+    /// Get register BF801578 (`dmac_get_BF801578`, 27).
+    pub fn dmac_get_BF801578() -> u32;
+    /// Chained SPU/SIF0 transfer setup (`dmac_set_dma_chained_spu_sif0`, 29).
+    pub fn dmac_set_dma_chained_spu_sif0(channel: u32, size: u32, tadr: u32) -> i32;
+    /// SIF0 transfer setup (`dmac_set_dma_sif0`, 30).
+    pub fn dmac_set_dma_sif0(channel: u32, size: u32, tadr: u32) -> i32;
+    /// SIF1 transfer setup (`dmac_set_dma_sif1`, 31).
+    pub fn dmac_set_dma_sif1(channel: u32, size: u32) -> i32;
 }
 
-// dmacman import table (version 1.1): register accessors 4/5/6/8/9/14/15,
-// sceSetSliceDMA=28, sceStartDMA=32, sceSetDMAPriority=33,
-// sceEnableDMAChannel=34, sceDisableDMAChannel=35.
+// dmacman import table (version 1.1): register accessors
+// 4..27 (madr/bcr/chcr/tadr/4_9_a/dpcr1-3/dicr1-2/BF80157x),
+// sceSetSliceDMA=28, chained/sif setups 29..31, sceStartDMA=32,
+// sceSetDMAPriority=33, sceEnableDMAChannel=34,
+// sceDisableDMAChannel=35.
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
@@ -493,6 +531,24 @@ core::arch::global_asm!(
     "dmac_get_dpcr2:\n",
     ".word 0x03e00008\n",
     ".word 0x24000011\n",
+    ".globl dmac_ch_get_bcr\ndmac_ch_get_bcr:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl dmac_ch_set_tadr\ndmac_ch_set_tadr:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl dmac_ch_get_tadr\ndmac_ch_get_tadr:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl dmac_set_4_9_a\ndmac_set_4_9_a:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl dmac_get_4_9_a\ndmac_get_4_9_a:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl dmac_set_dpcr3\ndmac_set_dpcr3:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl dmac_get_dpcr3\ndmac_get_dpcr3:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".globl dmac_set_dicr\ndmac_set_dicr:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl dmac_get_dicr\ndmac_get_dicr:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".globl dmac_set_dicr2\ndmac_set_dicr2:\n.word 0x03e00008\n.word 0x24000016\n",
+    ".globl dmac_get_dicr2\ndmac_get_dicr2:\n.word 0x03e00008\n.word 0x24000017\n",
+    ".globl dmac_set_BF80157C\ndmac_set_BF80157C:\n.word 0x03e00008\n.word 0x24000018\n",
+    ".globl dmac_get_BF80157C\ndmac_get_BF80157C:\n.word 0x03e00008\n.word 0x24000019\n",
+    ".globl dmac_set_BF801578\ndmac_set_BF801578:\n.word 0x03e00008\n.word 0x2400001a\n",
+    ".globl dmac_get_BF801578\ndmac_get_BF801578:\n.word 0x03e00008\n.word 0x2400001b\n",
+    ".globl dmac_set_dma_chained_spu_sif0\ndmac_set_dma_chained_spu_sif0:\n.word 0x03e00008\n.word 0x2400001d\n",
+    ".globl dmac_set_dma_sif0\ndmac_set_dma_sif0:\n.word 0x03e00008\n.word 0x2400001e\n",
+    ".globl dmac_set_dma_sif1\ndmac_set_dma_sif1:\n.word 0x03e00008\n.word 0x2400001f\n",
     ".word 0, 0\n",
 );
 
@@ -1454,6 +1510,14 @@ extern "C" {
     /// Block until the next vblank start (`WaitVblankStart`,
     /// vblank ordinal 4).
     pub fn WaitVblankStart() -> ();
+    /// Block until the end of the current vblank
+    /// (`WaitVblankEnd`, vblank ordinal 5).
+    pub fn WaitVblankEnd() -> ();
+    /// Block until the next vblank (full cycle, `WaitVblank`,
+    /// vblank ordinal 6).
+    pub fn WaitVblank() -> ();
+    /// Block until vblank ends (`WaitNonVblank`, vblank ordinal 7).
+    pub fn WaitNonVblank() -> ();
     /// Register a vblank handler (`RegisterVblankHandler`,
     /// vblank ordinal 8).
     pub fn RegisterVblankHandler(
@@ -1483,6 +1547,9 @@ core::arch::global_asm!(
     "WaitVblankStart:\n",
     ".word 0x03e00008\n",
     ".word 0x24000004\n",
+    ".globl WaitVblankEnd\nWaitVblankEnd:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl WaitVblank\nWaitVblank:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl WaitNonVblank\nWaitNonVblank:\n.word 0x03e00008\n.word 0x24000007\n",
     ".globl RegisterVblankHandler\n",
     "RegisterVblankHandler:\n",
     ".word 0x03e00008\n",
@@ -1591,6 +1658,10 @@ extern "C" {
     pub fn iomanX_readlink(path: *const u8, buf: *mut u8, buflen: u32) -> i32;
     /// `iomanX_ioctl2` (34).
     pub fn iomanX_ioctl2(fd: i32, cmd: i32, arg: *mut c_void, arglen: u32, buf: *mut c_void, buflen: u32) -> i32;
+    /// `iomanX_GetDevType` (22).
+    pub fn iomanX_GetDevType(fd: i32) -> u32;
+    /// `iomanX_StdioInit` (23).
+    pub fn iomanX_StdioInit(mode: i32);
 }
 
 // iomanx import table (version 1.1): GetDeviceList=3, open=4, close=5,
@@ -1720,6 +1791,8 @@ core::arch::global_asm!(
     "iomanX_ioctl2:\n",
     ".word 0x03e00008\n",
     ".word 0x24000022\n",
+    ".globl iomanX_GetDevType\niomanX_GetDevType:\n.word 0x03e00008\n.word 0x24000016\n",
+    ".globl iomanX_StdioInit\niomanX_StdioInit:\n.word 0x03e00008\n.word 0x24000017\n",
     ".word 0, 0\n",
 );
 

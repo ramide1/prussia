@@ -27,6 +27,7 @@
 
 #![no_std]
 #![feature(c_variadic)]
+#![feature(asm_experimental_arch)]
 #![deny(missing_docs)]
 
 extern crate alloc;
@@ -45,3 +46,5 @@ pub mod stdlib;
 pub mod sjis;
 /// C ABI sockets + `inet_*` over `prussia_net`.
 pub mod socket;
+/// EE on-screen debug console (`ee/debug` scr_* + callstack).
+pub mod scr;

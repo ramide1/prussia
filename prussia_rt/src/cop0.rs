@@ -16,6 +16,20 @@ extern "C" {
     fn _write_badpaddr(badpaddr: u32);
     fn _read_errorepc() -> u32;
     fn _write_errorepc(errorepc: u32);
+    fn _read_bpc() -> u32;
+    fn _write_bpc(v: u32);
+    fn _read_iab() -> u32;
+    fn _write_iab(v: u32);
+    fn _read_iabm() -> u32;
+    fn _write_iabm(v: u32);
+    fn _read_dab() -> u32;
+    fn _write_dab(v: u32);
+    fn _read_dabm() -> u32;
+    fn _write_dabm(v: u32);
+    fn _read_dvb() -> u32;
+    fn _write_dvb(v: u32);
+    fn _read_dvbm() -> u32;
+    fn _write_dvbm(v: u32);
     fn _read_pccr() -> u32;
     fn _write_pccr(pccr: u32);
     fn _read_pcr0() -> u32;
@@ -592,3 +606,41 @@ impl L2Exception {
         }
     }
 }
+
+macro_rules! debug_reg {
+    ($name:ident, $read:ident, $write:ident, $doc:expr) => {
+        #[doc = $doc]
+        #[derive(Debug)]
+        pub struct $name(u32);
+
+        impl $name {
+            /// Wrap a raw register value (for `store`).
+            pub const fn from_raw(v: u32) -> Self {
+                Self(v)
+            }
+
+            /// Load the register (`hwbp.S` get equivalents).
+            pub fn load() -> Self {
+                Self(unsafe { $read() })
+            }
+
+            /// Raw register value.
+            pub fn value(&self) -> u32 {
+                self.0
+            }
+
+            /// Store to the register (`hwbp.S` set equivalents).
+            pub fn store(self) {
+                unsafe { $write(self.0) }
+            }
+        }
+    };
+}
+
+debug_reg!(Bpc, _read_bpc, _write_bpc, "EE debug breakpoint control register (BPC).");
+debug_reg!(Iab, _read_iab, _write_iab, "EE debug instruction-address breakpoint register (IAB).");
+debug_reg!(IabM, _read_iabm, _write_iabm, "EE debug instruction-address mask register (IABM).");
+debug_reg!(Dab, _read_dab, _write_dab, "EE debug data-address breakpoint register (DAB).");
+debug_reg!(DabM, _read_dabm, _write_dabm, "EE debug data-address mask register (DABM).");
+debug_reg!(Dvb, _read_dvb, _write_dvb, "EE debug data-value breakpoint register (DVB).");
+debug_reg!(DvbM, _read_dvbm, _write_dvbm, "EE debug data-value mask register (DVBM).");

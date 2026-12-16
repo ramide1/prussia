@@ -84,6 +84,74 @@ pub fn resume(token: InInterrupt) {
     }
 }
 
+/// Intrman internal data pointer (`GetIntrmanInternalData`,
+/// intrman ordinal 3; opaque layout).
+pub fn internal_data() -> *mut c_void {
+    unsafe { imp::GetIntrmanInternalData() }
+}
+
+/// Invoke `function` in kernel mode (`CpuInvokeInKmode`,
+/// intrman ordinal 14). Upstream is variadic; this form passes
+/// the single `arg`.
+pub fn cpu_invoke_in_kmode(function: *const c_void, arg: *mut c_void) -> i32 {
+    unsafe { imp::CpuInvokeInKmode(function, arg) }
+}
+
+/// Disable dispatch interrupts for `irq` (`DisableDispatchIntr`,
+/// intrman ordinal 15; void upstream).
+pub fn disable_dispatch(irq_no: i32) {
+    unsafe { imp::DisableDispatchIntr(irq_no) }
+}
+
+/// Enable dispatch interrupts for `irq` (`EnableDispatchIntr`,
+/// intrman ordinal 16; void upstream).
+pub fn enable_dispatch(irq_no: i32) {
+    unsafe { imp::EnableDispatchIntr(irq_no) }
+}
+
+/// Query the interrupt stack (`QueryIntrStack`, intrman ordinal
+/// 24): upstream takes a `void *sp` out-parameter in some builds
+/// and returns the stack top; we pass `sp` through and return
+/// the kernel result.
+pub fn query_intr_stack(sp: *mut c_void) -> i32 {
+    unsafe { imp::QueryIntrStack(sp) }
+}
+
+/// Catch a pending multi-interrupt (`iCatchMultiIntr`, intrman
+/// ordinal 25), callable from interrupt context.
+pub fn i_catch_multi_intr() -> i32 {
+    unsafe { imp::iCatchMultiIntr() }
+}
+
+/// Install the new-context callback (`SetNewCtxCb`, intrman
+/// ordinal 28; void upstream, `cb` opaque kernel callback).
+pub fn set_new_ctx_cb(cb: *mut c_void) {
+    unsafe { imp::SetNewCtxCb(cb) }
+}
+
+/// Remove the new-context callback (`ResetNewCtxCb`, ordinal 29).
+pub fn reset_new_ctx_cb() {
+    unsafe { imp::ResetNewCtxCb() }
+}
+
+/// Install the should-preempt callback (`SetShouldPreemptCb`,
+/// intrman ordinal 30).
+pub fn set_should_preempt_cb(cb: *mut c_void) {
+    unsafe { imp::SetShouldPreemptCb(cb) }
+}
+
+/// Remove the should-preempt callback (`ResetShouldPreemptCb`,
+/// ordinal 31).
+pub fn reset_should_preempt_cb() {
+    unsafe { imp::ResetShouldPreemptCb() }
+}
+
+/// Whether the CPU is currently in an interrupt handler
+/// (`QueryIntrContext`, intrman ordinal 23, nonzero = in intr).
+pub fn in_interrupt_context() -> bool {
+    unsafe { imp::QueryIntrContext() != 0 }
+}
+
 /// Run `f` with interrupts suspended, passing it the interrupt token
 /// for `i*` kernel calls (`CpuSuspendIntr`/`CpuResumeIntr` pair).
 pub fn interrupts_free<R>(f: impl FnOnce(&mut InInterrupt) -> R) -> R {

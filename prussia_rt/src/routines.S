@@ -93,6 +93,91 @@ _write_errorepc:
 	jr	$ra
 	mtc0	$4, $30
 
+# Read EE debug BPC register (hwbp.S equivalents).
+.global _read_bpc
+_read_bpc:
+	jr $ra
+	mfbpc	$2
+
+# Write EE debug BPC register (sync.p in the delay slot).
+.global _write_bpc
+_write_bpc:
+	mtbpc	$4
+	jr	$ra
+	sync.p
+
+# Read EE debug IAB register.
+.global _read_iab
+_read_iab:
+	jr $ra
+	mfiab	$2
+
+# Write EE debug IAB register.
+.global _write_iab
+_write_iab:
+	jr	$ra
+	mtiab	$4
+
+# Read EE debug IABM register.
+.global _read_iabm
+_read_iabm:
+	jr $ra
+	mfiabm	$2
+
+# Write EE debug IABM register.
+.global _write_iabm
+_write_iabm:
+	jr	$ra
+	mtiabm	$4
+
+# Read EE debug DAB register.
+.global _read_dab
+_read_dab:
+	jr $ra
+	mfdab	$2
+
+# Write EE debug DAB register.
+.global _write_dab
+_write_dab:
+	jr	$ra
+	mtdab	$4
+
+# Read EE debug DABM register.
+.global _read_dabm
+_read_dabm:
+	jr $ra
+	mfdabm	$2
+
+# Write EE debug DABM register.
+.global _write_dabm
+_write_dabm:
+	jr	$ra
+	mtdabm	$4
+
+# Read EE debug DVB register.
+.global _read_dvb
+_read_dvb:
+	jr $ra
+	mfdvb	$2
+
+# Write EE debug DVB register.
+.global _write_dvb
+_write_dvb:
+	jr	$ra
+	mtdvb	$4
+
+# Read EE debug DVBM register.
+.global _read_dvbm
+_read_dvbm:
+	jr $ra
+	mfdvbm	$2
+
+# Write EE debug DVBM register.
+.global _write_dvbm
+_write_dvbm:
+	jr	$ra
+	mtdvbm	$4
+
 # Read coprocessor 0 Perf/PCCR register.
 .global _read_pccr
 _read_pccr:

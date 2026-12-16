@@ -117,6 +117,9 @@ pub struct LcInternals {
 
 extern "C" {
     // ---- thbase (threadman) ----
+    /// `GetThreadCtx` (thbase ordinal 3, xthbase): pointer to
+    /// the threadman internal context block (opaque here).
+    pub fn GetThreadCtx() -> *mut c_void;
     /// `CreateThread` (thbase ordinal 4).
     pub fn CreateThread(param: *mut c_void) -> c_int;
     /// `DeleteThread` (5).
@@ -285,6 +288,29 @@ extern "C" {
     pub fn CpuResumeIntr(state: c_int) -> c_int;
     /// `QueryIntrContext` (23): nonzero inside an interrupt handler.
     pub fn QueryIntrContext() -> c_int;
+    /// `GetIntrmanInternalData` (3, xtimrman-era intrman data).
+    pub fn GetIntrmanInternalData() -> *mut c_void;
+    /// `CpuInvokeInKmode` (14): invoke `function` in kernel mode
+    /// with the trailing variadic args (single-arg form here).
+    pub fn CpuInvokeInKmode(function: *const c_void, arg: *mut c_void) -> c_int;
+    /// `DisableDispatchIntr` (15).
+    pub fn DisableDispatchIntr(irq: c_int);
+    /// `EnableDispatchIntr` (16).
+    pub fn EnableDispatchIntr(irq: c_int);
+    /// `QueryIntrStack` (24): returns the current interrupt
+    /// stack pointer value (upstream stores through `sp` in
+    /// some builds; the int return is the stack top).
+    pub fn QueryIntrStack(sp: *mut c_void) -> c_int;
+    /// `iCatchMultiIntr` (25).
+    pub fn iCatchMultiIntr() -> c_int;
+    /// `SetNewCtxCb` (28).
+    pub fn SetNewCtxCb(cb: *mut c_void);
+    /// `ResetNewCtxCb` (29).
+    pub fn ResetNewCtxCb();
+    /// `SetShouldPreemptCb` (30).
+    pub fn SetShouldPreemptCb(cb: *mut c_void);
+    /// `ResetShouldPreemptCb` (31).
+    pub fn ResetShouldPreemptCb();
 
     // ---- loadcore ----
     /// `GetLoadcoreInternalData` (loadcore ordinal 3): the
@@ -323,6 +349,8 @@ extern "C" {
     pub fn QueryBlockSize(address: *mut c_void) -> c_int;
     /// `GetSysMemoryInfo` (11, xsysmem).
     pub fn GetSysMemoryInfo(flag: c_int, info: *mut c_void);
+    /// `GetSysmemInternalData` (3).
+    pub fn GetSysmemInternalData() -> *mut c_void;
     /// `Kprintf` (14): IOP kernel printf (variadic).
     pub fn Kprintf(fmt: *const u8, ...) -> c_int;
 
@@ -375,6 +403,7 @@ extern "C" {
 core::arch::global_asm!(
     ".section .text\n.balign 4\n.globl _imp_thbase\n_imp_thbase:\n",
     ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"thbase\\0\\0\"\n",
+    ".globl GetThreadCtx\nGetThreadCtx:\n.word 0x03e00008\n.word 0x24000003\n",
     ".globl CreateThread\nCreateThread:\n.word 0x03e00008\n.word 0x24000004\n",
     ".globl DeleteThread\nDeleteThread:\n.word 0x03e00008\n.word 0x24000005\n",
     ".globl StartThread\nStartThread:\n.word 0x03e00008\n.word 0x24000006\n",
@@ -474,6 +503,16 @@ core::arch::global_asm!(
     ".globl CpuSuspendIntr\nCpuSuspendIntr:\n.word 0x03e00008\n.word 0x24000011\n",
     ".globl CpuResumeIntr\nCpuResumeIntr:\n.word 0x03e00008\n.word 0x24000012\n",
     ".globl QueryIntrContext\nQueryIntrContext:\n.word 0x03e00008\n.word 0x24000017\n",
+    ".globl GetIntrmanInternalData\nGetIntrmanInternalData:\n.word 0x03e00008\n.word 0x24000003\n",
+    ".globl CpuInvokeInKmode\nCpuInvokeInKmode:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl DisableDispatchIntr\nDisableDispatchIntr:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl EnableDispatchIntr\nEnableDispatchIntr:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl QueryIntrStack\nQueryIntrStack:\n.word 0x03e00008\n.word 0x24000018\n",
+    ".globl iCatchMultiIntr\niCatchMultiIntr:\n.word 0x03e00008\n.word 0x24000019\n",
+    ".globl SetNewCtxCb\nSetNewCtxCb:\n.word 0x03e00008\n.word 0x2400001c\n",
+    ".globl ResetNewCtxCb\nResetNewCtxCb:\n.word 0x03e00008\n.word 0x2400001d\n",
+    ".globl SetShouldPreemptCb\nSetShouldPreemptCb:\n.word 0x03e00008\n.word 0x2400001e\n",
+    ".globl ResetShouldPreemptCb\nResetShouldPreemptCb:\n.word 0x03e00008\n.word 0x2400001f\n",
     ".word 0, 0\n",
 );
 
@@ -501,6 +540,7 @@ core::arch::global_asm!(
     ".globl QueryBlockTopAddress\nQueryBlockTopAddress:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl QueryBlockSize\nQueryBlockSize:\n.word 0x03e00008\n.word 0x2400000a\n",
     ".globl GetSysMemoryInfo\nGetSysMemoryInfo:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl GetSysmemInternalData\nGetSysmemInternalData:\n.word 0x03e00008\n.word 0x24000003\n",
     ".word 0, 0\n",
 );
 
@@ -723,5 +763,35 @@ core::arch::global_asm!(
     ".globl SetupHardTimer\nSetupHardTimer:\n.word 0x03e00008\n.word 0x24000016\n",
     ".globl StartHardTimer\nStartHardTimer:\n.word 0x03e00008\n.word 0x24000017\n",
     ".globl StopHardTimer\nStopHardTimer:\n.word 0x03e00008\n.word 0x24000018\n",
+    ".word 0, 0\n",
+);
+
+extern "C" {
+    // ---- excepman ----
+    /// `GetExHandlersTable` (excepman ordinal 3).
+    pub fn GetExHandlersTable() -> *mut c_void;
+    /// `RegisterExceptionHandler` (4).
+    pub fn RegisterExceptionHandler(exception: c_int, handler: *mut c_void) -> c_int;
+    /// `RegisterPriorityExceptionHandler` (5).
+    pub fn RegisterPriorityExceptionHandler(exception: c_int, priority: c_int, handler: *mut c_void) -> c_int;
+    /// `RegisterDefaultExceptionHandler` (6).
+    pub fn RegisterDefaultExceptionHandler(handler: *mut c_void) -> c_int;
+    /// `ReleaseExceptionHandler` (7).
+    pub fn ReleaseExceptionHandler(exception: c_int, handler: *mut c_void) -> c_int;
+    /// `ReleaseDefaultExceptionHandler` (8).
+    pub fn ReleaseDefaultExceptionHandler(handler: *mut c_void) -> c_int;
+}
+
+// excepman import table (version 1.1): GetExHandlersTable=3 ..
+// ReleaseDefaultExceptionHandler=8.
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_excepman\n_imp_excepman:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"excepman\"\n",
+    ".globl GetExHandlersTable\nGetExHandlersTable:\n.word 0x03e00008\n.word 0x24000003\n",
+    ".globl RegisterExceptionHandler\nRegisterExceptionHandler:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl RegisterPriorityExceptionHandler\nRegisterPriorityExceptionHandler:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl RegisterDefaultExceptionHandler\nRegisterDefaultExceptionHandler:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl ReleaseExceptionHandler\nReleaseExceptionHandler:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl ReleaseDefaultExceptionHandler\nReleaseDefaultExceptionHandler:\n.word 0x03e00008\n.word 0x24000008\n",
     ".word 0, 0\n",
 );

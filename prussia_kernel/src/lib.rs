@@ -16,6 +16,10 @@ use core::arch::asm;
 use core::fmt;
 
 pub mod alarm;
+/// EE hardware breakpoints (`ee/debug` hwbp + eedebug registers).
+pub mod hwbp;
+/// EEDEBUG dispatcher tables and BPC helpers (`ee/eedebug`).
+pub mod eedebug;
 pub mod eventflag;
 pub mod handlers;
 pub mod osd_config;

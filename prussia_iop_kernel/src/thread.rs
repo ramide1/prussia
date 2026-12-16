@@ -257,6 +257,12 @@ pub fn i_refer_status(thread_id: i32, info: *mut IopThreadInfo) -> Result<()> {
     check(unsafe { imp::iReferThreadStatus(thread_id, info as *mut c_void) }).map(|_| ())
 }
 
+/// Threadman internal context block (`GetThreadCtx`, thbase
+/// ordinal 3, xthbase): kernel-owned opaque pointer.
+pub fn thread_ctx() -> *mut c_void {
+    unsafe { imp::GetThreadCtx() }
+}
+
 /// Id of the calling thread (`GetThreadId`, thbase ordinal 20).
 pub fn current_id() -> i32 {
     unsafe { imp::GetThreadId() }

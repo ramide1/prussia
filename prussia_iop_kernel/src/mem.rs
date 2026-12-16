@@ -122,6 +122,30 @@ pub unsafe fn get_sys_memory_info(flag: i32, info: *mut SysMemoryInfo) {
     imp::GetSysMemoryInfo(flag, info as *mut c_void);
 }
 
+/// `sysmem_internals_t` (sysmem.h): kernel memory-manager
+/// internal state (opaque tail fields kept as raw pointers).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SysmemInternals {
+    /// Total memory size.
+    pub memsize: i32,
+    /// Allocation block list head (opaque node pointer).
+    pub alloclist: *mut c_void,
+    /// Interrupt-suspend table (opaque).
+    pub intr_suspend_tbl: *mut c_void,
+    /// Live allocation count.
+    pub allocation_count: i32,
+    /// Current block-update cursor (opaque).
+    pub smemupdate_cur: *mut c_void,
+}
+
+/// Sysmem internal data (`GetSysmemInternalData`, sysmem
+/// ordinal 3): kernel-owned, do not free or mutate through it
+/// except as upstream allows.
+pub fn sysmem_internal_data() -> *mut SysmemInternals {
+    unsafe { imp::GetSysmemInternalData() as *mut SysmemInternals }
+}
+
 /// Flush the IOP data cache (`FlushDcache`, loadcore ordinal 5).
 pub fn flush_dcache() {
     unsafe {

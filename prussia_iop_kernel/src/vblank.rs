@@ -24,6 +24,23 @@ pub fn wait_start() {
     unsafe { rt_imp::WaitVblankStart() }
 }
 
+/// Block until the end of the current vblank (`WaitVblankEnd`,
+/// vblank ordinal 5).
+pub fn wait_end() {
+    unsafe { rt_imp::WaitVblankEnd() }
+}
+
+/// Block until the next vblank (full cycle, `WaitVblank`,
+/// vblank ordinal 6).
+pub fn wait() {
+    unsafe { rt_imp::WaitVblank() }
+}
+
+/// Block until vblank ends (`WaitNonVblank`, vblank ordinal 7).
+pub fn wait_non_vblank() {
+    unsafe { rt_imp::WaitNonVblank() }
+}
+
 /// Register a vblank handler (`RegisterVblankHandler`,
 /// vblank ordinal 8). `startend` is [`VBLANK_START`] or
 /// [`VBLANK_END`]; lower priority values run first.

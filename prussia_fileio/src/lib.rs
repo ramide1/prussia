@@ -790,6 +790,38 @@ pub fn rom_name(io: &FileIo) -> Result<[u8; 14]> {
     Ok(buf)
 }
 
+/// `SifExecModuleFile` equivalent: read a module file through
+/// fileio and start it from EE memory
+/// (`prussia_sif::bootstrap::exec_module_buffer`). Upstream
+/// allocates the image itself; here the caller supplies
+/// `scratch` (documented deviation — keeps this crate free of
+/// a forced global allocator). Returns `(result, modres)`.
+pub fn exec_module_file(
+    io: &FileIo,
+    path: &str,
+    args: &[u8],
+    scratch: &mut [u8],
+) -> Result<(i32, i32)> {
+    let mut file = io.open(path, O_RDONLY)?;
+    let size = file.seek(0, SeekFrom::End)? as usize;
+    file.seek(0, SeekFrom::Start)?;
+    if size > scratch.len() {
+        return Err(SifError(-0xd606)); // -E_LIB_INVALID_ARG (scratch too small)
+    }
+    let mut read = 0usize;
+    while read < size {
+        let n = file.read(&mut scratch[read..size])?;
+        if n == 0 {
+            break;
+        }
+        read += n;
+    }
+    if read != size {
+        return Err(SifError(-1));
+    }
+    prussia_sif::bootstrap::exec_module_buffer(&scratch[..size], args)
+}
+
 /// Directory iteration (`fioDopen`/`fioDread`/`fioDclose`).
 /// Single-instance: entries share one static buffer (see DIRENT_BUF).
 pub struct Dir<'a> {

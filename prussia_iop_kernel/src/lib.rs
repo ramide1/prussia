@@ -41,6 +41,8 @@ pub mod sema;
 pub mod timer;
 /// Interrupt handling (`intrman`).
 pub mod intr;
+/// Exception handlers (`excepman`).
+pub mod excepman;
 /// Vertical-blank callbacks (`vblank`).
 pub mod vblank;
 

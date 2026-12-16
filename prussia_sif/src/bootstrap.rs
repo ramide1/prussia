@@ -180,9 +180,11 @@ fn copy_bytes(dst: &mut [u8], src: &[u8]) -> usize {
 
 
 
-/// Load and start a module from a path on the IOP (`SifLoadModule`).
-/// Returns `(result, modres)`; result >= 0 is the module id.
-pub fn load_module(path: &str, args: &[u8]) -> Result<(i32, i32)> {
+const LF_F_ELF_LOAD: i32 = 1;
+const LF_F_MG_MOD_LOAD: i32 = 4;
+const LF_F_MG_ELF_LOAD: i32 = 5;
+
+fn load_module_fno(path: &str, args: &[u8], fno: i32) -> Result<(i32, i32)> {
     let client = loadfile_client()?;
     let mut arg = ModuleLoadArg {
         p: 0,
@@ -200,8 +202,99 @@ pub fn load_module(path: &str, args: &[u8]) -> Result<(i32, i32)> {
     let recv = unsafe {
         core::slice::from_raw_parts_mut(&mut arg as *mut ModuleLoadArg as *mut u8, 8)
     };
-    client.call(LF_F_MOD_LOAD, send, recv)?;
+    client.call(fno, send, recv)?;
     Ok((arg.p, arg.modres))
+}
+
+/// Load and start a module from a path on the IOP (`SifLoadModule`).
+/// Returns `(result, modres)`; result >= 0 is the module id.
+pub fn load_module(path: &str, args: &[u8]) -> Result<(i32, i32)> {
+    load_module_fno(path, args, LF_F_MOD_LOAD)
+}
+
+/// Load and start an encrypted (MG) module from a path
+/// (`SifLoadModuleEncrypted`): same packet, `LF_F_MG_MOD_LOAD`.
+/// The IOP-side loadfile decrypts with the kernel MG keys;
+/// on non-DESR hardware the IOP returns an error (typed here).
+/// Returns `(result, modres)`; result >= 0 is the module id.
+pub fn load_module_encrypted(path: &str, args: &[u8]) -> Result<(i32, i32)> {
+    load_module_fno(path, args, LF_F_MG_MOD_LOAD)
+}
+
+/// `t_ExecData` (loadfile-common.h): ELF entry/gp/stack returned
+/// by the ELF-part loads.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug)]
+pub struct ExecData {
+    /// Entry point.
+    pub epc: u32,
+    /// GP value.
+    pub gp: u32,
+    /// Stack pointer.
+    pub sp: u32,
+    /// Dummy/reserved.
+    pub dummy: u32,
+}
+
+/// `struct _lf_elf_load_arg` (loadfile-common.h).
+#[repr(C, align(16))]
+struct ElfLoadArg {
+    epc: u32,
+    gp: u32,
+    path: [u8; LF_ARG_MAX],
+    secname: [u8; LF_ARG_MAX],
+}
+
+const _: () = assert!(core::mem::size_of::<ElfLoadArg>() == 512);
+
+fn load_elf_part_fno(path: &str, secname: &str, fno: i32) -> Result<ExecData> {
+    let client = loadfile_client()?;
+    let mut arg = ElfLoadArg {
+        epc: 0,
+        gp: 0,
+        path: [0; LF_ARG_MAX],
+        secname: [0; LF_ARG_MAX],
+    };
+    copy_bytes(&mut arg.path, path.as_bytes());
+    copy_bytes(&mut arg.secname, secname.as_bytes());
+    // SAFETY: same buffer for send/recv as upstream (recv is
+    // sizeof(t_ExecData) over the epc/gp head of the arg).
+    let send = unsafe {
+        core::slice::from_raw_parts(&arg as *const ElfLoadArg as *const u8, core::mem::size_of::<ElfLoadArg>())
+    };
+    let recv = unsafe {
+        core::slice::from_raw_parts_mut(&mut arg as *mut ElfLoadArg as *mut u8, core::mem::size_of::<ExecData>())
+    };
+    client.call(fno, send, recv)?;
+    if arg.epc != 0 {
+        Ok(ExecData {
+            epc: arg.epc,
+            gp: arg.gp,
+            sp: 0,
+            dummy: 0,
+        })
+    } else {
+        Err(SifError(-0xd613)) // no ELF part matched (upstream -SCE_ELOADMISS)
+    }
+}
+
+/// Load one named section ("part") of an ELF from a path on the
+/// IOP (`SifLoadElfPart`): the IOP loadfile reads the file and
+/// stages the section; returns its entry/gp.
+pub fn load_elf_part(path: &str, secname: &str) -> Result<ExecData> {
+    load_elf_part_fno(path, secname, LF_F_ELF_LOAD)
+}
+
+/// Load a whole ELF (`SifLoadElf`, section name `"all"`).
+pub fn load_elf(path: &str) -> Result<ExecData> {
+    load_elf_part_fno(path, "all", LF_F_ELF_LOAD)
+}
+
+/// Load a whole encrypted ELF (`SifLoadElfEncrypted`,
+/// `LF_F_MG_ELF_LOAD`); see [`load_module_encrypted`] for the
+/// DESR/MG runtime caveat.
+pub fn load_elf_encrypted(path: &str) -> Result<ExecData> {
+    load_elf_part_fno(path, "all", LF_F_MG_ELF_LOAD)
 }
 
 /// Load and start a module already copied to IOP memory at `iop_addr`
@@ -657,6 +750,106 @@ pub fn iop_reboot(image: &[u8]) -> bool {
     // our client call is synchronous and its result is ignored
     // there too).
     let _ = load_module("rom:UDNL", b"rom1:0\0rom1:1");
+
+    rpc::exit();
+    unsafe {
+        LOADFILE_CLIENT = None;
+        IOPHEAP_CLIENT = None;
+    }
+    sifdma::set_reg(sifdma::sysreg::REG_SMFLAG, 0x10000); // SIF_STAT_SIFINIT
+    sifdma::set_reg(sifdma::sysreg::REG_SMFLAG, 0x20000); // SIF_STAT_CMDINIT
+    sifdma::set_reg(sifdma::sysreg::REG_SMFLAG, 0x40000); // SIF_STAT_BOOTEND
+    sifdma::set_reg(sifdma::sysreg::RPCINIT, 0);
+    sifdma::set_reg(sifdma::sysreg::SUBADDR, 0);
+    true
+}
+
+/// Reboot the IOP with an encrypted UDNL image
+/// (`SifIopRebootBufferEncrypted`, iopreboot): same rom1 staging
+/// as [`iop_reboot`], then loads `rom1:0` — plain when the image
+/// starts with the ELF magic, encrypted (MG) otherwise. The
+/// encrypted path needs the MG keys in the IOP kernel (DESR);
+/// the IOP-side loadfile returns an error elsewhere (typed
+/// here through the ignored load result, exactly as upstream
+/// ignores it too). Returns true when the sequence completed.
+pub fn iop_reboot_buffer_encrypted(udnl: &[u8]) -> bool {
+    let _ = rpc::init();
+    rpc::exit();
+    if !iop_reset(Some(b""), 0) {
+        return false;
+    }
+    // Bounded sync wait (see iop_reboot environment note).
+    let t0 = prussia_rt::cop0::TimerCount::load().value();
+    while !iop_sync() {
+        if prussia_rt::cop0::TimerCount::load()
+            .value()
+            .wrapping_sub(t0)
+            > 600_000_000
+        {
+            return false;
+        }
+    }
+
+    let udnl_rounded = (udnl.len() + 15) & !15;
+    let mut payload_img = [
+        make_romdir_entry("RESET", 0, 0),
+        make_romdir_entry("ROMDIR", 0, 80),
+        make_romdir_entry("0", 0, udnl_rounded as u32),
+        make_romdir_entry("1", 0, 0),
+        make_romdir_entry("", 0, 0),
+    ];
+    let img_size = core::mem::size_of_val(&payload_img);
+    let total = match img_size.checked_add(udnl.len()) {
+        Some(v) => v,
+        None => return false,
+    };
+    let iop_dest = match alloc_iop_heap(total) {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+    let transfers = [
+        sifdma::SifDmaTransfer {
+            src: payload_img.as_mut_ptr() as *mut RomdirEntry as usize,
+            dest: iop_dest,
+            size: img_size as i32,
+            attr: 0,
+        },
+        sifdma::SifDmaTransfer {
+            src: udnl.as_ptr() as usize,
+            dest: iop_dest + img_size,
+            size: udnl.len() as i32,
+            attr: 0,
+        },
+    ];
+    prussia_kernel::sync_dcache(
+        payload_img.as_ptr() as *const u8,
+        unsafe { (payload_img.as_ptr() as *const u8).add(img_size) },
+    );
+    if !udnl.is_empty() {
+        prussia_kernel::sync_dcache(udnl.as_ptr(), unsafe { udnl.as_ptr().add(udnl.len()) });
+    }
+    let qid = match sifdma::set_dma(&transfers) {
+        Ok(id) => id,
+        Err(_) => {
+            let _ = free_iop_heap(iop_dest);
+            return false;
+        }
+    };
+    if qid == 0 {
+        let _ = free_iop_heap(iop_dest);
+        return false;
+    }
+    while sifdma::dma_stat(qid) >= 0 {}
+    if crate::sbv::patch_romdrv_set_rom1_info(iop_dest as u32, img_size as u32).is_err() {
+        return false;
+    }
+    // ELF magic 0x464c457f -> plain load; otherwise encrypted.
+    let is_elf = udnl.len() >= 4 && udnl[..4] == [0x7f, b'E', b'L', b'F'];
+    if is_elf {
+        let _ = load_module("rom1:0", b"");
+    } else {
+        let _ = load_module_encrypted("rom1:0", b"");
+    }
 
     rpc::exit();
     unsafe {
