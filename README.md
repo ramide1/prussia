@@ -54,13 +54,15 @@ Important caveats:
   but does **not execute entry points of late-loaded IOP modules**. Successful
   PCSX2 load (`modres=0`) therefore proves packaging/loading, not runtime
   device behaviour. Runtime verification of most IOP drivers needs real
-  hardware; that campaign is part of the planned V3 parity work below.
+  hardware; that campaign is the remaining V3.0 hardware gate below.
 - EE `libc` glue covers pthread (incl. condvars and TLS destructors),
   RTC-anchored `time()`/`gettimeofday()`, buffered stdio and a full
   printf engine with documented gaps (`%a`/`%A` unsupported, capped
   float precision, no `libprofglue`). `prussia_gs` maps the ps2sdk
-  `graph`/`libgs`/`draw`/`packet2` operations onto a Rust packet API
-  (no C-ABI port of those libraries), with the full 22-entry video-mode
+  `graph`/`draw`/`packet2` operations onto a Rust packet API and also
+  ships a literal transliteration of the `libgs` surface
+  (`prussia_gs::libgs`: env structs, low-level setters, packet tables,
+  VRAM allocator, `GsResetPath`), with the full 22-entry video-mode
   table. `prussia_erl` loads relocatable `ET_REL` objects,
   `prussia_elfloader` loads `ET_EXEC` ELFs in process, and
   `prussia_math3d` ports the math3d API.
@@ -216,10 +218,11 @@ described under *Prerequisites: PS2* and launch it from the menu.
 ## Samples
 
 `hello-rs` contains the smoke binary (`src/main.rs`, prints loader args then
-exits) plus 102 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
-diagnostics). The ps2sdk samples (graph/cube/teapot/texture/vu1, font,
-MPEG, timers, libc regress/rewinddir/nanosleep/timezone, audsrv players,
-pad, tcpip, …) are ported as Prussia samples and verified against
+exits) plus 121 `*_sample.rs` binaries in `src/bin/` (and `hw_*` hardware
+diagnostics). The ps2sdk samples (graph/cube/teapot/texture/vu1, libgs
+draw/doublebuffer, font, MPEG, timers, libc regress/rewinddir/nanosleep/
+timezone, audsrv players, pad/mouse/remote/multitap, tcpip, ioprpgen, …)
+are ported as Prussia samples and verified against
 upstream-built ELFs on PCSX2 (log/load level; visual/audio runtime on
 hardware):
 
@@ -250,8 +253,9 @@ EE side:
   (`prussia_dma`). INTC MMIO (`prussia_intc`). Debug port + SIO + shared
   panic handler (`prussia_debug`).
 - SIFCMD transport, synchronous/async RPC client, EE RPC server helpers,
-  IOP bootstrap (loadfile/iopheap/reset, `exec_module_buffer`), SBV patches
-  and `iop_reboot` (`prussia_sif`).
+  IOP bootstrap (loadfile/iopheap/reset, `exec_module_buffer`), SBV patches,
+  `iop_reboot` and EE runtime IOPRP generation (`prussia_sif::ioprpgen`)
+  (`prussia_sif`).
 - File I/O client (`prussia_fileio`); pad OLD+NEW protocols (`prussia_pad`);
   device clients for CDVD (+EE callback thread), memory card (fileio subset
   and full libmc RPC), HDD/APA over fileXio, USB camera, SECR, SIOR server,
@@ -259,7 +263,9 @@ EE side:
 - GS: display init (full 22-mode table incl. HDTV/VGA codes, aspect
   ratio), VRAM allocator, GIF packed-mode packets, primitives and
   texture upload, vsync, KROM bitmap font with VRAM atlas, VU1/VIF1
-  packet transport (`prussia_gs`); math3d port (`prussia_math3d`).
+  packet transport, literal `libgs` surface and `libvux` helpers
+  (`prussia_gs`, `prussia_gs::libgs`, `prussia_gs::vux`); math3d port
+  (`prussia_math3d`).
 - Audio clients: SDR/SPU2 remote + EE callback server (`prussia_sdr`),
   audsrv streaming (`prussia_audsrv`), ps2snd (`prussia_ps2snd`).
 - Network client: BSD sockets over the ps2ips RPC server (incl. DNS),
