@@ -13,7 +13,7 @@
 pub mod filexio;
 
 use core::ptr;
-use prussia_kernel::sema::{Sema, SemaConfig};
+use prussia_kernel::sema::{i_signal_sema, Sema, SemaConfig};
 use prussia_kernel::InInterrupt;
 use prussia_sif::rpc::{Client, EndFunc};
 use prussia_sif::{Result, SifError};
@@ -272,7 +272,12 @@ impl FileIo {
     pub fn init() -> Result<Self> {
         prussia_sif::rpc::init()?;
         let mut client = None;
+        // Overall ~2 s budget (see `bind_with_retry`).
+        let deadline = prussia_kernel::timers::cpu_ticks().wrapping_add(294_912_000);
         for _ in 0..2000 {
+            if prussia_kernel::timers::cpu_ticks().wrapping_sub(deadline) < 0x8000_0000 {
+                break;
+            }
             match Client::bind(FIO_SID) {
                 Ok(c) => {
                     if c.server_bound() {
@@ -473,11 +478,28 @@ impl Drop for IoGuard<'_> {
     }
 }
 
-fn read_intr_end(_token: &mut InInterrupt, param: *mut core::ffi::c_void) {
-    // SAFETY: param points at our INTR_DATA buffer; the IOP filled it via
-    // DMA before signalling completion. Read through the uncached alias.
-    let data = param as *mut FioReadData;
-    let uncached_data = uncached(data as *mut u8) as *const FioReadData;
+/// Completion-callback parameter block for reads (mirrors
+/// upstream's `_fio_completion_sema` design: the end function
+/// copies the head/tail edges and signals the completion
+/// semaphore the blocking caller polls with a bounded wait).
+struct ReadEndParam {
+    intr: *mut FioReadData,
+    sema_id: i32,
+}
+
+static mut READ_END_PARAM: ReadEndParam = ReadEndParam {
+    intr: ptr::null_mut(),
+    sema_id: -1,
+};
+
+fn read_intr_end(token: &mut InInterrupt, param: *mut core::ffi::c_void) {
+    // SAFETY: param points at READ_END_PARAM (set by read_chunk
+    // under the I/O lock before the call); its `intr` points at
+    // INTR_DATA, filled by the IOP via DMA before signalling
+    // completion. Read the IOP-filled fields through the
+    // uncached alias.
+    let param = unsafe { &*(param as *const ReadEndParam) };
+    let uncached_data = uncached(param.intr as *mut u8) as *const FioReadData;
     unsafe {
         let size1 = (*uncached_data).size1 as usize;
         let dest1 = (*uncached_data).dest1;
@@ -491,6 +513,9 @@ fn read_intr_end(_token: &mut InInterrupt, param: *mut core::ffi::c_void) {
             let src = (*(uncached_data)).buf2.as_ptr();
             ptr::copy_nonoverlapping(src, dest2 as *mut u8, size2);
         }
+    }
+    if param.sema_id >= 0 {
+        let _ = i_signal_sema(token, param.sema_id);
     }
 }
 
@@ -548,9 +573,32 @@ impl<'a> File<'a> {
         };
         let recv_buf = unsafe { ptr::addr_of_mut!(RECV_DATA.0) as *mut u8 };
         let recv = unsafe { core::slice::from_raw_parts_mut(recv_buf, 4) };
+        // Async call + bounded completion wait (upstream signals
+        // `_fio_completion_sema` from `_fio_read_intr`): on
+        // hardware the IOP read handler can stall in its
+        // `sceSifDmaStat` chunk loop or its reply packet can be
+        // lost after uLaunchELF launch (SIF2 IOP->EE wedge,
+        // unresolved) — an unbounded wait hangs the caller
+        // forever there, so expire with a typed error instead
+        // (2 s is orders of magnitude above a 16 KiB chunk DMA).
+        let sema = Sema::create(SemaConfig::signalling()).map_err(|e| SifError(e.0))?;
+        unsafe {
+            let p = ptr::addr_of_mut!(READ_END_PARAM);
+            (*p).intr = intr_ptr as *mut FioReadData;
+            (*p).sema_id = sema.id();
+        }
+        let param_ptr = unsafe { ptr::addr_of_mut!(READ_END_PARAM) } as *mut core::ffi::c_void;
         self.io
             .client_mut()
-            .call_with_end(F_READ, send, recv, READ_END, intr_ptr as *mut core::ffi::c_void)?;
+            .call_async(F_READ, send, recv, Some(READ_END), param_ptr)?;
+        let deadline = prussia_kernel::timers::cpu_ticks().wrapping_add(294_912_000);
+        while sema.try_wait().is_err() {
+            if prussia_kernel::timers::cpu_ticks().wrapping_sub(deadline) < 0x8000_0000 {
+                // Local extension: read-completion timeout.
+                return Err(SifError(-0xd613));
+            }
+            core::hint::spin_loop();
+        }
         prussia_kernel::invalid_dcache(dest.as_ptr(), unsafe { dest.as_ptr().add(dest.len()) });
         let n = recv_result();
         if n < 0 {

@@ -448,6 +448,16 @@ pub fn get_other_data(rd: &mut ReceiveData, src: *const u8, dest: *mut u8, size:
         packet_free(other_pkt);
         return Err(SifError(crate::E_PKT_SEND));
     }
-    let _ = sema.wait();
+    // Bounded wait (see `Client::bind`): a lost RDATA reply must
+    // error instead of hanging the caller forever. IOP bulk
+    // replies land in milliseconds; 2 s is generous headroom.
+    let deadline = prussia_kernel::timers::cpu_ticks().wrapping_add(294_912_000);
+    while sema.try_wait().is_err() {
+        if prussia_kernel::timers::cpu_ticks().wrapping_sub(deadline) < 0x8000_0000 {
+            packet_free(other_pkt);
+            return Err(SifError(crate::E_PKT_SEND));
+        }
+        core::hint::spin_loop();
+    }
     Ok(())
 }

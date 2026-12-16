@@ -54,7 +54,13 @@ pub fn reboot_count() -> u32 {
 
 fn bind_with_retry(sid: i32) -> Result<Client> {
     rpc::init()?;
+    // Overall ~2 s budget: normally the first bind succeeds;
+    // the count loop only covers slow server registration.
+    let deadline = prussia_kernel::timers::cpu_ticks().wrapping_add(294_912_000);
     for _ in 0..2000 {
+        if prussia_kernel::timers::cpu_ticks().wrapping_sub(deadline) < 0x8000_0000 {
+            break;
+        }
         match Client::bind(sid) {
             Ok(client) => {
                 if client.server_bound() {

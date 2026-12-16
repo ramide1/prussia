@@ -49,12 +49,16 @@ fn main() -> ! {
     };
     let _ = writeln!(out, "[font] atlas=0x{:x} fb=0x{:x}", atlas_addr, fb.address);
 
-    let display = Display::init(fb, VideoMode::for_console());
+    let video_mode = VideoMode::for_console();
+    let _ = writeln!(out, "[font] mode={}", if video_mode == VideoMode::PAL { "PAL" } else { "NTSC" });
+    let display = Display::init(fb, video_mode);
+    let _ = writeln!(out, "[font] display init done");
 
     let mut packet = Packet::new();
     packet.setup_environment(&fb);
     packet.finish();
     sender.send(&mut packet);
+    let _ = writeln!(out, "[font] env sent");
 
     use prussia_fileio::FileIo;
     let io = match FileIo::init() {
