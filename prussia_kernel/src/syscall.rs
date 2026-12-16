@@ -227,6 +227,8 @@ pub(crate) const NR_I_FLUSH_CACHE: i32 = -0x68;
 pub(crate) const NR_GET_GS_HPARAM: i32 = 0x4c;
 /// `GetGsVParam`
 pub(crate) const NR_GET_GS_VPARAM: i32 = 0x4d;
+/// `_GetGsDxDyOffset`
+pub(crate) const NR_GET_GS_DXDY_OFFSET: i32 = 0x80;
 /// `SetGsHParam`
 pub(crate) const NR_SET_GS_HPARAM: i32 = 0x4e;
 /// `SetGsVParam`
@@ -324,6 +326,48 @@ pub(crate) unsafe fn syscall3(nr: i32, a0: i32, a1: i32, a2: i32) -> i32 {
         out("$24") _, out("$25") _,
         );
     ret
+}
+
+/// Five-argument syscall entry stub (asm below): a real o32
+/// function so the compiler places the fifth argument on the
+/// stack (`sp+16`) exactly as the kernel handlers expect —
+/// placing it from inline asm corrupts the caller's frame or
+/// lands at the wrong offset (verified: BIOS handler TLB-missed
+/// storing through a misread pointer). Signature mirrors the
+/// stub's own o32 frame: `(nr, a0, a1, a2, a3, a4)`.
+extern "C" {
+    fn _syscall5(nr: i32, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> i32;
+}
+
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _syscall5\n",
+    "_syscall5:\n",
+    ".set noreorder\n",
+    "addiu $sp, $sp, -16\n",
+    "sw $gp, 4($sp)\n",
+    "sw $at, 0($sp)\n",
+    "lw $8, 32($sp)\n",
+    "sw $8, 16($sp)\n",
+    "move $3, $4\n",
+    "move $4, $5\n",
+    "move $5, $6\n",
+    "move $6, $7\n",
+    "move $7, $8\n",
+    "syscall\n",
+    "lw $at, 0($sp)\n",
+    "lw $gp, 4($sp)\n",
+    "addiu $sp, $sp, 16\n",
+    "jr $ra\n",
+    "nop\n",
+    ".set reorder\n",
+);
+
+/// Syscall with five arguments; result in `$2` (see `_syscall5`).
+#[inline]
+pub(crate) unsafe fn syscall5(nr: i32, a0: i32, a1: i32, a2: i32, a3: i32, a4: i32) -> i32 {
+    unsafe { _syscall5(nr, a0, a1, a2, a3, a4) }
 }
 
 /// Syscall with four arguments (`$4..$7`); result in `$2`.

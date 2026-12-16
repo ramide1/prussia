@@ -198,6 +198,24 @@ pub fn get_gs_h_param(addr1: *mut u32, addr2: *mut u32, addr3: *mut u32) {
     };
 }
 
+/// Read the GS display offsets for a video mode
+/// (`_GetGsDxDyOffset`, syscall 0x80): the kernel writes the
+/// mode's `dx`/`dy` offsets and `dw`/`dh` display size through
+/// the four pointers (libgs `draw.c` queries this for
+/// non-NTSC/PAL output modes).
+pub fn get_gs_dxdy_offset(mode: i32, dx: *mut i32, dy: *mut i32, dw: *mut i32, dh: *mut i32) {
+    unsafe {
+        syscall5(
+            NR_GET_GS_DXDY_OFFSET,
+            mode,
+            dx as i32,
+            dy as i32,
+            dw as i32,
+            dh as i32,
+        )
+    };
+}
+
 /// Write GS horizontal parameters (`SetGsHParam`).
 pub fn set_gs_h_param(addr1: *mut u32, addr2: *mut u32, addr3: *mut u32, addr4: *mut u32) {
     unsafe {
