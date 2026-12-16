@@ -280,7 +280,9 @@ impl FileIo {
                         break;
                     }
                 }
-                Err(e) => return Err(e),
+                // A timed-out bind (lost reply; see
+                // `Client::bind`) retries like an unbound one.
+                Err(_) => continue,
             }
         }
         let client = match client {

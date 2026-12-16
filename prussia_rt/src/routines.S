@@ -130,28 +130,31 @@ _write_pcr1:
 	mtpc	$4, 1
 
 
-# Read a u64 atomically. Rust would make two reads, but this would just be the truncated bottom
-# half. This method is always correct though.
+# Read a u64 atomically. In mips32 mode GAS would expand a plain `ld`
+# into an lw pair (and the original mask/shift dance then discarded the
+# high half), so select mips64 explicitly to emit one real `ld` into the
+# even/odd return pair $2/$3 (o32 u64 return: lo=$2, hi=$3).
 # $4 (a0) = address.
 .global _read_u64
 _read_u64:
-	nor	$8, $0, $0		# Create a 64-bit all-ones mask in $t0.
-	dsrl32	$8, 0			# Turn it into 32-bit.
-	ld	$2, 0($4)		# Load from memory into $v0.
-	move	$3, $2			# Copy into $v1.
-	and	$2, $8			# Return lowest word in $v0.
-	dsrl32	$3, 0			# Return highest word in $v1.
+	.set mips64
+	ld	$2, 0($4)
+	.set mips32
 	jr	$ra			# And return to caller.
 	nop
 
-# Write a u64 atomically. Rust would make two writes, but this would probably confuse the device
-# we are writing to. This method is always correct though.
-# $4 (a0) = address.
-# $5 (a1) = value (lower 32 bits).
-# $6 (a2) = value (upper 32 bits).
+# Write a u64 atomically as ONE doubleword store. This matters for
+# device registers such as the GS privileged set, which ps2sdk and the
+# kernel always access with a single `sd`; two 32-bit stores (which is
+# what GAS expands `sd` to in mips32 mode, and what LLVM emits for a
+# volatile u64 store on this target) are not equivalent on hardware.
+# Argument layout (o32): $4 = address, then the u64 value in the next
+# even/odd pair, i.e. $6 = low bits, $7 = high bits ($5 is the o32
+# alignment gap for a 64-bit argument after one 32-bit argument).
 .global _write_u64
 _write_u64:
-	dsll32	$6, 0			# upper <<= 32
-	or	$5, $6			# lower |= upper
+	.set mips64
+	sd	$6, 0($4)
+	.set mips32
 	jr	$ra
-	sd	$6, 0($4)		# *address = lower
+	nop

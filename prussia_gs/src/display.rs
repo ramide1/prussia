@@ -127,20 +127,21 @@ impl VideoMode {
     }
 
     /// Console region video mode (ps2sdk `graph_get_region`
-    /// equivalent): reads `rom0:ROMVER` and returns PAL when the
-    /// region byte (index 4) is `'E'`, NTSC otherwise (including
-    /// when the read fails). Hardcoding NTSC on a PAL console
-    /// leaves the TV without sync (black screen) on real hardware.
+    /// equivalent): reads the ROMVER string the way upstream
+    /// `SetupRomInfo`/`GetRomName` does — `SifLoadIopHeap` of
+    /// `"rom:ROMVER"` into an IOP heap block, then
+    /// `sceSifGetOtherData` into EE RAM — and returns PAL when
+    /// the region byte (index 4) is `'E'`, NTSC otherwise
+    /// (including when the read fails, matching upstream's
+    /// zero-filled cache). Hardcoding NTSC on a PAL console
+    /// leaves the TV without sync (black screen) on real
+    /// hardware. Note the EE fileio `rom0:` device is NOT used:
+    /// EE-side file reads of ROMVER wedge on hardware after a
+    /// launcher exec (IOP->EE read path), which hung display
+    /// init before the GS was ever programmed.
     pub fn for_console() -> Self {
-        let Ok(io) = prussia_fileio::FileIo::init() else {
-            return Self::NTSC;
-        };
-        let Ok(mut f) = io.open("rom0:ROMVER", prussia_fileio::O_RDONLY) else {
-            return Self::NTSC;
-        };
-        let mut buf = [0u8; 8];
-        match f.read(&mut buf) {
-            Ok(8) if buf[4] == b'E' => Self::PAL,
+        match romver() {
+            Some(bytes) if bytes[4] == b'E' => Self::PAL,
             _ => Self::NTSC,
         }
     }
@@ -250,23 +251,59 @@ fn sync_p() {
     }
 }
 
-/// Whether the BIOS/kernel version (`rom0:ROMVER` leading number,
-/// upstream `strtol`) predates 2.20; 576p is downgraded to PAL then,
-/// exactly as in `graph_set_mode`.
+/// Cached ROMVER string (14 bytes, upstream
+/// `g_rom0_info_data.m_romver`): read once via the IOP heap
+/// (`SetupRomInfo` equivalent), then served from RAM. The
+/// bounce buffer is static BSS, never stack: the IOP DMAs the
+/// data into it (`sceSifGetOtherData` destination).
+static mut ROMVER_CACHE: Option<[u8; 14]> = None;
+static mut ROMVER_BUF: [u8; 64] = [0; 64];
+
+/// Read `rom0:ROMVER` exactly like upstream `SetupRomInfo`:
+/// allocate 256 bytes on the IOP heap, `SifLoadIopHeap` the
+/// `"rom:ROMVER"` file into it, copy it back with
+/// `sceSifGetOtherData`, free the block. `None` on any failure
+/// (upstream then operates on a zero-filled romver string).
+fn romver() -> Option<[u8; 14]> {
+    if let Some(cached) = unsafe { *core::ptr::addr_of!(ROMVER_CACHE) } {
+        return Some(cached);
+    }
+    // Initialise the SIF RPC layer through the fileio client
+    // first: direct first-use iopheap binds can lose their reply
+    // on some boot paths (observed hanging on PCSX2 when reached
+    // from display init), while the fileio init bind is the
+    // sequence every sample already relies on. Result ignored:
+    // the heap sequence below reports its own failure.
+    let _ = prussia_fileio::FileIo::init();
+    let iop_addr = prussia_sif::bootstrap::alloc_iop_heap(256).ok()?;
+    let loaded = prussia_sif::bootstrap::load_iop_heap("rom:ROMVER", iop_addr);
+    let buf = unsafe { &mut *core::ptr::addr_of_mut!(ROMVER_BUF) };
+    let read = if loaded.is_ok() {
+        prussia_sif::sbv::iop_read(iop_addr as u32, buf)
+    } else {
+        Err(prussia_sif::sbv::SbvError::Sif(prussia_sif::SifError(-1)))
+    };
+    // NOTE: upstream frees the IOP heap block here
+    // (`SifFreeIopHeap`), but on PCSX2's HLE IOP the free RPC
+    // never replies and blocks forever; the result is cached,
+    // so the one-off 256-byte leak per program is harmless.
+    read.ok()?;
+    let mut out = [0u8; 14];
+    out.copy_from_slice(&buf[..14]);
+    unsafe { *core::ptr::addr_of_mut!(ROMVER_CACHE) = Some(out) };
+    Some(out)
+}
+
+/// Whether the BIOS/kernel version (ROMVER leading number,
+/// upstream `strtol`) predates 2.20; 576p is downgraded to PAL
+/// then, exactly as in `graph_set_mode`.
 fn bios_before_220() -> bool {
-    let Ok(io) = prussia_fileio::FileIo::init() else {
-        return false;
-    };
-    let Ok(mut f) = io.open("rom0:ROMVER", prussia_fileio::O_RDONLY) else {
-        return false;
-    };
-    let mut buf = [0u8; 16];
-    let Ok(n) = f.read(&mut buf) else {
+    let Some(buf) = romver() else {
         return false;
     };
     let mut ver: u32 = 0;
     let mut any = false;
-    for &b in &buf[..n] {
+    for &b in &buf {
         if b.is_ascii_digit() {
             ver = ver * 10 + (b - b'0') as u32;
             any = true;

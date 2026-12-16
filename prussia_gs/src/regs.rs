@@ -1,7 +1,7 @@
 //! GS privileged registers and bit-field setters.
 //! Addresses/macros ported from ps2sdk `gs_privileged.h` (AFL 2.0).
 
-use core::ptr;
+use prussia_rt::atomic;
 
 /// PMODE register.
 pub const REG_PMODE: usize = 0x1200_0000;
@@ -19,13 +19,21 @@ pub const REG_BGCOLOR: usize = 0x1200_00E0;
 pub const REG_CSR: usize = 0x1200_1000;
 
 /// Read a 64-bit GS privileged register.
+///
+/// Goes through `prussia_rt::atomic::read_u64` (a single `ld` in
+/// `routines.S`): the upstream graph library and the kernel both
+/// access these registers with one 64-bit load/store, while a plain
+/// volatile u64 access on this mips32/o32 target compiles to two
+/// 32-bit halves — a sequence PCSX2 tolerates but real GS hardware
+/// is not documented to accept for the privileged register file.
 pub fn read_reg(addr: usize) -> u64 {
-    unsafe { ptr::read_volatile(addr as *const u64) }
+    atomic::read_u64(addr)
 }
 
-/// Write a 64-bit GS privileged register.
+/// Write a 64-bit GS privileged register (single `sd`; see
+/// [`read_reg`]).
 pub fn write_reg(addr: usize, val: u64) {
-    unsafe { ptr::write_volatile(addr as *mut u64, val) }
+    atomic::write_u64(addr, val);
 }
 
 /// `GS_SET_PMODE(en1, en2, mmod, amod, slbg, alp)` (crtmd always 1).

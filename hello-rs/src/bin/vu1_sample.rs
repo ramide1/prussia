@@ -89,7 +89,14 @@ fn main() -> ! {
         psm: Psm::Ps32,
     };
     let _ = writeln!(out, "[vu1] tex=0x{:x} fb=0x{:x}", tex_addr, fb.address);
-    let display = Display::init(fb, VideoMode::for_console());
+    let video_mode = VideoMode::for_console();
+    let _ = writeln!(
+        out,
+        "[vu1] mode={}",
+        if video_mode == VideoMode::PAL { "PAL" } else { "NTSC" }
+    );
+    let display = Display::init(fb, video_mode);
+    let _ = writeln!(out, "[vu1] display init done");
 
     let mut packet = Packet::new();
     packet.setup_environment(&fb);

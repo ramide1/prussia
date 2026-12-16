@@ -325,7 +325,21 @@ impl Client {
             packet_free(bind as *mut u8);
             return Err(SifError(E_PKT_SEND));
         }
-        let _ = sema.wait();
+        // Bounded wait: a lost RPC_END reply (observed on PCSX2
+        // HLE boot paths, timing-dependent) must not hang the
+        // caller forever — `bind_with_retry` callers rebind.
+        // A bind reply is immediate (the IOP SIFRPC server
+        // answers synchronously), so spin-poll the signalling
+        // semaphore for a bounded tick window instead of
+        // sleeping (SleepThread quanta are far too coarse here).
+        let deadline = prussia_kernel::timers::cpu_ticks().wrapping_add(29_491_200); // ~200 ms @147.456 MHz
+        while sema.try_wait().is_err() {
+            if prussia_kernel::timers::cpu_ticks().wrapping_sub(deadline) < 0x8000_0000 {
+                packet_free(bind as *mut u8);
+                return Err(SifError(E_RPC_BIND));
+            }
+            core::hint::spin_loop();
+        }
         Ok(client)
     }
 

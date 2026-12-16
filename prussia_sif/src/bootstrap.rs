@@ -55,9 +55,15 @@ pub fn reboot_count() -> u32 {
 fn bind_with_retry(sid: i32) -> Result<Client> {
     rpc::init()?;
     for _ in 0..2000 {
-        let client = Client::bind(sid)?;
-        if client.server_bound() {
-            return Ok(client);
+        match Client::bind(sid) {
+            Ok(client) => {
+                if client.server_bound() {
+                    return Ok(client);
+                }
+            }
+            // A timed-out bind (lost reply) retries like an
+            // unbound one instead of aborting the whole init.
+            Err(_) => continue,
         }
     }
     Err(SifError(E_RPC_BIND))
@@ -287,6 +293,35 @@ pub fn alloc_iop_heap(size: usize) -> Result<usize> {
     } else {
         Ok(arg as u32 as usize)
     }
+}
+
+/// Load an IOP-side file into IOP heap memory (`SifLoadIopHeap`,
+/// iopheap RPC fno 3): the IOP reads `path` (e.g. `"rom:ROMVER"`)
+/// and copies it to the previously allocated heap block at
+/// `addr`. Returns the RPC result (0 on success upstream).
+pub fn load_iop_heap(path: &str, addr: usize) -> Result<i32> {
+    #[repr(C, align(16))]
+    struct LoadHeapArg {
+        p: i32, // addr before, result after
+        path: [u8; 252],
+    }
+    let client = iopheap_client()?;
+    let mut arg = LoadHeapArg {
+        p: addr as i32,
+        path: [0; 252],
+    };
+    copy_bytes(&mut arg.path, path.as_bytes());
+    let send = unsafe {
+        core::slice::from_raw_parts(
+            &arg as *const LoadHeapArg as *const u8,
+            core::mem::size_of::<LoadHeapArg>(),
+        )
+    };
+    let recv = unsafe {
+        core::slice::from_raw_parts_mut(&mut arg.p as *mut i32 as *mut u8, 4)
+    };
+    client.call(3, send, recv)?;
+    Ok(arg.p)
 }
 
 /// Free IOP heap memory (`SifFreeIopHeap`).

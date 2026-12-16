@@ -305,10 +305,13 @@ What remains is hardware-gated:
 - **Hardware verification campaign (final gate)**: run the sample chains
   on a real PS2 (OPL/USB) so IOP entry points actually execute; PCSX2
   evidence so far is mostly build + load. Known open HW issues: display
-  black-screen on the test slim (register-readback discriminator
-  `HW_T28` built and on the pendrive, run pending: single end-of-run
-  mc0 flush + on-screen hex readout, after `HW_T27`'s per-line
-  flushes never landed a file) and SIF2 IOP-to-EE reads after
+  black-screen on the test slim (static diff vs ps2sdk HEAD found
+  and fixed 32-bit GS register accesses where upstream uses single
+  64-bit stores, broken `ld`/`sd` stub helpers, an EE-fileio
+  `rom0:ROMVER` hang before display init (now the upstream SIF
+  heap read), and an unbounded SIF bind wait; `HW_T28` rebuilt
+  with the fixes (single end-of-run mc0 flush + on-screen hex
+  readout), HW confirmation run pending) and SIF2 IOP-to-EE reads after
   uLaunchELF launch (confirmed again by `HW_T26` hanging on a
   `rom0:ROMVER` read; writes/flushes work).
 - **Remaining IOP ports** (all runtime-blocked on today's test setup —
