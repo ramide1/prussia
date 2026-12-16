@@ -1723,6 +1723,75 @@ core::arch::global_asm!(
     ".word 0, 0\n",
 );
 
+/// `flash_info_t` (fls.h): DEV9 expansion-bay flash geometry.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct FlashInfo {
+    /// Device ID byte.
+    pub id: u32,
+    /// Capacity in Mbit.
+    pub mbits: u32,
+    /// Bytes per page.
+    pub page_bytes: u32,
+    /// Pages per block.
+    pub block_pages: u32,
+    /// Total blocks.
+    pub blocks: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<FlashInfo>() == 20);
+
+#[cfg(feature = "extflash-imports")]
+extern "C" {
+    /// `flash_detect` (fls ordinal 4).
+    pub fn flash_detect() -> i32;
+    /// `flash_get_info` (fls ordinal 6).
+    pub fn flash_get_info(info: *mut FlashInfo) -> i32;
+    /// `flash_page_erase` (fls ordinal 7).
+    pub fn flash_page_erase(info: *const FlashInfo, page: u32) -> i32;
+    /// `flash_page_read` (fls ordinal 8).
+    pub fn flash_page_read(info: *const FlashInfo, page: u32, count: u32, buf: *mut c_void) -> i32;
+    /// `flash_page_write` (fls ordinal 9).
+    pub fn flash_page_write(info: *const FlashInfo, page: u32, buf: *const c_void) -> i32;
+}
+
+// fls import table (version 1.1): detect=4, get_info=6,
+// page_erase=7, page_read=8, page_write=9 (device_reset=5
+// unused by consumers so far).
+#[cfg(feature = "extflash-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_fls\n",
+    "_imp_fls:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"fls\\0\\0\\0\\0\\0\"\n",
+    ".globl flash_detect\n",
+    "flash_detect:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl flash_get_info\n",
+    "flash_get_info:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl flash_page_erase\n",
+    "flash_page_erase:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl flash_page_read\n",
+    "flash_page_read:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".globl flash_page_write\n",
+    "flash_page_write:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".word 0, 0\n",
+);
+
 /// Block device (`struct block_device` in bdm.h).
 #[repr(C)]
 pub struct BlockDevice {

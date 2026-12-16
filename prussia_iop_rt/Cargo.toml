@@ -29,6 +29,11 @@ cdvdman-imports = []
 # secrman provider crate itself can link this runtime
 # without duplicate symbols.
 secrman-imports = []
+# The fls (extflash) import table (flash_* functions) for
+# consumers such as xfromman. Off by default so the extflash
+# provider crate itself can link this runtime without
+# duplicate symbols.
+extflash-imports = []
 # The bdm import table for consumers such as bdmfs_fatfs/usbhdfsd.
 # Off by default so the bdm provider crate itself can link this
 # runtime without duplicate symbols.

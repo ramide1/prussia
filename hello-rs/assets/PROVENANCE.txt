@@ -104,6 +104,7 @@ tasks/iop-variants-inventory-v319.md for exact upstream deltas):
 - mcman1300-rs.irx      : mcman feature mcman1300 (export table v1.1)
 - mcman2000-rs.irx      : mcman feature mcman2000 (rsio2man flavor; same code)
 - vmcman-rs.irx         : Rust-built IOP vmcman (prussia_iop_mcman --features vmcman: BUILDING_VMCMAN flavor - iomanX file backing for page ops, "vmc" FSEXT device with mount/umount/rename ext ops, no export-table registration, no secrman/SIO2 init; deviation: backing mount sets `mounted` (upstream ps2sdk never does, so its validate always fails))
+- xfromman-rs.irx       : Rust-built IOP xfromman (prussia_iop_mcman --features xfromman: BUILDING_XFROMMAN flavor - page ops over DEV9 flash via extflash/fls imports, plain "xfrom" ioman device, xfromman v2.3 export table with non-XMCMAN layout; runtime needs real X-Flash hardware)
 - mcserv1300-rs.irx     : mcserv feature mcserv1300 (old fno range only)
 - sio2man-nano-rs.irx   : sio2man feature nano (helper exports _retonly)
 - usbd-mini-rs.irx      : usbd feature mini (zeroed config, 2 KiB stacks)

@@ -316,10 +316,10 @@ What remains is hardware-gated:
   `rom0:ROMVER` read; writes/flushes work).
 - **Remaining IOP ports** (all runtime-blocked on today's test setup —
   slim SCPH-70012, no Ethernet cable, no DEV9 modem, no internal HDD,
-  no AN986 adapter): `xfromman` (needs the FLS flash backend +
-  X-Flash hardware absent on the test console — every other
-  upstream IOP module, `vmcman` included, is now ported at
-  least at load level). `netfs`, `smbman`
+  no AN986 adapter): nothing — every upstream IOP module,
+  `vmcman` and `xfromman` included, is now ported at least at
+  load level (xfromman runtime needs X-Flash hardware absent
+  on the test console). `netfs`, `smbman`
   and `spduart` are ported at load level; their runtime paths need a
   LAN cable / DEV9 modem respectively.
   Runtime verification of already-ported drivers (USB classes,

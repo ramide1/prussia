@@ -29,9 +29,14 @@ dongleman = []
 # no secrman/SIO2 init. Mutually exclusive with dongleman in
 # practice (cfg priority gives vmcman the backing/detect paths).
 vmcman = []
+# xfromman flavor (BUILDING_XFROMMAN): page ops over the DEV9
+# expansion-bay flash via the extflash (fls) driver, plain
+# "xfrom" ioman device, xfromman v2.3 export table (non-XMCMAN
+# entry layout). Runtime needs real X-Flash hardware.
+xfromman = []
 
 [dependencies]
-prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports", "cdvdman-imports", "secrman-imports"] }
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["sio2-imports", "cdvdman-imports", "secrman-imports", "extflash-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
 panic-halt = "0.2"
 

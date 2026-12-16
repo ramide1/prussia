@@ -44,7 +44,14 @@
 //! never sets `cardinfo.mounted`, so its backing validate
 //! always fails after mount (ps2sdk vmcman cannot mount);
 //! here a successful mount sets it (OPL-fork behaviour).
-//! `xfromman` remains unbuilt (needs the FLS flash backend).
+//! The `xfromman` cargo feature builds the upstream
+//! `BUILDING_XFROMMAN` flavor (module name `xfromman`, xfromman
+//! v2.3 export table with the non-XMCMAN entry layout): page
+//! ops route to the DEV9 flash via the extflash (`fls`) driver
+//! port, the device registers as plain ioman `xfrom`, card
+//! detection is PS2-only through the flash superblock read.
+//! Runtime needs real X-Flash hardware (absent on slim
+//! SCPH-70012); load-level equivalence is the evidence here.
 //!
 //! //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o mcman.irx
@@ -66,12 +73,26 @@ use prussia_iop_rt::imports::{
 };
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_REMOVABLE_END, MODULE_RESIDENT_END};
 
-#[cfg(feature = "vmcman")]
+#[cfg(feature = "xfromman")]
+irx_id!("xfromman", 2, 11);
+#[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
 irx_id!("vmcman", 2, 11);
-#[cfg(all(feature = "dongleman", not(feature = "vmcman")))]
+#[cfg(all(feature = "dongleman", not(feature = "vmcman"), not(feature = "xfromman")))]
 irx_id!("dongleman", 2, 11);
-#[cfg(all(not(feature = "dongleman"), not(feature = "vmcman")))]
+#[cfg(all(not(feature = "dongleman"), not(feature = "vmcman"), not(feature = "xfromman")))]
 irx_id!("mcman", 2, 11);
+
+/// `dev9_flash_info` (mcsio2.c XFROMMAN): cached flash geometry
+/// from the extflash driver.
+#[cfg(feature = "xfromman")]
+static mut FLASH_INFO: prussia_iop_rt::imports::FlashInfo =
+    prussia_iop_rt::imports::FlashInfo {
+        id: 0,
+        mbits: 0,
+        page_bytes: 0,
+        block_pages: 0,
+        blocks: 0,
+    };
 
 /// Slot-count bound for port/slot validation (`MCMAN_MAXSLOT`):
 /// 4 on XMCMAN/dongleman, 10 on VMCMAN.
@@ -201,8 +222,8 @@ fn detectcard(port: i32, slot: i32) -> i32 {
     if !(0..4).contains(&port) || !(0..SLOT_LIMIT).contains(&slot) {
         return RES_FAIL_DETECT;
     }
-    // VMCMAN upstream: PS2-only probe (no PS1/PDA/auth paths).
-    #[cfg(feature = "vmcman")]
+    // VMCMAN/XFROMMAN upstream: PS2-only probe (no PS1/PDA/auth paths).
+    #[cfg(any(feature = "vmcman", feature = "xfromman"))]
     {
         let r = probe_ps2_card2(port, slot);
         if r >= -9 {
@@ -286,8 +307,9 @@ pub extern "C" fn McEraseBlock2(
 }
 
 /// `McEraseBlock` (export 17, non-XMCMAN spelling used by the
-/// mcman1300 table): same implementation as `McEraseBlock2`.
-#[cfg(feature = "mcman1300")]
+/// mcman1300 and xfromman tables): same implementation as
+/// `McEraseBlock2`.
+#[cfg(any(feature = "mcman1300", feature = "xfromman"))]
 #[no_mangle]
 pub extern "C" fn McEraseBlock(
     port: i32,
@@ -1216,8 +1238,15 @@ const RES_FAIL_REPLACE: i32 = -8;
 
 /// `mcman_cardchanged` (probe command 0).
 fn card_changed(port: i32, slot: i32) -> i32 {
+    // XFROMMAN upstream: no SIO2 command; always reports
+    // unchanged (`sceMcResSucceed` fallthrough).
+    #[cfg(feature = "xfromman")]
+    {
+        let _ = (port, slot);
+        return RES_SUCCEED;
+    }
     // VMCMAN upstream: no SIO2 command; always reports changed.
-    #[cfg(feature = "vmcman")]
+    #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
     {
         let _ = (port, slot);
         return RES_CHANGED_CARD;
@@ -1280,7 +1309,7 @@ fn stat_ok() -> bool {
 /// cached format flag. VMCMAN upstream branch: consult the
 /// cached format, probe if unknown, re-check.
 fn probe_ps2_card2(port: i32, slot: i32) -> i32 {
-    #[cfg(feature = "vmcman")]
+    #[cfg(any(feature = "vmcman", feature = "xfromman"))]
     {
         if McGetFormat(port, slot) == 0 {
             let _ = probe_ps2_card_auth(port, slot);
@@ -1427,7 +1456,36 @@ fn mc_get_card_spec(
     cardsize: *mut i32,
     flags: *mut u8,
 ) -> i32 {
-    #[cfg(feature = "vmcman")]
+    // XFROMMAN upstream: geometry from the flash driver
+    // (512-byte pages hardcoded, flags 0x22|CF_BAD_BLOCK,
+    // CF_USE_ECC when the device page is larger).
+    #[cfg(feature = "xfromman")]
+    {
+        let info = core::ptr::addr_of_mut!(FLASH_INFO);
+        unsafe { prussia_iop_rt::imports::flash_get_info(info) };
+        let (page_bytes, block_pages, blocks) =
+            unsafe { ((*info).page_bytes, (*info).block_pages, (*info).blocks) };
+        unsafe {
+            if !pagesize.is_null() {
+                *pagesize = 512;
+            }
+            if !blocksize.is_null() {
+                *blocksize = block_pages as u16;
+            }
+            if !cardsize.is_null() {
+                *cardsize = (blocks * block_pages) as i32;
+            }
+            if !flags.is_null() {
+                let mut fl = 0x22u8 | CF_BAD_BLOCK;
+                if page_bytes != 512 {
+                    fl |= CF_USE_ECC;
+                }
+                *flags = fl;
+            }
+        }
+        return RES_SUCCEED;
+    }
+    #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
     {
         return if backing_getcardspec(port, slot, pagesize, blocksize, cardsize, flags) != 0 {
             RES_FAIL_DETECT2
@@ -1481,7 +1539,33 @@ fn mc_read_page(
     buf: *mut u8,
     eccbuf: *mut u8,
 ) -> i32 {
-    #[cfg(feature = "vmcman")]
+    // XFROMMAN upstream: one flash page read into a 528-byte
+    // stack buffer, split into data (512) + spare (16).
+    #[cfg(feature = "xfromman")]
+    {
+        let mut page_buf = [0u8; 528];
+        let r = unsafe {
+            prussia_iop_rt::imports::flash_page_read(
+                core::ptr::addr_of!(FLASH_INFO),
+                page as u32,
+                1,
+                page_buf.as_mut_ptr() as *mut c_void,
+            )
+        };
+        if r == 0 {
+            unsafe {
+                if !buf.is_null() {
+                    core::ptr::copy_nonoverlapping(page_buf.as_ptr(), buf, 512);
+                }
+                if !eccbuf.is_null() {
+                    core::ptr::copy_nonoverlapping(page_buf.as_ptr().add(512), eccbuf, 16);
+                }
+            }
+            return RES_SUCCEED;
+        }
+        return RES_CHANGED_CARD;
+    }
+    #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
     {
         return if backing_read(port, slot, page, buf, eccbuf) == 0 {
             RES_SUCCEED
@@ -1573,7 +1657,39 @@ fn mc_write_page(
     pagebuf: *const u8,
     eccbuf: *const u8,
 ) -> i32 {
-    #[cfg(feature = "vmcman")]
+    // XFROMMAN upstream: compose the 528-byte page buffer
+    // (data + spare), write it with the 5-retry loop.
+    #[cfg(feature = "xfromman")]
+    {
+        let mut page_buf = [0u8; 528];
+        unsafe {
+            if !pagebuf.is_null() {
+                core::ptr::copy_nonoverlapping(pagebuf, page_buf.as_mut_ptr(), 512);
+            }
+            if !eccbuf.is_null() {
+                core::ptr::copy_nonoverlapping(eccbuf, page_buf.as_mut_ptr().add(512), 16);
+            }
+        }
+        let mut retries = 0;
+        loop {
+            let r = unsafe {
+                prussia_iop_rt::imports::flash_page_write(
+                    core::ptr::addr_of!(FLASH_INFO),
+                    page as u32,
+                    page_buf.as_ptr() as *const c_void,
+                )
+            };
+            if r == 0 {
+                return RES_SUCCEED;
+            }
+            retries += 1;
+            if retries >= 5 {
+                break;
+            }
+        }
+        return RES_FAIL_REPLACE;
+    }
+    #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
     {
         let mut retries = 0;
         loop {
@@ -1684,12 +1800,27 @@ fn mc_erase_block(
     let page = block * blocksize;
     // VMCMAN: backing erase replaces the SIO2 erase command
     // (upstream branch inside the same 5-retry loop).
-    #[cfg(feature = "vmcman")]
+    #[cfg(any(feature = "vmcman", feature = "xfromman"))]
     {
         let mut retries = 0;
         loop {
-            if backing_erase(port, slot, page) == 0 {
-                break;
+            #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
+            {
+                if backing_erase(port, slot, page) == 0 {
+                    break;
+                }
+            }
+            #[cfg(feature = "xfromman")]
+            {
+                let r = unsafe {
+                    prussia_iop_rt::imports::flash_page_erase(
+                        core::ptr::addr_of!(FLASH_INFO),
+                        page as u32,
+                    )
+                };
+                if r == 0 {
+                    break;
+                }
             }
             retries += 1;
             if retries >= 5 {
@@ -1747,9 +1878,9 @@ fn mc_erase_block(
             pg += 1;
         }
     }
-    // VMCMAN: upstream returns success here (no 0x01 program
-    // command; the backing erase already wrote the pattern).
-    #[cfg(feature = "vmcman")]
+    // VMCMAN/XFROMMAN: upstream returns success here (no 0x01
+    // program command; the backing/flash erase already ran).
+    #[cfg(any(feature = "vmcman", feature = "xfromman"))]
     {
         return RES_SUCCEED;
     }
@@ -1895,9 +2026,20 @@ fn mc_read_ps1_pda_card(port: i32, slot: i32, page: i32, buf: *mut u8) -> i32 {
 
 /// `mcman_initPS2com`: set up the PS2 packet template and
 /// register the secrman command/dev-id handlers. Empty on
-/// VMCMAN (upstream guard excludes the whole body).
+/// VMCMAN; XFROMMAN instead detects/queries the DEV9 flash
+/// (upstream guards).
 fn init_ps2_com() {
-    #[cfg(feature = "vmcman")]
+    #[cfg(feature = "xfromman")]
+    {
+        unsafe {
+            prussia_iop_rt::imports::flash_detect();
+            prussia_iop_rt::imports::flash_get_info(
+                core::ptr::addr_of_mut!(FLASH_INFO),
+            );
+        }
+        return;
+    }
+    #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
     {
         return;
     }
@@ -7988,10 +8130,11 @@ fn probe_ps2_card_auth(port: i32, slot: i32) -> i32 {
             return RES_SUCCEED;
         }
     }
-    // VMCMAN upstream: auth reset/challenge and both terminator
-    // commands are compiled out; fall through to clear_cache +
-    // set_dev_infos (which reads the backing superblock).
-    #[cfg(not(feature = "vmcman"))]
+    // VMCMAN/XFROMMAN upstream: auth reset/challenge and both
+    // terminator commands are compiled out; fall through to
+    // clear_cache + set_dev_infos (which reads the backing /
+    // flash superblock).
+    #[cfg(not(any(feature = "vmcman", feature = "xfromman")))]
     {
     if reset_auth(port, slot) != RES_SUCCEED {
         return RES_FAIL_RESET_AUTH;
@@ -8017,9 +8160,9 @@ fn probe_ps2_card_auth(port: i32, slot: i32) -> i32 {
     if retries >= 5 {
         return RES_FAIL_DETECT;
     }
-    } // cfg(not(vmcman)) auth + terminator-get
+    } // cfg(not(any(vmcman,xfromman))) auth + terminator-get
     let _ = clear_cache(port, slot);
-    #[cfg(not(feature = "vmcman"))]
+    #[cfg(not(any(feature = "vmcman", feature = "xfromman")))]
     {
     let p = out_dma_buf();
     sio2packet_add(port, slot, -1, core::ptr::null());
@@ -8039,7 +8182,7 @@ fn probe_ps2_card_auth(port: i32, slot: i32) -> i32 {
     if retries >= 5 {
         return RES_FAIL_DETECT2;
     }
-    } // cfg(not(vmcman)) terminator-set
+    } // cfg(not(any(vmcman,xfromman))) terminator-set
     r = set_dev_infos(port, slot);
     if r == 0 {
         return RES_CHANGED_CARD;
@@ -8107,8 +8250,8 @@ fn detectcard2(port: i32, slot: i32) -> i32 {
     if !valid_card(port, slot) {
         return RES_FAIL_DETECT;
     }
-    // VMCMAN upstream: PS2-only authenticated-record probe.
-    #[cfg(feature = "vmcman")]
+    // VMCMAN/XFROMMAN upstream: PS2-only authenticated-record probe.
+    #[cfg(any(feature = "vmcman", feature = "xfromman"))]
     {
         let r = probe_ps2_card_auth(port, slot);
         if r >= -9 {
@@ -8943,15 +9086,22 @@ extern "C" fn modload_cb(filename: *const u8, port: *mut i32, slot: *mut i32) ->
 }
 
 /// `mcman_unit2card`. VMCMAN upstream: port always 0, slot is
-/// the low unit bits masked by `MCMAN_MAXSLOT - 1` (= 9).
+/// the low unit bits masked by `MCMAN_MAXSLOT - 1` (= 9);
+/// XFROMMAN upstream: port and slot always 0.
 fn unit2card(unit: u32) {
     unsafe {
-        #[cfg(feature = "vmcman")]
+        #[cfg(feature = "xfromman")]
+        {
+            let _ = unit;
+            *mc_port_ptr() = 0;
+            *mc_slot_ptr() = 0;
+        }
+        #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
         {
             *mc_port_ptr() = 0;
             *mc_slot_ptr() = (unit & 9) as i32;
         }
-        #[cfg(not(feature = "vmcman"))]
+        #[cfg(not(any(feature = "vmcman", feature = "xfromman")))]
         {
             *mc_port_ptr() = (unit & 1) as i32;
             *mc_slot_ptr() = ((unit >> 1) & 3) as i32;
@@ -9231,6 +9381,17 @@ static mut MCDEV: IopDevice = IopDevice {
     ops: &MC_OPS,
 };
 
+/// XFROMMAN device (`mcdev.c` XFROMMAN descriptor): plain
+/// ioman ops (no FSEXT), shared with the `mc` device.
+#[cfg(feature = "xfromman")]
+static mut XFROMDEV: IopDevice = IopDevice {
+    name: b"xfrom\0".as_ptr(),
+    device_type: IOP_DT_FS,
+    version: 1,
+    desc: b"External flash rom\0".as_ptr(),
+    ops: &MC_OPS,
+};
+
 // ============================================================
 // VMCMAN extended device (mcdev.c with
 // MCMAN_ENABLE_EXTENDED_DEV_OPS): the "vmc" FSEXT device.
@@ -9502,7 +9663,7 @@ static mut VMCDEV: IopDevice = IopDevice {
 /// `vmc` FSEXT device is deleted-then-added via iomanX.
 #[inline(never)]
 fn init_dev() -> i32 {
-    #[cfg(not(feature = "vmcman"))]
+    #[cfg(not(any(feature = "vmcman", feature = "xfromman")))]
     {
         unsafe {
             prussia_iop_rt::imports::SetCheckKelfPathCallback(Some(modload_cb));
@@ -9513,7 +9674,15 @@ fn init_dev() -> i32 {
             return 1;
         }
     }
-    #[cfg(feature = "vmcman")]
+    #[cfg(feature = "xfromman")]
+    {
+        let _ = prussia_iop_kernel::ioman::remove_driver(b"xfrom");
+        if unsafe { prussia_iop_kernel::ioman::add_driver(&XFROMDEV) }.is_err() {
+            let _ = McCloseAll();
+            return 1;
+        }
+    }
+    #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
     {
         let _ = prussia_iop_kernel::ioman::remove_driver(b"vmc");
         if unsafe { prussia_iop_kernel::ioman::add_ext_driver(&VMCDEV) }.is_err() {
@@ -9540,9 +9709,11 @@ fn init_dev() -> i32 {
 #[inline(never)]
 fn deinit_dev() {
     io_wait();
-    #[cfg(feature = "vmcman")]
+    #[cfg(feature = "xfromman")]
+    let _ = prussia_iop_kernel::ioman::remove_driver(b"xfrom");
+    #[cfg(all(feature = "vmcman", not(feature = "xfromman")))]
     let _ = prussia_iop_kernel::ioman::remove_driver(b"vmc");
-    #[cfg(not(feature = "vmcman"))]
+    #[cfg(not(any(feature = "vmcman", feature = "xfromman")))]
     let _ = prussia_iop_kernel::ioman::remove_driver(b"mc");
 }
 
@@ -9550,10 +9721,11 @@ fn deinit_dev() {
 fn deinit_ps1_pda_com() {}
 
 /// `mcman_deinitPS2com`: deregister the secrman handlers.
-/// No-op on VMCMAN (upstream guard; handlers never registered).
+/// No-op on VMCMAN/XFROMMAN (upstream guard; handlers never
+/// registered).
 #[inline(never)]
 fn deinit_ps2_com() {
-    #[cfg(not(feature = "vmcman"))]
+    #[cfg(not(any(feature = "vmcman", feature = "xfromman")))]
     unsafe {
         SecrSetMcCommandHandler(None);
         SecrSetMcDevIdHandler(None);
@@ -9564,7 +9736,7 @@ fn deinit_ps2_com() {
 // ps2sdk's exports.tab: header (magic 0x41c00000, next=0, version
 // 2.3, mode=0, name "mcman") then one .word per entry,
 // terminated by a zero word.
-#[cfg(not(feature = "mcman1300"))]
+#[cfg(all(not(feature = "mcman1300"), not(feature = "xfromman")))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
@@ -9630,7 +9802,7 @@ core::arch::global_asm!(
     ".word McSetDirEntryState\n",
     ".word _dummy\n",
     ".word 0\n",
-);#[cfg(feature = "mcman1300")]
+);#[cfg(all(feature = "mcman1300", not(feature = "xfromman")))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
@@ -9641,6 +9813,79 @@ core::arch::global_asm!(
     ".short 0x0101\n",
     ".short 0\n",
     ".ascii \"mcman\\0\\0\\0\"\n",
+    ".word _start\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _start\n",
+    ".word McDetectCard\n",
+    ".word McOpen\n",
+    ".word McClose\n",
+    ".word McRead\n",
+    ".word McWrite\n",
+    ".word McSeek\n",
+    ".word McFormat\n",
+    ".word McGetDir\n",
+    ".word McDelete\n",
+    ".word McFlush\n",
+    ".word McChDir\n",
+    ".word McSetFileInfo\n",
+    ".word McEraseBlock\n",
+    ".word McReadPage\n",
+    ".word McWritePage\n",
+    ".word McDataChecksum\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word McReadPS1PDACard\n",
+    ".word McWritePS1PDACard\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word McUnformat\n",
+    ".word McRetOnly\n",
+    ".word McGetFreeClusters\n",
+    ".word McGetMcType\n",
+    ".word McSetPS1CardFlag\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word _dummy\n",
+    ".word 0\n",
+);
+
+// `xfromman` v2.3 export table (BUILDING_XFROMMAN): same entry
+// layout as the non-XMCMAN (mcman1300) table, header name
+// "xfromman" + version 2.3 per exports.tab. Defines the same
+// `_exp_mcman` symbol (flavor cfgs are mutually exclusive) so
+// `exp_mcman_ptr` and registration stay flavor-agnostic.
+#[cfg(feature = "xfromman")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_mcman\n",
+    "_exp_mcman:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0203\n",
+    ".short 0\n",
+    ".ascii \"xfromman\"\n",
     ".word _start\n",
     ".word _dummy\n",
     ".word _dummy\n",
