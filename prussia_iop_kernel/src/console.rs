@@ -37,6 +37,13 @@ impl IopConsole {
 }
 
 impl fmt::Write for IopConsole {
+    /// Bypass the `SpecWriteFmt` specialization of the default method:
+    /// its instantiation for `IopConsole` makes LLVM share one `%hi`
+    /// relocation between two `%lo` loads, which srxfixup IRX1 rejects.
+    fn write_fmt(&mut self, args: fmt::Arguments<'_>) -> fmt::Result {
+        fmt::write(self, args)
+    }
+
     fn write_str(&mut self, s: &str) -> fmt::Result {
         for &byte in s.as_bytes() {
             if self.len >= self.buf.len() - 1 {

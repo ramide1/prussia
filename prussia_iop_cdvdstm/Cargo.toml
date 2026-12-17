@@ -16,6 +16,15 @@ panic-halt = "0.2"
 [profile.dev]
 panic = "abort"
 
+# srxfixup --irx1 requires every R_MIPS_HI16 to be immediately followed by
+# its R_MIPS_LO16. At opt-level 3 LLVM hoists `%hi` halves and sinks `%lo`
+# halves into `jal` delay slots, which breaks that pairing; opt-level 0 for
+# this crate (and optimized core, whose unoptimized `align_offset`/fmt
+# code also reuses one `%hi` for two `%lo` loads) keeps it adjacent.
 [profile.release]
+opt-level = 0
 panic = "abort"
 lto = false
+
+[profile.release.package.core]
+opt-level = 2

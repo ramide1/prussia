@@ -178,6 +178,7 @@ tasks/iop-variants-inventory-v319.md for exact upstream deltas):
 - smap-modular-none-rs.irx: smap feature modular-none (modular flavor marker)
 - rspu2drv-rs.irx      : Rust-built IOP rspu2drv (prussia_iop_rspu2drv: SPU2 RPC server + full libsnd2 sequencer dispatcher 0x40xx; build-only/PCSX2 load evidence)
 - sdhd-rs.irx          : Rust-built IOP sdhd (prussia_iop_sdhd: Sound_Data_HD parser library, sdhd 1.2 exports; PCSX2 load evidence)
+- cdvdstm-rs.irx       : Rust-built IOP cdvdstm (prussia_iop_cdvdstm: CD-ROM streaming driver cdvd_st_driver 2.2, iomanX cdrom_stm device + IOP/EE streaming engines; PCSX2 load evidence)
 
 EE C-object test archives (built with the ps2dev Docker EE gcc, -mabi=32
 to match the GNU binutils o32 flags the EE linker expects; sources in

@@ -322,6 +322,15 @@ fn exp_ptr() -> *const prussia_iop_rt::imports::IrxExportTable {
     core::hint::black_box(core::ptr::addr_of!(_exp_cdvdstm))
 }
 
+/// Address of the `cdrom_stm` device registration block. Out of line so
+/// the `%hi`/`%lo` pair for the `.data` address is emitted once, in this
+/// tiny function, instead of being shared by several uses in `iop_main`
+/// (srxfixup IRX1 needs one `R_MIPS_LO16` per `R_MIPS_HI16`).
+#[inline(never)]
+fn dev_ptr() -> *mut IopDevice {
+    core::hint::black_box(core::ptr::addr_of_mut!(CDROM_STM_DEVICE))
+}
+
 /// `int _start(int ac, char *av[], void *startaddr, ModuleInfo_t *mi)`.
 #[no_mangle]
 pub unsafe extern "C" fn iop_main(ac: i32, _av: *mut *mut u8) -> i32 {
@@ -348,9 +357,10 @@ pub unsafe extern "C" fn iop_main(ac: i32, _av: *mut *mut u8) -> i32 {
     if RegisterLibraryEntries(exp_ptr()) != 0 {
         return MODULE_NO_RESIDENT_END;
     }
-    DelDrv(CDROM_STM_DEVICE.name);
-    if AddDrv(core::ptr::addr_of!(CDROM_STM_DEVICE) as *const c_void) != 0 {
-        cdrom_stm_deinit(core::ptr::addr_of_mut!(CDROM_STM_DEVICE));
+    let dev = dev_ptr();
+    DelDrv((*dev).name);
+    if AddDrv(dev as *const c_void) != 0 {
+        cdrom_stm_deinit(dev);
         return MODULE_NO_RESIDENT_END;
     }
     st().g_cdvdman_intr_efid = sceCdSC(-11, &mut scres_unused);
