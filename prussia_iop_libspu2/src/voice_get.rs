@@ -343,3 +343,79 @@ pub unsafe fn _SpuGetAnyVoice(word_idx1: i32, word_idx2: i32) -> u32 {
 
     (r_rxx(512 * core + word_idx1) as u32) | (((r_rxx(512 * core + word_idx2) as u8) as u32) << 16)
 }
+
+/// `SpuGetVoiceNote` (`s_gvn.c`).
+pub unsafe fn SpuGetVoiceNote(v_num: i32, note: *mut u16) {
+    let core = st()._spu_core as usize;
+    let v3 = *st()._spu_voice_centerNote[core].as_ptr().add(v_num as usize) as u16;
+    let v4 = crate::note::_spu_pitch2note(
+        (v3 as i32 >> 8) as i16,
+        v3 as u8 as i16,
+        r_rxx(512 * core as i32 + 2 + 8 * (v_num & 0x1F)),
+    );
+    if v4 < 0 {
+        *note = 0;
+    } else {
+        *note = v4 as u16;
+    }
+}
+
+/// `SpuGetVoiceRRAttr` (`s_gvrra.c`).
+pub unsafe fn SpuGetVoiceRRAttr(v_num: i32, rr: *mut u16, rr_mode: *mut i32) {
+    let v3 = r_rxx(512 * st()._spu_core + 4 + 8 * (v_num & 0x1F));
+
+    *rr = v3 & 0x1F;
+    *rr_mode = SPU_VOICE_LINEARDecN;
+    if (v3 & 0x20) != 0 {
+        *rr_mode = SPU_VOICE_EXPDec;
+    }
+}
+
+/// `SPU_SUCCESS`.
+pub const SPU_SUCCESS: i32 = 0;
+/// `SPU_INVALID_ARGS`.
+pub const SPU_INVALID_ARGS: i32 = -3;
+
+/// `SpuRGetAllKeysStatus` (`sr_gaks.c`).
+pub unsafe fn SpuRGetAllKeysStatus(mut min_: i32, mut max_: i32, status: *mut u8) -> i32 {
+    if min_ < 0 {
+        min_ = 0;
+    }
+    if min_ < 0 || min_ >= 24 {
+        return SPU_INVALID_ARGS;
+    }
+    if max_ >= 24 {
+        max_ = 23;
+    }
+    if max_ < 0 {
+        return SPU_INVALID_ARGS;
+    }
+    if max_ < min_ {
+        return SPU_INVALID_ARGS;
+    }
+    let mut voice = min_;
+    while voice < max_ + 1 {
+        let core = st()._spu_core;
+        let env = r_rxx(512 * core + 8 * voice + 5);
+        let on = (st()._spu_keystat[core as usize] & (1 << voice)) != 0;
+        let v = if on {
+            if env != 0 {
+                SPU_ON
+            } else {
+                SPU_ON_ENV_OFF
+            }
+        } else if env != 0 {
+            SPU_OFF_ENV_ON
+        } else {
+            SPU_OFF
+        };
+        *status.add(voice as usize) = v as u8;
+        voice += 1;
+    }
+    SPU_SUCCESS
+}
+
+/// `SpuGetAllKeysStatus` (`sr_gaks.c`).
+pub unsafe fn SpuGetAllKeysStatus(status: *mut u8) {
+    SpuRGetAllKeysStatus(0, 23, status);
+}

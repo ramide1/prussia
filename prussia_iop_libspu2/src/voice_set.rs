@@ -1,7 +1,7 @@
 //! Voice/common register setters (`s_s*.c` of libspu2).
 
 use crate::consts::*;
-use crate::regs::{r_rxx, w_rxx};
+use crate::regs::{r16, r_rxx, w16, w_rxx};
 use crate::spu::{_spu_FsetRXX, _spu_wait};
 use crate::state::st;
 
@@ -245,5 +245,95 @@ pub unsafe fn SpuSetVoiceVolume(v_num: i32, voll: i16, volr: i16) {
 
     w_rxx(base, (voll as u16) & !0x8000);
     w_rxx(base + 1, (volr as u16) & !0x8000);
+    _spu_wait();
+}
+
+/// `SpuSetAutoDMAAttr` (`s_sada.c`).
+pub unsafe fn SpuSetAutoDMAAttr(vol_l: i16, vol_r: i16, dry_on: i16, effect_on: i16) {
+    w16(0xBF90_076C, vol_l as u16);
+    w16(0xBF90_076E, vol_r as u16);
+    match dry_on as i32 {
+        SPU_ON => w16(0xBF90_0198, r16(0xBF90_0198) | 0xC0),
+        _ => w16(0xBF90_0198, r16(0xBF90_0198) & !0xC0),
+    }
+    match effect_on as i32 {
+        SPU_ON => w16(0xBF90_0198, r16(0xBF90_0198) | 0x30),
+        _ => w16(0xBF90_0198, r16(0xBF90_0198) & !0x30),
+    }
+}
+
+/// `SpuSetSerialInAttr` (`s_sada.c`).
+pub unsafe fn SpuSetSerialInAttr(dry_on: i16, effect_on: i16) {
+    match dry_on as i32 {
+        SPU_ON => w16(0xBF90_0598, r16(0xBF90_0598) | 0xC),
+        _ => w16(0xBF90_0598, r16(0xBF90_0598) & !0xC),
+    }
+    match effect_on as i32 {
+        SPU_ON => w16(0xBF90_0598, r16(0xBF90_0598) | 3),
+        _ => w16(0xBF90_0598, r16(0xBF90_0598) & !3),
+    }
+}
+
+/// `SpuSetVoiceADSRAttr` (`s_svada.c`).
+pub unsafe fn SpuSetVoiceADSRAttr(
+    v_num: i32,
+    ar: u16,
+    dr: u16,
+    sr: u16,
+    rr: u16,
+    sl: u16,
+    ar_mode: i32,
+    sr_mode: i32,
+    rr_mode: i32,
+) {
+    let v9: i16 = (((ar & 0x7F) << 8) | (16 * (dr & 0xF))) as i16;
+    let v10: i16 = (((sr & 0x7F) << 6) | (rr & 0x1F)) as i16;
+    let v11 = 8 * v_num;
+
+    w_rxx(
+        512 * st()._spu_core + 3 + 8 * v_num,
+        (v9 as i32 | (sl & 0xF) as i32 | (((ar_mode == SPU_VOICE_EXPIncN) as i32) << 15)) as u16,
+    );
+    let v12: i16 = match sr_mode {
+        SPU_VOICE_LINEARIncN => 0,
+        SPU_VOICE_EXPIncN => 0x8000u16 as i16,
+        SPU_VOICE_EXPDec => 0xC000u16 as i16,
+        _ => 0x4000,
+    };
+    let mut v13: u16 = (v10 as u16) | (v12 as u16);
+    if rr_mode == SPU_VOICE_EXPDec {
+        v13 = (v10 as u16) | (v12 as u16) | 0x20;
+    }
+    w_rxx(512 * st()._spu_core + 4 + v11, v13);
+    _spu_wait();
+}
+
+/// `SpuSetVoiceSRAttr` (`s_svsra.c`).
+pub unsafe fn SpuSetVoiceSRAttr(v_num: i32, sr: u16, sr_mode: i32) {
+    let v4 = 8 * v_num;
+    let v3: i16 = match sr_mode {
+        SPU_VOICE_LINEARIncN => 0,
+        SPU_VOICE_EXPIncN => 512,
+        SPU_VOICE_EXPDec => 768,
+        _ => 256,
+    };
+    let idx = 512 * st()._spu_core + 4 + v4;
+    w_rxx(idx, (r_rxx(idx) & 0x3F) | ((sr | v3 as u16) << 6));
+    _spu_wait();
+}
+
+/// `SpuSetVoiceSR` (`s_svsr.c`).
+pub unsafe fn SpuSetVoiceSR(v_num: i32, sr: u16) {
+    let base = 512 * st()._spu_core + 8 * v_num;
+
+    w_rxx(base + 4, (r_rxx(base + 4) & 0x3F) | ((sr | 0x100) << 6));
+    _spu_wait();
+}
+
+/// `SpuSetVoiceRR` (`s_svsr.c`, `libspu2/s_svrro`).
+pub unsafe fn SpuSetVoiceRR(v_num: i32, rr: u16) {
+    let base = 512 * st()._spu_core + 8 * v_num;
+
+    w_rxx(base + 4, (r_rxx(base + 4) & !0x3F) | rr);
     _spu_wait();
 }

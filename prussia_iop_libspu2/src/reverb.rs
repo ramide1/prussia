@@ -723,3 +723,21 @@ pub unsafe fn SpuSetReverbModeType(mode: i32) -> i32 {
     }
     0
 }
+
+/// `SpuSetReverbDepth` (`s_srd.c`).
+pub unsafe fn SpuSetReverbDepth(attr: *mut crate::state::SpuReverbAttr) -> i32 {
+    let mut mask = (*attr).mask;
+
+    if mask == 0 {
+        mask = 0xFFFF_FFFF;
+    }
+    if (mask & SPU_REV_DEPTHL) != 0 {
+        w_rxx(20 * st()._spu_core + 946, (*attr).depth.left as u16);
+        st()._spu_rev_attr.depth.left = (*attr).depth.left;
+    }
+    if (mask & SPU_REV_DEPTHR) != 0 {
+        w_rxx(20 * st()._spu_core + 947, (*attr).depth.right as u16);
+        st()._spu_rev_attr.depth.right = (*attr).depth.right;
+    }
+    0
+}
