@@ -116,6 +116,9 @@ acsram-imports = []
 # The s147mdev import table (System 147 multi-device manager) for
 # consumers such as s147nand and romwrite.
 s147mdev-imports = []
+# The s147nand import table (System 147 NAND flash filesystem) for
+# consumers such as romwrite.
+s147nand-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

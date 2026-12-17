@@ -4616,3 +4616,104 @@ core::arch::global_asm!(
     ".globl s147mdev_5_delfs\ns147mdev_5_delfs:\n.word 0x03e00008\n.word 0x24000005\n",
     ".word 0, 0\n",
 );
+
+// ---- s147nand (System 147 NAND flash filesystem) import table --------
+
+#[cfg(feature = "s147nand-imports")]
+extern "C" {
+    /// `s147nand_4_dumpprintinfo` (4).
+    pub fn s147nand_4_dumpprintinfo(part: i32) -> i32;
+    /// `s147nand_5_outerinit` (5).
+    pub fn s147nand_5_outerinit() -> i32;
+    /// `s147nand_6_checkformat` (6).
+    pub fn s147nand_6_checkformat();
+    /// `s147nand_7_multi_read_dma` (7).
+    pub fn s147nand_7_multi_read_dma(ptr: *mut core::ffi::c_void, pageoffs: i32, pagecnt: i32) -> i32;
+    /// `s147nand_8_multi_write_dma` (8).
+    pub fn s147nand_8_multi_write_dma(ptr: *mut core::ffi::c_void, pageoffs: i32, pagecnt: i32) -> i32;
+    /// `s147nand_9_get_nand_partition` (9).
+    pub fn s147nand_9_get_nand_partition(part: i32) -> i32;
+    /// `s147nand_10_get_nand_partition_size` (10).
+    pub fn s147nand_10_get_nand_partition_size(part: i32) -> i32;
+    /// `s147nand_11_erasetranslatepageoffs` (11).
+    pub fn s147nand_11_erasetranslatepageoffs(pageoffs: i32) -> i32;
+    /// `s147nand_12_load_logaddrtable` (12).
+    pub fn s147nand_12_load_logaddrtable() -> i32;
+    /// `s147nand_13_translate_blockoffs` (13).
+    pub fn s147nand_13_translate_blockoffs(blockoffs: i32) -> i32;
+    /// `s147nand_14_translate_pageoffs` (14).
+    pub fn s147nand_14_translate_pageoffs(pageoffs: i32) -> i32;
+    /// `s147nand_15_nandinit` (15).
+    pub fn s147nand_15_nandinit() -> i32;
+    /// `s147nand_16_getnandinfo` (16).
+    pub fn s147nand_16_getnandinfo() -> *mut core::ffi::c_void;
+    /// `s147nand_17_get_sema` (17).
+    pub fn s147nand_17_get_sema() -> i32;
+    /// `s147nand_18_enable_nand_watchdog` (18).
+    pub fn s147nand_18_enable_nand_watchdog();
+    /// `s147nand_19_logaddr_read` (19).
+    pub fn s147nand_19_logaddr_read(tbl: *mut u16, pageoffs: i32, bytecnt: i32) -> i32;
+    /// `s147nand_20_nand_read_dma` (20).
+    pub fn s147nand_20_nand_read_dma(ptr: *mut core::ffi::c_void, pageoffs: i32, byteoffs: i32, bytecnt: i32) -> i32;
+    /// `s147nand_21_nand_read_pio` (21).
+    pub fn s147nand_21_nand_read_pio(ptr: *mut core::ffi::c_void, pageoffs: i32, byteoffs: i32, bytecnt: i32) -> i32;
+    /// `s147nand_22_nand_write_dma` (22).
+    pub fn s147nand_22_nand_write_dma(ptr: *mut core::ffi::c_void, pageoffs: i32, byteoffs: i32, bytecnt: i32) -> i32;
+    /// `s147nand_23_nand_write_pio` (23).
+    pub fn s147nand_23_nand_write_pio(ptr: *mut core::ffi::c_void, pageoffs: i32, byteoffs: i32, bytecnt: i32) -> i32;
+    /// `s147nand_24_eraseoffset` (24).
+    pub fn s147nand_24_eraseoffset(pageoffs: i32) -> i32;
+    /// `s147nand_25_nand_blockerase` (25).
+    pub fn s147nand_25_nand_blockerase(pageoffs: i32) -> i32;
+    /// `s147nand_26_nand_readid` (26).
+    pub fn s147nand_26_nand_readid(ptr: *mut core::ffi::c_void) -> i32;
+    /// `s147nand_27_blocks2pages` (27).
+    pub fn s147nand_27_blocks2pages(blocks: i32) -> i32;
+    /// `s147nand_28_pages2blocks` (28).
+    pub fn s147nand_28_pages2blocks(pages: i32) -> i32;
+    /// `s147nand_29_pages2blockround` (29).
+    pub fn s147nand_29_pages2blockround(pages: i32) -> i32;
+    /// `s147nand_30_bytes2pagesnoeccround` (30).
+    pub fn s147nand_30_bytes2pagesnoeccround(bytes: i32) -> i32;
+}
+
+#[cfg(feature = "s147nand-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_s147nand\n",
+    "_imp_s147nand:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0402\n",
+    ".short 0\n",
+    ".ascii \"s147nand\"\n",
+    ".globl s147nand_4_dumpprintinfo\ns147nand_4_dumpprintinfo:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl s147nand_5_outerinit\ns147nand_5_outerinit:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl s147nand_6_checkformat\ns147nand_6_checkformat:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl s147nand_7_multi_read_dma\ns147nand_7_multi_read_dma:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl s147nand_8_multi_write_dma\ns147nand_8_multi_write_dma:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl s147nand_9_get_nand_partition\ns147nand_9_get_nand_partition:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl s147nand_10_get_nand_partition_size\ns147nand_10_get_nand_partition_size:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl s147nand_11_erasetranslatepageoffs\ns147nand_11_erasetranslatepageoffs:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl s147nand_12_load_logaddrtable\ns147nand_12_load_logaddrtable:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl s147nand_13_translate_blockoffs\ns147nand_13_translate_blockoffs:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl s147nand_14_translate_pageoffs\ns147nand_14_translate_pageoffs:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl s147nand_15_nandinit\ns147nand_15_nandinit:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl s147nand_16_getnandinfo\ns147nand_16_getnandinfo:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl s147nand_17_get_sema\ns147nand_17_get_sema:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl s147nand_18_enable_nand_watchdog\ns147nand_18_enable_nand_watchdog:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl s147nand_19_logaddr_read\ns147nand_19_logaddr_read:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".globl s147nand_20_nand_read_dma\ns147nand_20_nand_read_dma:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl s147nand_21_nand_read_pio\ns147nand_21_nand_read_pio:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".globl s147nand_22_nand_write_dma\ns147nand_22_nand_write_dma:\n.word 0x03e00008\n.word 0x24000016\n",
+    ".globl s147nand_23_nand_write_pio\ns147nand_23_nand_write_pio:\n.word 0x03e00008\n.word 0x24000017\n",
+    ".globl s147nand_24_eraseoffset\ns147nand_24_eraseoffset:\n.word 0x03e00008\n.word 0x24000018\n",
+    ".globl s147nand_25_nand_blockerase\ns147nand_25_nand_blockerase:\n.word 0x03e00008\n.word 0x24000019\n",
+    ".globl s147nand_26_nand_readid\ns147nand_26_nand_readid:\n.word 0x03e00008\n.word 0x2400001a\n",
+    ".globl s147nand_27_blocks2pages\ns147nand_27_blocks2pages:\n.word 0x03e00008\n.word 0x2400001b\n",
+    ".globl s147nand_28_pages2blocks\ns147nand_28_pages2blocks:\n.word 0x03e00008\n.word 0x2400001c\n",
+    ".globl s147nand_29_pages2blockround\ns147nand_29_pages2blockround:\n.word 0x03e00008\n.word 0x2400001d\n",
+    ".globl s147nand_30_bytes2pagesnoeccround\ns147nand_30_bytes2pagesnoeccround:\n.word 0x03e00008\n.word 0x2400001e\n",
+    ".word 0, 0\n",
+);
