@@ -15,6 +15,7 @@
 #![allow(static_mut_refs)]
 
 pub mod midi;
+pub mod pitch;
 pub mod seq;
 pub mod snd;
 pub mod ss_init;
