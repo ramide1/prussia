@@ -18,11 +18,61 @@ const SPU_AUTODMA_BIT4: i32 = 1 << 4;
 const SPU_AUTODMA_BIT6: i32 = 1 << 6;
 const SPU_AUTODMA_BIT7: i32 = 1 << 6;
 
+/// Timeout site reported by the SPU busy-waits.
+#[derive(Clone, Copy)]
+pub(crate) enum SpuTimeout {
+    /// `wait (reset)`
+    Reset,
+    /// `wait (SPU2_STATX_WRDY_M)`
+    Wrdy,
+    /// `wait (SPU2_STATX_DREQ)`
+    Dreq,
+    /// `wait (IRQ/ON)`
+    IrqOn,
+    /// `wait (IRQ/OFF)`
+    IrqOff,
+}
+
 /// `printf("SPU:T/O [%s]\n", where)` on the IOP console.
-pub(crate) unsafe fn spu_timeout(where_: &[u8]) {
+///
+/// The message is assembled on the stack from byte immediates: a static
+/// string address can end up as a lone LO16 relocation in a `jal` delay
+/// slot, which breaks srxfixup's HI16/LO16 pairing.
+pub(crate) unsafe fn spu_timeout(where_: SpuTimeout) {
     use prussia_iop_kernel::imports::Kprintf;
 
-    let _ = Kprintf(b"SPU:T/O [%s]\n\0".as_ptr(), where_.as_ptr());
+    let mut buf = [0u8; 40];
+    let mut n = 0usize;
+    macro_rules! push {
+        ($($c:expr),+) => {{
+            $(
+                *buf.as_mut_ptr().add(n) = $c;
+                n += 1;
+            )+
+        }};
+    }
+    push!(b'S', b'P', b'U', b':', b'T', b'/', b'O', b' ', b'[');
+    match where_ {
+        SpuTimeout::Reset => {
+            push!(b'w', b'a', b'i', b't', b' ', b'(', b'r', b'e', b's', b'e', b't', b')')
+        }
+        SpuTimeout::Wrdy => push!(
+            b'w', b'a', b'i', b't', b' ', b'(', b'S', b'P', b'U', b'2', b'_', b'S', b'T', b'A',
+            b'T', b'X', b'_', b'W', b'R', b'D', b'Y', b'_', b'M', b')'
+        ),
+        SpuTimeout::Dreq => push!(
+            b'w', b'a', b'i', b't', b' ', b'(', b'S', b'P', b'U', b'2', b'_', b'S', b'T', b'A',
+            b'T', b'X', b'_', b'D', b'R', b'E', b'Q', b')'
+        ),
+        SpuTimeout::IrqOn => {
+            push!(b'w', b'a', b'i', b't', b' ', b'(', b'I', b'R', b'Q', b'/', b'O', b'N', b')')
+        }
+        SpuTimeout::IrqOff => {
+            push!(b'w', b'a', b'i', b't', b' ', b'(', b'I', b'R', b'Q', b'/', b'O', b'F', b'F', b')')
+        }
+    }
+    push!(b']', b'\n', 0);
+    let _ = Kprintf(buf.as_ptr());
 }
 
 /// `_spu_init` (`spu.c`).
@@ -56,7 +106,7 @@ pub unsafe fn _spu_init(flag: i32) -> i32 {
             let mut v9: u32 = 1;
             while (r_rxx(512 * core + 418) & 0x7FF) != 0 {
                 if v9 >= 0xF01 {
-                    spu_timeout(b"wait (reset)\0");
+                    spu_timeout(SpuTimeout::Reset);
                     break;
                 }
                 v9 += 1;
@@ -105,10 +155,10 @@ pub unsafe fn spu_do_set_DmaCoreIndex(dma_core_index: i32) -> i32 {
 
     st().g_DmaCoreIndex = dma_core_index;
     if dma_core_index != 0 {
-        _SpuDataCallback(Some(_spu_FiAutoDMA));
+        _SpuDataCallback(Some(core::hint::black_box(_spu_FiAutoDMA)));
         v1 = _spu_FiDMA;
     } else {
-        _SpuDataCallback(Some(_spu_FiDMA));
+        _SpuDataCallback(Some(core::hint::black_box(_spu_FiDMA)));
         v1 = _spu_FiAutoDMA;
     }
     crate::s_dcb::_SpuAutoDMACallback(Some(v1));
@@ -139,7 +189,7 @@ unsafe fn _spu_FwriteByIO(addr: *mut u8, size: u32) {
         let mut v9: u32 = 1;
         while (r16(0xBF90_0344) & 0x400) != 0 {
             if v9 >= 0xF01 {
-                spu_timeout(b"wait (SPU2_STATX_WRDY_M)\0");
+                spu_timeout(SpuTimeout::Wrdy);
                 break;
             }
             v9 += 1;
@@ -157,7 +207,7 @@ pub extern "C" fn _spu_FiDMA(userdata: *mut c_void) -> i32 {
         let mut v1: i32 = 1;
         while (r16(0xBF90_0744) & 0x80) != 0 {
             if v1 > 0x1000000 {
-                spu_timeout(b"wait (SPU2_STATX_DREQ)\0");
+                spu_timeout(SpuTimeout::Dreq);
                 break;
             }
             v1 += 1;

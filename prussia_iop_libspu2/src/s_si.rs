@@ -4,7 +4,7 @@ use prussia_iop_kernel::imports::{DisableIntr, EnableIntr};
 
 use crate::regs::{r_rxx, w_rxx};
 use crate::s_dcb::IOP_IRQ_SPU;
-use crate::spu::spu_timeout;
+use crate::spu::{spu_timeout, SpuTimeout};
 use crate::state::st;
 
 /// `SPU_OFF`.
@@ -24,7 +24,7 @@ pub unsafe fn SpuSetIRQ(on_off: i32) -> i32 {
             let mut v3: u32 = 1;
             while (r_rxx(base + 205) & 0x40) != 0 {
                 if v3 >= 0xF01 {
-                    spu_timeout(b"wait (IRQ/ON)\0");
+                    spu_timeout(SpuTimeout::IrqOn);
                     return -1;
                 }
                 v3 += 1;
@@ -41,7 +41,7 @@ pub unsafe fn SpuSetIRQ(on_off: i32) -> i32 {
             let mut v6: u32 = 1;
             while (r_rxx(base + 205) & 0x40) == 0 {
                 if v6 >= 0xF01 {
-                    spu_timeout(b"wait (IRQ/OFF)\0");
+                    spu_timeout(SpuTimeout::IrqOff);
                     return -1;
                 }
                 v6 += 1;

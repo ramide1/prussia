@@ -68,8 +68,8 @@ pub unsafe fn SpuStart() {
 
     st()._spu_isCalled = 1;
     let _ = CpuDisableIntr();
-    _SpuDataCallback(Some(_spu_FiDMA));
-    _SpuAutoDMACallback(Some(_spu_FiAutoDMA));
+    _SpuDataCallback(Some(core::hint::black_box(_spu_FiDMA)));
+    _SpuAutoDMACallback(Some(core::hint::black_box(_spu_FiAutoDMA)));
     st().gDMADeliverEvent = 0;
     let _ = CpuEnableIntr();
     let _ = EnableIntr(IOP_IRQ_DMA_SPU);
@@ -78,7 +78,7 @@ pub unsafe fn SpuStart() {
     let _ = RegisterIntrHandler(
         IOP_IRQ_SPU,
         1,
-        _SpuDefaultCallback as *const c_void,
+        core::hint::black_box(_SpuDefaultCallback) as *const c_void,
         &mut v0 as *mut i32 as *mut c_void,
     );
 }
