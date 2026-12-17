@@ -103,6 +103,16 @@ actimer-imports = []
 # acatad. Off by default so the acata provider crate itself can link this
 # runtime without duplicate symbols.
 acata-imports = []
+# The acjv import table (arcade JV window) for consumers such as acmeme.
+acjv-imports = []
+# The acmem import table (arcade memory/EE transfer) for consumers such
+# as acmeme.
+acmem-imports = []
+# The acram import table (arcade extended memory) for consumers such as
+# acmeme.
+acram-imports = []
+# The acsram import table (arcade SRAM) for consumers such as acmeme.
+acsram-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

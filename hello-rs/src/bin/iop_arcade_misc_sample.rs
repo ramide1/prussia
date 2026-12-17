@@ -35,6 +35,8 @@ fn main() -> ! {
         ("acram", include_bytes!("../../assets/acram-rs.irx").as_slice()),
         ("acata", include_bytes!("../../assets/acata-rs.irx").as_slice()),
         ("acatad", include_bytes!("../../assets/acatad-rs.irx").as_slice()),
+        ("acflash", include_bytes!("../../assets/acflash-rs.irx").as_slice()),
+        ("acmeme", include_bytes!("../../assets/acmeme-rs.irx").as_slice()),
     ] {
         match prussia_sif::bootstrap::exec_module_buffer(bytes, b"") {
             Ok((r, m)) => {

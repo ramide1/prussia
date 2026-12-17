@@ -4383,3 +4383,210 @@ core::arch::global_asm!(
     ".globl ata_probe\nata_probe:\n.word 0x03e00008\n.word 0x24000011\n",
     ".word 0, 0\n",
 );
+
+// ---- acjv (arcade JV window) import table -----------------------------
+
+#[cfg(feature = "acjv-imports")]
+extern "C" {
+    /// `acJvModuleRestart` (acjv ordinal 4).
+    pub fn acJvModuleRestart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acJvModuleStart` (5).
+    pub fn acJvModuleStart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acJvModuleStatus` (6).
+    pub fn acJvModuleStatus() -> i32;
+    /// `acJvModuleStop` (7).
+    pub fn acJvModuleStop() -> i32;
+    /// `acJvRead` (8).
+    pub fn acJvRead(addr: u32, buf: *mut core::ffi::c_void, size: i32) -> i32;
+    /// `acJvWrite` (9).
+    pub fn acJvWrite(addr: u32, buf: *mut core::ffi::c_void, size: i32) -> i32;
+    /// `acJvGet` (10).
+    pub fn acJvGet(addr: u32) -> i32;
+    /// `acJvPut` (11).
+    pub fn acJvPut(addr: u32, value: i32) -> i32;
+}
+
+#[cfg(feature = "acjv-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_acjv\n",
+    "_imp_acjv:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"acjv\\0\\0\\0\\0\"\n",
+    ".globl acJvModuleRestart\nacJvModuleRestart:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl acJvModuleStart\nacJvModuleStart:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl acJvModuleStatus\nacJvModuleStatus:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl acJvModuleStop\nacJvModuleStop:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl acJvRead\nacJvRead:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl acJvWrite\nacJvWrite:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl acJvGet\nacJvGet:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl acJvPut\nacJvPut:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".word 0, 0\n",
+);
+
+// ---- acmem (arcade memory/EE transfer) import table ------------------
+
+#[cfg(feature = "acmem-imports")]
+extern "C" {
+    /// `acMemModuleRestart` (acmem ordinal 4).
+    pub fn acMemModuleRestart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acMemModuleStart` (5).
+    pub fn acMemModuleStart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acMemModuleStatus` (6).
+    pub fn acMemModuleStatus() -> i32;
+    /// `acMemModuleStop` (7).
+    pub fn acMemModuleStop() -> i32;
+    /// `acMemSetup` (8).
+    pub fn acMemSetup(
+        mem: *mut core::ffi::c_void,
+        buf: *mut core::ffi::c_void,
+        size: i32,
+    ) -> *mut core::ffi::c_void;
+    /// `acMemSend` (9).
+    pub fn acMemSend(
+        mem: *mut core::ffi::c_void,
+        addr: u32,
+        size: i32,
+        retry: i32,
+    ) -> i32;
+    /// `acMemReceive` (10).
+    pub fn acMemReceive(mem: *mut core::ffi::c_void, addr: u32, size: i32) -> i32;
+    /// `acMemWait` (11).
+    pub fn acMemWait(mem: *mut core::ffi::c_void, threshold: i32, retry: i32) -> i32;
+}
+
+#[cfg(feature = "acmem-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_acmem\n",
+    "_imp_acmem:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"acmem\\0\\0\\0\"\n",
+    ".globl acMemModuleRestart\nacMemModuleRestart:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl acMemModuleStart\nacMemModuleStart:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl acMemModuleStatus\nacMemModuleStatus:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl acMemModuleStop\nacMemModuleStop:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl acMemSetup\nacMemSetup:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl acMemSend\nacMemSend:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl acMemReceive\nacMemReceive:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl acMemWait\nacMemWait:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".word 0, 0\n",
+);
+
+// ---- acram (arcade extended memory) import table ----------------------
+
+#[cfg(feature = "acram-imports")]
+extern "C" {
+    /// `acRamModuleRestart` (acram ordinal 4).
+    pub fn acRamModuleRestart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acRamModuleStart` (5).
+    pub fn acRamModuleStart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acRamModuleStatus` (6).
+    pub fn acRamModuleStatus() -> i32;
+    /// `acRamModuleStop` (7).
+    pub fn acRamModuleStop() -> i32;
+    /// `acRamSetup` (8).
+    pub fn acRamSetup(
+        ram: *mut core::ffi::c_void,
+        done: *mut core::ffi::c_void,
+        arg: *mut core::ffi::c_void,
+        tmout: i32,
+    ) -> *mut core::ffi::c_void;
+    /// `acRamRead` (9).
+    pub fn acRamRead(
+        ram: *mut core::ffi::c_void,
+        addr: u32,
+        buf: *mut core::ffi::c_void,
+        count: i32,
+    ) -> i32;
+    /// `acRamReadI` (10).
+    pub fn acRamReadI(
+        ram: *mut core::ffi::c_void,
+        addr: u32,
+        buf: *mut core::ffi::c_void,
+        count: i32,
+    ) -> i32;
+    /// `acRamWrite` (11).
+    pub fn acRamWrite(
+        ram: *mut core::ffi::c_void,
+        addr: u32,
+        buf: *mut core::ffi::c_void,
+        count: i32,
+    ) -> i32;
+    /// `acRamWriteI` (12).
+    pub fn acRamWriteI(
+        ram: *mut core::ffi::c_void,
+        addr: u32,
+        buf: *mut core::ffi::c_void,
+        count: i32,
+    ) -> i32;
+}
+
+#[cfg(feature = "acram-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_acram\n",
+    "_imp_acram:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"acram\\0\\0\\0\"\n",
+    ".globl acRamModuleRestart\nacRamModuleRestart:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl acRamModuleStart\nacRamModuleStart:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl acRamModuleStatus\nacRamModuleStatus:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl acRamModuleStop\nacRamModuleStop:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl acRamSetup\nacRamSetup:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl acRamRead\nacRamRead:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl acRamReadI\nacRamReadI:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl acRamWrite\nacRamWrite:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl acRamWriteI\nacRamWriteI:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".word 0, 0\n",
+);
+
+// ---- acsram (arcade SRAM) import table --------------------------------
+
+#[cfg(feature = "acsram-imports")]
+extern "C" {
+    /// `acSramModuleRestart` (acsram ordinal 4).
+    pub fn acSramModuleRestart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acSramModuleStart` (5).
+    pub fn acSramModuleStart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acSramModuleStatus` (6).
+    pub fn acSramModuleStatus() -> i32;
+    /// `acSramModuleStop` (7).
+    pub fn acSramModuleStop() -> i32;
+    /// `acSramRead` (8).
+    pub fn acSramRead(addr: u32, buf: *mut core::ffi::c_void, size: i32) -> i32;
+    /// `acSramWrite` (9).
+    pub fn acSramWrite(addr: u32, buf: *mut core::ffi::c_void, size: i32) -> i32;
+}
+
+#[cfg(feature = "acsram-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_acsram\n",
+    "_imp_acsram:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"acsram\\0\\0\"\n",
+    ".globl acSramModuleRestart\nacSramModuleRestart:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl acSramModuleStart\nacSramModuleStart:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl acSramModuleStatus\nacSramModuleStatus:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl acSramModuleStop\nacSramModuleStop:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl acSramRead\nacSramRead:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl acSramWrite\nacSramWrite:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".word 0, 0\n",
+);
