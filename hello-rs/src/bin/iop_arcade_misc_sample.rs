@@ -26,12 +26,15 @@ fn main() -> ! {
         ("acjv", include_bytes!("../../assets/acjv-rs.irx").as_slice()),
         ("acdev9", include_bytes!("../../assets/acdev9-rs.irx").as_slice()),
         ("acmem", include_bytes!("../../assets/acmem-rs.irx").as_slice()),
+        ("accore", include_bytes!("../../assets/accore-rs.irx").as_slice()),
         ("actimer", include_bytes!("../../assets/actimer-rs.irx").as_slice()),
         ("acfpgald", include_bytes!("../../assets/acfpgald-rs.irx").as_slice()),
         ("s147mdev", include_bytes!("../../assets/s147mdev-rs.irx").as_slice()),
         ("s147netb", include_bytes!("../../assets/s147netb-rs.irx").as_slice()),
         ("acjvld", include_bytes!("../../assets/acjvld-rs.irx").as_slice()),
         ("acram", include_bytes!("../../assets/acram-rs.irx").as_slice()),
+        ("acata", include_bytes!("../../assets/acata-rs.irx").as_slice()),
+        ("acatad", include_bytes!("../../assets/acatad-rs.irx").as_slice()),
     ] {
         match prussia_sif::bootstrap::exec_module_buffer(bytes, b"") {
             Ok((r, m)) => {

@@ -4242,3 +4242,144 @@ core::arch::global_asm!(
     ".globl acIntrClear\nacIntrClear:\n.word 0x03e00008\n.word 0x24000015\n",
     ".word 0, 0\n",
 );
+
+// ---- actimer (arcade timer service) import table ----------------------
+
+#[cfg(feature = "actimer-imports")]
+extern "C" {
+    /// `acTimerModuleStart` (actimer ordinal 4).
+    pub fn acTimerModuleStart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acTimerModuleRestart` (5).
+    pub fn acTimerModuleRestart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acTimerModuleStop` (6).
+    pub fn acTimerModuleStop() -> i32;
+    /// `acTimerModuleStatus` (7).
+    pub fn acTimerModuleStatus() -> i32;
+    /// `acTimerAdd` (8): arm `timer` for `us` microseconds.
+    pub fn acTimerAdd(
+        timer: *mut core::ffi::c_void,
+        done: *mut core::ffi::c_void,
+        arg: *mut core::ffi::c_void,
+        us: u32,
+    ) -> i32;
+    /// `acTimerRemove` (9).
+    pub fn acTimerRemove(timer: *mut core::ffi::c_void) -> i32;
+}
+
+#[cfg(feature = "actimer-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_actimer\n",
+    "_imp_actimer:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"actimer\\0\"\n",
+    ".globl acTimerModuleStart\nacTimerModuleStart:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl acTimerModuleRestart\nacTimerModuleRestart:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl acTimerModuleStop\nacTimerModuleStop:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl acTimerModuleStatus\nacTimerModuleStatus:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl acTimerAdd\nacTimerAdd:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl acTimerRemove\nacTimerRemove:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".word 0, 0\n",
+);
+
+// ---- acata (arcade ATA/ATAPI driver) import table ---------------------
+
+#[cfg(feature = "acata-imports")]
+extern "C" {
+    /// `acAtaModuleRestart` (acata ordinal 4).
+    pub fn acAtaModuleRestart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acAtaModuleStart` (5).
+    pub fn acAtaModuleStart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acAtaModuleStatus` (6).
+    pub fn acAtaModuleStatus() -> i32;
+    /// `acAtaModuleStop` (7).
+    pub fn acAtaModuleStop() -> i32;
+    /// `acAtaSetup` (8).
+    pub fn acAtaSetup(
+        ata: *mut core::ffi::c_void,
+        done: *mut core::ffi::c_void,
+        arg: *mut core::ffi::c_void,
+        tmout: u32,
+    ) -> *mut core::ffi::c_void;
+    /// `acAtaRequest` (9).
+    pub fn acAtaRequest(
+        ata: *mut core::ffi::c_void,
+        flag: i32,
+        cmd: *mut u16,
+        item: i32,
+        buf: *mut core::ffi::c_void,
+        size: i32,
+    ) -> i32;
+    /// `acAtaRequestI` (10).
+    pub fn acAtaRequestI(
+        ata: *mut core::ffi::c_void,
+        flag: i32,
+        cmd: *mut u16,
+        item: i32,
+        buf: *mut core::ffi::c_void,
+        size: i32,
+    ) -> i32;
+    /// `acAtaReply` (11).
+    pub fn acAtaReply(ata: *mut core::ffi::c_void) -> *mut u16;
+    /// `acAtaStatus` (12).
+    pub fn acAtaStatus(ata: *mut core::ffi::c_void) -> i32;
+    /// `acAtapiSetup` (13).
+    pub fn acAtapiSetup(
+        atapi: *mut core::ffi::c_void,
+        done: *mut core::ffi::c_void,
+        arg: *mut core::ffi::c_void,
+        tmout: u32,
+    ) -> *mut core::ffi::c_void;
+    /// `acAtapiRequest` (14).
+    pub fn acAtapiRequest(
+        atapi: *mut core::ffi::c_void,
+        flag: i32,
+        pkt: *mut core::ffi::c_void,
+        buf: *mut core::ffi::c_void,
+        size: i32,
+    ) -> i32;
+    /// `acAtapiRequestI` (15).
+    pub fn acAtapiRequestI(
+        atapi: *mut core::ffi::c_void,
+        flag: i32,
+        pkt: *mut core::ffi::c_void,
+        buf: *mut core::ffi::c_void,
+        size: i32,
+    ) -> i32;
+    /// `acAtapiStatus` (16).
+    pub fn acAtapiStatus(atapi: *mut core::ffi::c_void) -> i32;
+    /// `ata_probe` (17).
+    pub fn ata_probe(atareg: *mut u16) -> i32;
+}
+
+#[cfg(feature = "acata-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_acata\n",
+    "_imp_acata:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"acata\\0\\0\\0\"\n",
+    ".globl acAtaModuleRestart\nacAtaModuleRestart:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl acAtaModuleStart\nacAtaModuleStart:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl acAtaModuleStatus\nacAtaModuleStatus:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl acAtaModuleStop\nacAtaModuleStop:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl acAtaSetup\nacAtaSetup:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl acAtaRequest\nacAtaRequest:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl acAtaRequestI\nacAtaRequestI:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl acAtaReply\nacAtaReply:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl acAtaStatus\nacAtaStatus:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl acAtapiSetup\nacAtapiSetup:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl acAtapiRequest\nacAtapiRequest:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl acAtapiRequestI\nacAtapiRequestI:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl acAtapiStatus\nacAtapiStatus:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl ata_probe\nata_probe:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".word 0, 0\n",
+);

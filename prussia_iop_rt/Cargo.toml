@@ -95,6 +95,14 @@ acdev-imports = []
 # arcade consumers such as acram. Off by default so the accore provider
 # crate itself can link this runtime without duplicate symbols.
 accore-imports = []
+# The actimer import table (arcade timer service) for arcade consumers
+# such as acata. Off by default so the actimer provider crate itself can
+# link this runtime without duplicate symbols.
+actimer-imports = []
+# The acata import table (arcade ATA/ATAPI driver) for consumers such as
+# acatad. Off by default so the acata provider crate itself can link this
+# runtime without duplicate symbols.
+acata-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.
