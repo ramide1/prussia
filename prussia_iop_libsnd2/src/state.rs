@@ -34,9 +34,9 @@ pub struct SeqTickEnv {
 impl SeqTickEnv {
     const fn new() -> Self {
         Self {
-            m_tick_mode: 0,
-            m_manual_tick: 0,
-            m_tick_callback: None,
+            m_tick_mode: 60,
+            m_manual_tick: 1,
+            m_tick_callback: Some(crate::playback::SsSeqCalledTbyT),
             m_vsync_callback: None,
             m_vsync_tick: 0,
             m_unk11: 0,
@@ -655,7 +655,7 @@ impl State {
             gVabOffet: [0; 16],
             _snd_vmask: 0,
             _snd_seq_tick_env: SeqTickEnv::new(),
-            _snd_seq_interval: 0,
+            _snd_seq_interval: 1,
             vabid_old_2: -1,
             gPitchCorrect: 0,
         }
