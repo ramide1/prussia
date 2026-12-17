@@ -21,15 +21,16 @@
 //!   CLRFSCKSTAT/CLOSEALL, ioctl2 PIOCATTRLOOKUP/PIOCATTRREAD;
 //! - write path: bitmap allocation/free (`pfsBitmap*`), inode
 //!   serialization with checksum and write-back, data-segment
-//!   extension and `fileTransfer`-style zone writes. Metadata is
-//!   written straight to disc (no journal record of these writes)
-//!   and SEGI creation is not ported yet (`-ENOSPC` once the 114
-//!   SEGD entries are full).
+//!   extension and `fileTransfer`-style zone writes;
+//! - inode creation/removal and directory mutation: `open` with
+//!   O_CREAT/O_EXCL/O_TRUNC, `remove`, `mkdir`, `rmdir` (dentry
+//!   insert/merge/remove in the parent, "." / ".." for new dirs,
+//!   zone free on delete). Metadata is written straight to disc
+//!   (no journal record of these writes) and SEGI creation is not
+//!   ported yet (`-ENOSPC` once the 114 SEGD entries are full).
 //! Deviations from upstream (documented, no silent change):
-//! create/truncate/append opens, remove/mkdir/rmdir/rename/
-//! format, attr add/delete and the alloc/free ioctls are still
-//! rejected (`-EACCES`, or `-EROFS` on read-only mounts for
-//! write opens); journal replay at mount is
+//! rename/format/chstat/symlink, attr add/delete and the
+//! alloc/free ioctls are still rejected; journal replay at mount is
 //! done (upstream `pfsJournalRestore`: magic/checksum validated,
 //! logged blocks replayed and the journal reset) and
 //! `PDIOC_CLRFSCKSTAT` rewrites the superblock fsck word; the
@@ -180,6 +181,10 @@ const EBUSY: i32 = 16;
 const EBADF: i32 = 9;
 /// ENOSPC.
 const ENOSPC: i32 = 28;
+/// ENOTEMPTY.
+const ENOTEMPTY: i32 = 90;
+/// PFS file attribute: closed bit (`PFS_FIO_ATTR_CLOSED`).
+const FIO_ATTR_CLOSED: u16 = 0x0080;
 /// O_RDWR.
 const O_RDWR: i32 = 0x0003;
 
@@ -1361,6 +1366,404 @@ fn write_data(mnt: *mut Mount, ino: &Inode, mut pos: u64, src: *const u8, len: u
     }
 }
 
+// --- inode creation / removal, directory mutation ---
+
+/// Split `path` into (parent inode, parent blockinfo, final name).
+#[inline(never)]
+fn split_parent(
+    mnt: *mut Mount,
+    path: *const u8,
+) -> Result<(Inode, BlockInfo, [u8; 256], usize), i32> {
+    unsafe {
+        let mut pb = [0u8; 512];
+        let mut plen = 0usize;
+        let mut p = path;
+        while *p != 0 && plen < 510 {
+            pb[plen] = *p;
+            plen += 1;
+            p = p.add(1);
+        }
+        // strip trailing slashes
+        while plen > 0 && pb[plen - 1] == b'/' {
+            plen -= 1;
+        }
+        if plen == 0 {
+            return Err(ENOENT);
+        }
+        pb[plen] = 0;
+        // last component
+        let mut slash = plen;
+        while slash > 0 && pb[slash - 1] != b'/' {
+            slash -= 1;
+        }
+        let name_start = slash;
+        let mut name_len = plen - name_start;
+        if name_len == 0 || name_len > 255 {
+            return Err(EINVAL);
+        }
+        if (name_len == 1 && pb[name_start] == b'.')
+            || (name_len == 2 && pb[name_start] == b'.' && pb[name_start + 1] == b'.')
+        {
+            return Err(EINVAL);
+        }
+        let mut name = [0u8; 256];
+        core::ptr::copy_nonoverlapping(pb.as_ptr().add(name_start), name.as_mut_ptr(), name_len);
+        name[name_len] = 0;
+        let (parent, parent_bi) = if slash == 0 {
+            // "name" (relative to current dir) or "/name" (root)
+            if plen > name_len {
+                let ri = read_inode(mnt, (*mnt).root, SEGD_MAGIC)?;
+                (ri, (*mnt).root)
+            } else {
+                let ci = read_inode(mnt, (*mnt).cur_dir, SEGD_MAGIC)?;
+                (ci, (*mnt).cur_dir)
+            }
+        } else {
+            pb[slash] = 0;
+            resolve_path(mnt, pb.as_ptr())?
+        };
+        if parent.mode & S_IFMT != S_IFDIR {
+            return Err(ENOTDIR);
+        }
+        let _ = &mut name_len;
+        Ok((parent, parent_bi, name, name_len))
+    }
+}
+
+/// `pfsInodeCreate` (`dir.c`): allocate and initialize a new inode.
+/// For directories a second zone is allocated for the "." / ".."
+/// dentries. Timestamps are left zero (no clock import in this port).
+#[inline(never)]
+fn inode_create(
+    mnt: *mut Mount,
+    parent: &Inode,
+    mode: u16,
+    uid: u16,
+    gid: u16,
+) -> Result<(Inode, BlockInfo), i32> {
+    unsafe {
+        let is_dir = mode & S_IFMT == S_IFDIR;
+        let hint = parent.inode_block.number;
+        let sub_hint = parent.inode_block.subpart as u32;
+        let a = alloc_zones(mnt, sub_hint, hint, 1)?;
+        let mut ino = INODE_EMPTY;
+        ino.magic = SEGD_MAGIC;
+        ino.inode_block = a;
+        ino.last_segment = a;
+        ino.mode = mode;
+        ino.uid = uid;
+        ino.gid = gid;
+        ino.subpart = a.subpart as u32;
+        ino.data[0] = a;
+        if is_dir {
+            ino.attr = 0xA0;
+            ino.size = 512;
+            ino.number_data = 2;
+            ino.number_blocks = 2;
+        } else {
+            ino.number_data = 1;
+            ino.number_blocks = 1;
+        }
+        ino.number_segdesg = 1;
+        if is_dir {
+            let b = alloc_zones(mnt, sub_hint, a.number.wrapping_add(1), 1)?;
+            ino.data[1] = b;
+            ino.number_blocks = ino.number_blocks.wrapping_add(b.count as u32);
+        }
+        write_inode(mnt, a, &ino)?;
+        if is_dir {
+            // pfsFillSelfAndParentDentries
+            let mut buf = [0u8; 512];
+            let dp = buf.as_mut_ptr();
+            wd32(dp, a.number);
+            *dp.add(4) = a.subpart as u8;
+            *dp.add(5) = 1;
+            wd16(dp.add(6), 12 | S_IFDIR);
+            *dp.add(8) = b'.';
+            let q = dp.add(12);
+            wd32(q, parent.inode_block.number);
+            *q.add(4) = parent.inode_block.subpart as u8;
+            *q.add(5) = 2;
+            wd16(q.add(6), 500 | S_IFDIR);
+            *q.add(8) = b'.';
+            *q.add(9) = b'.';
+            write_data(mnt, &ino, 0, buf.as_ptr(), 512)?;
+        }
+        Ok((ino, a))
+    }
+}
+
+/// Store a single dentry header/name at byte `pos` of `dir`.
+#[inline(never)]
+fn dir_write_dentry(
+    mnt: *mut Mount,
+    dir: &Inode,
+    pos: u64,
+    inode: u32,
+    sub: u8,
+    plen: u8,
+    alen: u16,
+    name: *const u8,
+) -> Result<(), i32> {
+    unsafe {
+        let mut buf = [0u8; 264];
+        let bp = buf.as_mut_ptr();
+        wd32(bp, inode);
+        *bp.add(4) = sub;
+        *bp.add(5) = plen;
+        wd16(bp.add(6), alen);
+        let n = plen as usize;
+        if n > 0 {
+            core::ptr::copy_nonoverlapping(name, bp.add(8), n);
+        }
+        write_data(mnt, dir, pos, buf.as_ptr(), 8 + n)?;
+        Ok(())
+    }
+}
+
+/// Rewrite only the aLen word of the dentry at `pos`.
+#[inline(never)]
+fn dir_write_alen(mnt: *mut Mount, dir: &Inode, pos: u64, alen: u16) -> Result<(), i32> {
+    let b = alen.to_le_bytes();
+    write_data(mnt, dir, pos + 6, b.as_ptr(), 2).map(|_| ())
+}
+
+/// Find a dentry by name (option 0) or one with room for a
+/// `new_len`-byte dentry (`pfsGetDentry` option 1).
+#[inline(never)]
+fn dir_find(
+    mnt: *mut Mount,
+    dir: &Inode,
+    name: *const u8,
+    name_len: usize,
+    want_space: bool,
+    new_len: u32,
+) -> Result<(u64, Dentry), i32> {
+    unsafe {
+        let mut pos = 0u64;
+        let mut de = Dentry {
+            inode: 0,
+            sub: 0,
+            plen: 0,
+            alen: 0,
+            mode_bits: 0,
+            name: [0; 256],
+        };
+        while pos < dir.size {
+            if !read_dentry(mnt, dir, pos, &mut de)? {
+                break;
+            }
+            if de.alen & 3 != 0 {
+                return Err(EIO);
+            }
+            let dentry_len = ((de.plen as u32 + 8 + 3) & 0x1FC) as u32;
+            let ok = if !want_space {
+                if de.plen as usize == name_len && name_len > 0 {
+                    let mut eq = true;
+                    let mut k = 0usize;
+                    while k < name_len {
+                        if *de.name.as_ptr().add(k) != *name.add(k) {
+                            eq = false;
+                            break;
+                        }
+                        k += 1;
+                    }
+                    eq
+                } else {
+                    false
+                }
+            } else if de.inode != 0 || de.alen < new_len {
+                de.alen >= dentry_len && de.alen - dentry_len >= new_len
+            } else {
+                true
+            };
+            if ok {
+                return Ok((pos, de));
+            }
+            pos += de.alen as u64;
+        }
+        Err(ENOENT)
+    }
+}
+
+/// `pfsDirAddEntry` (`dir.c`): insert a dentry, growing the directory
+/// by one sector when there is no room.
+#[inline(never)]
+fn dir_add_entry(
+    mnt: *mut Mount,
+    dir: *mut Inode,
+    dir_bi: BlockInfo,
+    name: *const u8,
+    name_len: usize,
+    bi: BlockInfo,
+    mode: u16,
+) -> Result<(), i32> {
+    unsafe {
+        let new_len = ((name_len as u32 + 8 + 3) & !3) as u32;
+        match dir_find(mnt, &*dir, name, name_len, true, new_len) {
+            Ok((pos, de)) => {
+                let mut len = de.alen;
+                if de.plen != 0 {
+                    len -= ((de.plen as u32 + 11) & 0x1FC) as u32;
+                }
+                let prev_alen = de.alen - len;
+                dir_write_alen(mnt, &*dir, pos, (de.mode_bits) | prev_alen as u16)?;
+                let ins = pos + prev_alen as u64;
+                dir_write_dentry(mnt, &*dir, ins, bi.number, bi.subpart as u8, name_len as u8, len as u16 | mode, name)?;
+            }
+            Err(ENOENT) => {
+                let pos = (*dir).size;
+                file_extend(mnt, dir, pos + 512)?;
+                dir_write_dentry(mnt, &*dir, pos, bi.number, bi.subpart as u8, name_len as u8, 512 | mode, name)?;
+                (*dir).size = pos + 512;
+            }
+            Err(e) => return Err(e),
+        }
+        write_inode(mnt, dir_bi, &*dir)
+    }
+}
+
+/// `pfsDirRemoveEntry` (`dir.c`): merge the removed dentry into its
+/// predecessor (or empty it when it is first in the sector).
+#[inline(never)]
+fn dir_remove_entry(
+    mnt: *mut Mount,
+    dir: *mut Inode,
+    dir_bi: BlockInfo,
+    name: *const u8,
+    name_len: usize,
+) -> Result<(), i32> {
+    unsafe {
+        let (target, _de) = dir_find(mnt, &*dir, name, name_len, false, 0)?;
+        let base = target & !511u64;
+        let mut pos = base;
+        let mut dlast: Option<(u64, u32, u16)> = None; // (pos, aLen, mode)
+        while pos < base + 512 && pos < (*dir).size {
+            let mut de = Dentry {
+                inode: 0,
+                sub: 0,
+                plen: 0,
+                alen: 0,
+                mode_bits: 0,
+                name: [0; 256],
+            };
+            if !read_dentry(mnt, &*dir, pos, &mut de)? {
+                break;
+            }
+            let a_len = de.alen;
+            if pos == target {
+                match dlast {
+                    Some((dpos, dalen, dmode)) => {
+                        dir_write_alen(mnt, &*dir, dpos, dmode | (dalen.wrapping_add(a_len) as u16))?;
+                    }
+                    None => {
+                        let zeros = [0u8; 5];
+                        write_data(mnt, &*dir, pos, zeros.as_ptr(), 5)?;
+                        if pos + a_len as u64 >= (*dir).size {
+                            (*dir).size -= a_len as u64;
+                        }
+                    }
+                }
+                return write_inode(mnt, dir_bi, &*dir);
+            }
+            dlast = Some((pos, a_len, de.mode_bits));
+            pos += a_len as u64;
+        }
+        Err(ENOENT)
+    }
+}
+
+/// Free the data zones past `keep_size` and shrink the segment list
+/// (`pfsFreeZones`, SEGD-level).
+#[inline(never)]
+fn free_file_data(mnt: *mut Mount, ino: *mut Inode, keep_size: u64) -> Result<(), i32> {
+    unsafe {
+        let zb = (*mnt).zsize as u64;
+        if zb == 0 {
+            return Err(EIO);
+        }
+        let zones = (keep_size / zb) + ((keep_size % zb != 0) as u64);
+        let mut j = zones as u32;
+        let mut i: u32 = 1;
+        while i < (*ino).number_data {
+            let idx = fix_index(i) as usize;
+            let c = (*ino).data[idx].count as u32;
+            if j == 0 {
+                if c != 0 {
+                    bitmap_free(mnt, &(*ino).data[idx])?;
+                    (*ino).data[idx] = BI_EMPTY;
+                }
+            } else if j < c {
+                let tail = BlockInfo {
+                    number: (*ino).data[idx].number.wrapping_add(j),
+                    subpart: (*ino).data[idx].subpart,
+                    count: (c - j) as u16,
+                };
+                bitmap_free(mnt, &tail)?;
+                (*ino).data[idx].count = j as u16;
+                j = 0;
+            } else {
+                j -= c;
+            }
+            i += 1;
+        }
+        // drop trailing empty entries
+        let mut nd: u32 = 1;
+        let mut k: u32 = 1;
+        while k < (*ino).number_data {
+            if (*ino).data[fix_index(k) as usize].count != 0 {
+                nd = k + 1;
+            }
+            k += 1;
+        }
+        (*ino).number_data = nd;
+        let mut blocks: u32 = 0;
+        let mut k: u32 = 0;
+        while k < nd {
+            blocks = blocks.wrapping_add((*ino).data[fix_index(k) as usize].count as u32);
+            k += 1;
+        }
+        (*ino).number_blocks = blocks;
+        (*ino).last_segment = if nd > 1 {
+            (*ino).data[fix_index(nd - 1) as usize]
+        } else {
+            (*ino).data[0]
+        };
+        Ok(())
+    }
+}
+
+/// Free every zone of `ino` (including the inode zone and the SEGI
+/// chain) and zero its meta block (`pfsBitmapFreeInodeBlocks`).
+#[inline(never)]
+fn delete_inode(mnt: *mut Mount, ino: &Inode, bi: BlockInfo) -> Result<(), i32> {
+    unsafe {
+        let mut cur = *ino;
+        let mut cur_bi = bi;
+        loop {
+            let mut k: u32 = 0;
+            while k < cur.number_data {
+                let b = cur.data[fix_index(k) as usize];
+                if b.count != 0 {
+                    bitmap_free(mnt, &b)?;
+                }
+                k += 1;
+            }
+            if cur.next_segment.number == 0 {
+                break;
+            }
+            cur_bi = cur.next_segment;
+            cur = read_inode(mnt, cur_bi, SEGI_MAGIC)?;
+        }
+        // zero the inode block
+        let d = inner();
+        let buf = (*d).meta.0.as_mut_ptr();
+        core::ptr::write_bytes(buf, 0, META);
+        let sector = bi.number.wrapping_mul((*mnt).zsec);
+        xfer_write(mnt, bi.subpart as u32, sector, buf, 2)
+    }
+}
+
 // --- mount / umount ---
 
 /// `pfsBitmapCalcFreeZones` transliteration (read-only scan).
@@ -1569,7 +1972,7 @@ fn alloc_slot() -> *mut Slot {
 }
 
 #[inline(never)]
-fn open_common(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i32 {
+fn open_common(file: *mut IopFile, name: *const u8, flags: i32, mode: i32, is_dir: bool) -> i32 {
     unsafe {
         let unit = (*file).unit;
         let mnt = mount_at(unit);
@@ -1578,18 +1981,8 @@ fn open_common(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) ->
         }
         let rw = flags & 3;
         let is_write = rw == O_WRONLY || rw == O_RDWR;
-        if !is_dir {
-            // create/truncate are not ported yet (see crate docs)
-            if flags & (O_CREAT | O_TRUNC | O_EXCL) != 0 {
-                return if (*mnt).flags & MOUNT_RDONLY != 0 {
-                    -EROFS
-                } else {
-                    -EACCES
-                };
-            }
-            if is_write && (*mnt).flags & MOUNT_RDONLY != 0 {
-                return -EROFS;
-            }
+        if is_write && (*mnt).flags & MOUNT_RDONLY != 0 {
+            return -EROFS;
         }
         fs_lock();
         let slot = alloc_slot();
@@ -1597,54 +1990,121 @@ fn open_common(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) ->
             fs_unlock();
             return -EMFILE;
         }
-        let resolved = resolve_path(mnt, name);
-        match resolved {
+        let mut resolved = resolve_path(mnt, name);
+        let mut created = false;
+        if let Err(e) = resolved {
+            if e == ENOENT && !is_dir && flags & O_CREAT != 0 {
+                match split_parent(mnt, name) {
+                    Err(e2) => {
+                        fs_unlock();
+                        return e2;
+                    }
+                    Ok((mut parent, parent_bi, mut fname, nlen)) => {
+                        if !access_ok(&parent, 2) {
+                            fs_unlock();
+                            return -EACCES;
+                        }
+                        let imode = mode as u16;
+                        match inode_create(mnt, &parent, imode, 0xFFFF, 0xFFFF) {
+                            Err(e2) => {
+                                fs_unlock();
+                                return e2;
+                            }
+                            Ok((child, child_bi)) => {
+                                match dir_add_entry(
+                                    mnt,
+                                    &mut parent,
+                                    parent_bi,
+                                    fname.as_mut_ptr(),
+                                    nlen,
+                                    child_bi,
+                                    imode,
+                                ) {
+                                    Err(e2) => {
+                                        let _ = delete_inode(mnt, &child, child_bi);
+                                        fs_unlock();
+                                        return e2;
+                                    }
+                                    Ok(()) => {
+                                        resolved = Ok((child, child_bi));
+                                        created = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                fs_unlock();
+                return e;
+            }
+        }
+        let (mut ino, bi) = match resolved {
+            Ok(v) => v,
             Err(e) => {
                 fs_unlock();
-                e
+                return e;
             }
-            Ok((ino, bi)) => {
-                let isdir = ino.mode & S_IFMT == S_IFDIR;
-                if is_dir && !isdir {
-                    fs_unlock();
-                    return -ENOTDIR;
-                }
-                if !is_dir && isdir {
+        };
+        if !created {
+            if flags & O_CREAT != 0 && flags & O_EXCL != 0 {
+                fs_unlock();
+                return -EEXIST;
+            }
+            if is_dir && ino.mode & S_IFMT != S_IFDIR {
+                fs_unlock();
+                return -ENOTDIR;
+            }
+            if !is_dir && ino.mode & S_IFMT == S_IFDIR {
+                fs_unlock();
+                return -EISDIR;
+            }
+            let want = match rw {
+                x if x == O_WRONLY => 2,
+                x if x == O_RDWR => 6,
+                _ => 4,
+            };
+            if !is_dir && !access_ok(&ino, want) {
+                fs_unlock();
+                return -EACCES;
+            }
+            if flags & O_TRUNC != 0 {
+                if is_dir {
                     fs_unlock();
                     return -EISDIR;
                 }
-                let want = match rw {
-                    x if x == O_WRONLY => 2,
-                    x if x == O_RDWR => 6,
-                    _ => 4,
-                };
-                if !is_dir && !access_ok(&ino, want) {
+                if let Err(e) = free_file_data(mnt, &mut ino, 0) {
                     fs_unlock();
-                    return -EACCES;
+                    return e;
                 }
-                slot_clear(slot);
-                (*slot).used = true;
-                (*slot).mount_unit = unit as u8;
-                (*slot).is_dir = is_dir;
-                (*slot).inode = ino;
-                (*slot).inode_bi = bi;
-                if flags & O_APPEND != 0 {
-                    (*slot).pos = ino.size;
+                ino.size = 0;
+                if let Err(e) = write_inode(mnt, bi, &ino) {
+                    fs_unlock();
+                    return e;
                 }
-                (*file).privdata = slot as *mut c_void;
-                fs_unlock();
-                0
             }
         }
+        slot_clear(slot);
+        (*slot).used = true;
+        (*slot).mount_unit = unit as u8;
+        (*slot).is_dir = is_dir;
+        (*slot).inode = ino;
+        (*slot).inode_bi = bi;
+        if flags & O_APPEND != 0 {
+            (*slot).pos = ino.size;
+        }
+        (*file).privdata = slot as *mut c_void;
+        fs_unlock();
+        0
     }
 }
 
-extern "C" fn pfs_open_x(file: *mut IopFile, name: *const u8, flags: i32, _mode: i32) -> i32 {
-    open_common(file, name, flags, false)
+extern "C" fn pfs_open_x(file: *mut IopFile, name: *const u8, flags: i32, mode: i32) -> i32 {
+    open_common(file, name, flags, mode, false)
 }
 
 extern "C" fn pfs_dopen(file: *mut IopFile, name: *const u8) -> i32 {
-    open_common(file, name, 0, true)
+    open_common(file, name, 0, 0, true)
 }
 
 extern "C" fn pfs_close(file: *mut IopFile) -> i32 {
@@ -1665,7 +2125,7 @@ extern "C" fn pfs_read(file: *mut IopFile, buf: *mut u8, size: i32) -> i32 {
         if slot.is_null() {
             return -EBADF;
         }
-        if (*slot).is_dir {
+        if (*slot).is_dir || (*slot).inode.mode & S_IFMT == S_IFDIR {
             return -EISDIR;
         }
         if size < 0 {
@@ -1696,7 +2156,7 @@ extern "C" fn pfs_write(file: *mut IopFile, buf: *const u8, size: i32) -> i32 {
         if slot.is_null() {
             return -EBADF;
         }
-        if (*slot).is_dir {
+        if (*slot).is_dir || (*slot).inode.mode & S_IFMT == S_IFDIR {
             return -EISDIR;
         }
         if size < 0 {
@@ -2128,12 +2588,171 @@ extern "C" fn pfs_ret0_dev(_dev: *mut IopDevice) -> i32 {
 extern "C" fn pfs_ioctl(_file: *mut IopFile, _cmd: i32, _param: *mut c_void) -> i32 {
     -1
 }
-/// Read-only rejects for mutating plain ops.
-extern "C" fn pfs_eacces_str(_file: *mut IopFile, _name: *const u8) -> i32 {
-    -EACCES
+/// Is there any dentry other than "." / ".." in `dir`
+/// (`pfsCheckDirForFiles`)? Returns true when the dir is empty.
+#[inline(never)]
+fn dir_is_empty(mnt: *mut Mount, dir: &Inode) -> Result<bool, i32> {
+    unsafe {
+        let mut pos = 0u64;
+        let mut de = Dentry {
+            inode: 0,
+            sub: 0,
+            plen: 0,
+            alen: 0,
+            mode_bits: 0,
+            name: [0; 256],
+        };
+        while pos < dir.size {
+            if !read_dentry(mnt, dir, pos, &mut de)? {
+                break;
+            }
+            if de.plen != 0 {
+                let is_dot = de.plen == 1 && de.name[0] == b'.';
+                let is_dotdot = de.plen == 2 && de.name[0] == b'.' && de.name[1] == b'.';
+                if !is_dot && !is_dotdot {
+                    return Ok(false);
+                }
+            }
+            pos += de.alen as u64;
+        }
+        Ok(true)
+    }
 }
-extern "C" fn pfs_eacces_mkdir(_file: *mut IopFile, _path: *const u8, _mode: i32) -> i32 {
-    -EACCES
+
+/// Shared `remove`/`rmdir` body (upstream `_remove`).
+#[inline(never)]
+fn remove_common(file: *mut IopFile, path: *const u8, is_dir: bool) -> i32 {
+    unsafe {
+        let mnt = mount_at((*file).unit);
+        if mnt.is_null() {
+            return -ENODEV;
+        }
+        if (*mnt).flags & MOUNT_RDONLY != 0 {
+            return -EROFS;
+        }
+        fs_lock();
+        let out = match resolve_path(mnt, path) {
+            Err(e) => e,
+            Ok((ino, bi)) => {
+                let mut rv = 0;
+                if is_dir {
+                    if ino.mode & S_IFMT != S_IFDIR {
+                        rv = -ENOTDIR;
+                    } else {
+                        match dir_is_empty(mnt, &ino) {
+                            Err(e) => rv = e,
+                            Ok(false) => rv = -ENOTEMPTY,
+                            Ok(true) => {
+                                if (bi.number == (*mnt).root.number && bi.subpart == (*mnt).root.subpart)
+                                    || (bi.number == (*mnt).cur_dir.number
+                                        && bi.subpart == (*mnt).cur_dir.subpart)
+                                {
+                                    rv = -EBUSY;
+                                }
+                            }
+                        }
+                    }
+                } else if ino.mode & S_IFMT == S_IFDIR {
+                    rv = -EISDIR;
+                }
+                if rv == 0 {
+                    match split_parent(mnt, path) {
+                        Err(e) => rv = e,
+                        Ok((mut parent, parent_bi, mut fname, nlen)) => {
+                            if ino.uid != 0 && !access_ok(&ino, 2) {
+                                rv = -EACCES;
+                            }
+                            // an open slot on the inode blocks removal
+                            let d = inner();
+                            let mut i = 0usize;
+                            while i < MAX_OPEN {
+                                let sl = (*d).slots.as_ptr().add(i);
+                                if (*sl).used
+                                    && (*sl).inode_bi.number == bi.number
+                                    && (*sl).inode_bi.subpart == bi.subpart
+                                {
+                                    rv = -EBUSY;
+                                    break;
+                                }
+                                i += 1;
+                            }
+                            if rv == 0 {
+                                match dir_remove_entry(mnt, &mut parent, parent_bi, fname.as_mut_ptr(), nlen) {
+                                    Err(e) => rv = e,
+                                    Ok(()) => match delete_inode(mnt, &ino, bi) {
+                                        Err(e) => rv = e,
+                                        Ok(()) => rv = 0,
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+                rv
+            }
+        };
+        fs_unlock();
+        out
+    }
+}
+
+extern "C" fn pfs_remove(file: *mut IopFile, name: *const u8) -> i32 {
+    remove_common(file, name, false)
+}
+extern "C" fn pfs_rmdir(file: *mut IopFile, name: *const u8) -> i32 {
+    remove_common(file, name, true)
+}
+
+/// `pfsFioMkdir` (`pfs_fio.c`): create a directory through the same
+/// inode-create + dir-entry path as `open(O_CREAT)`.
+extern "C" fn pfs_mkdir(file: *mut IopFile, path: *const u8, mode: i32) -> i32 {
+    unsafe {
+        let mnt = mount_at((*file).unit);
+        if mnt.is_null() {
+            return -ENODEV;
+        }
+        if (*mnt).flags & MOUNT_RDONLY != 0 {
+            return -EROFS;
+        }
+        fs_lock();
+        let mut rv = 0;
+        match resolve_path(mnt, path) {
+            Ok(_) => rv = -EEXIST,
+            Err(e) if e != ENOENT => rv = e,
+            Err(_) => match split_parent(mnt, path) {
+                Err(e) => rv = e,
+                Ok((mut parent, parent_bi, mut fname, nlen)) => {
+                    if !access_ok(&parent, 2) {
+                        rv = -EACCES;
+                    } else {
+                        let dmode = ((mode as u16) & 0xFFF) | S_IFDIR;
+                        match inode_create(mnt, &parent, dmode, 0xFFFF, 0xFFFF) {
+                            Err(e) => rv = e,
+                            Ok((child, child_bi)) => {
+                                match dir_add_entry(
+                                    mnt,
+                                    &mut parent,
+                                    parent_bi,
+                                    fname.as_mut_ptr(),
+                                    nlen,
+                                    child_bi,
+                                    dmode,
+                                ) {
+                                    Err(e) => {
+                                        let _ = delete_inode(mnt, &child, child_bi);
+                                        rv = e;
+                                    }
+                                    Ok(()) => rv = 0,
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        }
+        fs_unlock();
+        rv
+    }
 }
 extern "C" fn pfs_eacces_rename(
     _file: *mut IopFile,
@@ -2181,9 +2800,9 @@ static PFS_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
     write: pfs_write,
     lseek: pfs_lseek,
     ioctl: pfs_ioctl,
-    remove: pfs_eacces_str,
-    mkdir: pfs_eacces_mkdir,
-    rmdir: pfs_eacces_str,
+    remove: pfs_remove,
+    mkdir: pfs_mkdir,
+    rmdir: pfs_rmdir,
     dopen: pfs_dopen,
     dclose: pfs_close,
     dread: pfs_dread,
