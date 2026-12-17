@@ -198,6 +198,11 @@ pub unsafe fn SsSetNoiseOn(voll: i16, volr: i16) {
     _SsVmNoiseOn(voll as u16, volr as u16);
 }
 
+/// `SsSeqPlay` (`ssplay.c`).
+pub unsafe fn SsSeqPlay(sep_no: i16, play_mode: i8, l_count: i16) {
+    Snd_SetPlayMode(sep_no, 0, play_mode, l_count as i8);
+}
+
 /// `SsSepPlay` (`ssplay.c`).
 pub unsafe fn SsSepPlay(sep_no: i16, seq_no: i16, play_mode: i8, l_count: i16) {
     Snd_SetPlayMode(sep_no, seq_no, play_mode, l_count as i8);
