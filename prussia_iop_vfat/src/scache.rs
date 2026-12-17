@@ -13,9 +13,7 @@
 
 use core::ffi::c_void;
 
-use prussia_iop_kernel::imports::{
-    AllocSysMemory, CpuResumeIntr, CpuSuspendIntr, FreeSysMemory,
-};
+use crate::common::{kfree, kmalloc};
 
 /// Number of cache slots (1 slot = 1 block).
 pub const CACHE_SIZE: usize = 32;
@@ -69,27 +67,6 @@ pub struct CacheSet {
     pub write_flag: u32,
     /// Bytes per slot (upstream compile-time `BLOCK_SIZE`).
     pub block_size: u32,
-}
-
-/// `malloc` (the modules' sysmem wrapper: interrupts suspended).
-fn cache_malloc(size: u32) -> *mut c_void {
-    unsafe {
-        let mut old_state: i32 = 0;
-        CpuSuspendIntr(&mut old_state);
-        let p = AllocSysMemory(0, size as i32, core::ptr::null_mut());
-        CpuResumeIntr(old_state);
-        p
-    }
-}
-
-/// `free` (the modules' sysmem wrapper).
-fn cache_free(p: *mut c_void) {
-    unsafe {
-        let mut old_state: i32 = 0;
-        CpuSuspendIntr(&mut old_state);
-        FreeSysMemory(p);
-        CpuResumeIntr(old_state);
-    }
 }
 
 /// `initRecords`.
@@ -273,10 +250,10 @@ pub fn scache_write_sector(cache: *mut CacheSet, sector: u32) -> i32 {
 pub fn scache_kill(cache: *mut CacheSet) {
     let cache = unsafe { &mut *cache };
     if !cache.sector_buf.is_null() {
-        cache_free(cache.sector_buf as *mut c_void);
+        kfree(cache.sector_buf as *mut c_void);
         cache.sector_buf = core::ptr::null_mut();
     }
-    cache_free(cache as *mut CacheSet as *mut c_void);
+    kfree(cache as *mut CacheSet as *mut c_void);
 }
 
 /// `scache_close`: flush and free.
@@ -301,14 +278,14 @@ pub fn scache_init(
     sector_size: u32,
     block_size: u32,
 ) -> *mut CacheSet {
-    let cache = cache_malloc(core::mem::size_of::<CacheSet>() as u32) as *mut CacheSet;
+    let cache = kmalloc(core::mem::size_of::<CacheSet>() as u32) as *mut CacheSet;
     if cache.is_null() {
         return core::ptr::null_mut();
     }
 
-    let sector_buf = cache_malloc(block_size * CACHE_SIZE as u32) as *mut u8;
+    let sector_buf = kmalloc(block_size * CACHE_SIZE as u32) as *mut u8;
     if sector_buf.is_null() {
-        cache_free(cache as *mut c_void);
+        kfree(cache as *mut c_void);
         return core::ptr::null_mut();
     }
 

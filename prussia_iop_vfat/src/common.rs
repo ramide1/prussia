@@ -42,3 +42,27 @@ pub unsafe fn get_ui32_2(buf1: *const u8, buf2: *const u8) -> u32 {
 pub unsafe fn get_ui16(buf: *const u8) -> u32 {
     (*buf as u32).wrapping_add((*buf.add(1) as u32) << 8)
 }
+
+use core::ffi::c_void;
+use prussia_iop_kernel::imports::{AllocSysMemory, CpuResumeIntr, CpuSuspendIntr, FreeSysMemory};
+
+/// `malloc` (the modules' sysmem wrapper: interrupts suspended).
+pub(crate) fn kmalloc(size: u32) -> *mut c_void {
+    unsafe {
+        let mut old_state: i32 = 0;
+        CpuSuspendIntr(&mut old_state);
+        let p = AllocSysMemory(0, size as i32, core::ptr::null_mut());
+        CpuResumeIntr(old_state);
+        p
+    }
+}
+
+/// `free` (the modules' sysmem wrapper).
+pub(crate) fn kfree(p: *mut c_void) {
+    unsafe {
+        let mut old_state: i32 = 0;
+        CpuSuspendIntr(&mut old_state);
+        FreeSysMemory(p);
+        CpuResumeIntr(old_state);
+    }
+}
