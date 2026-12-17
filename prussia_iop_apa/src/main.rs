@@ -26,13 +26,16 @@
 //!   (4 MiB-ish first-chunk window — bulk cross-sub access goes
 //!   through `HIOCTRANSFER` ioctl2, in both directions);
 //! - `devctl` HDIOC_TOTALSECTOR/MAXSECTOR/STATUS/FORMATVER/
-//!   FREESECTOR/FLUSH/IDLE*; `ioctl2` HIOCGETSIZE/HIOCNSUB/
-//!   HIOCTRANSFER/HIOCFLUSH.
+//!   FREESECTOR/FLUSH/IDLE*/SWAPTMP; `ioctl2` HIOCGETSIZE/
+//!   HIOCNSUB/HIOCTRANSFER/HIOCFLUSH;
+//! - header mutations: `rename` (unofficial upstream `apaRename`)
+//!   and `HDIOC_SWAPTMP` (`devctlSwapTemp`) write the affected
+//!   headers through the in-memory APA journal
+//!   (`apaJournalWrite`/`Flush`/`Reset`).
 //! Deviations from upstream (all documented behavior changes,
-//! no silent divergences): every mutating operation (`write`,
-//! `format`, `remove`, `rename`, partition create syntax,
-//! `HIOCADDSUB`/`HIOCDELSUB`, error-sector ioctls,
-//! `HDIOC_SWAPTMP`) returns `-EPERM`/`-EACCES`; partition
+//! no silent divergences): `write`, `format`, `remove`/`rmdir`,
+//! partition create syntax, `HIOCADDSUB`/`HIOCDELSUB` and the
+//! error-sector ioctls return `-EPERM`/`-EACCES`; partition
 //! passwords are not checked (upstream would `-EACCES` on
 //! mismatch for write opens); journal replay at connect is
 //! replaced by validation-only (no writes to replay).
@@ -96,6 +99,14 @@ const MAX_VOLUMES: usize = 2;
 const MAX_OPEN: usize = 8;
 /// APA constants (`libapa.h` / `hdd-ioctl.h`).
 const APA_MAGIC: u32 = 0x0041_5041;
+/// `APAL_MAGIC` ('APAL').
+const APAL_MAGIC: u32 = 0x4150_414C;
+/// `APA_SECTOR_APAL` (journal).
+const APA_SECTOR_APAL: u32 = 8;
+/// `APA_SECTOR_APAL_HEADERS` (journal payload area).
+const APA_SECTOR_APAL_HEADERS: u32 = 10;
+/// APA header size in bytes (2 sectors).
+const APA_HDR_BYTES: usize = 1024;
 /// APA header size in sectors (1024 bytes: header + subs[]).
 const APA_HDR_SECTORS: u16 = 2;
 /// APA_IDMAX.
@@ -119,6 +130,8 @@ const ENXIO: i32 = 6;
 const EACCES: i32 = 13;
 /// EBUSY.
 const EBUSY: i32 = 16;
+/// EEXIST.
+const EEXIST: i32 = 17;
 /// EINVAL.
 const EINVAL: i32 = 22;
 /// EMFILE.
@@ -244,6 +257,7 @@ struct Inner {
     lock_sema: i32,
     hdr: AlignBuf,
     hdr2: AlignBuf,
+    journal: AlignBuf,
 }
 
 static mut DATA: Inner = Inner {
@@ -252,6 +266,7 @@ static mut DATA: Inner = Inner {
     lock_sema: -1,
     hdr: AlignBuf([0; 1024]),
     hdr2: AlignBuf([0; 1024]),
+    journal: AlignBuf([0; 1024]),
 };
 
 fn inner() -> *mut Inner {
@@ -269,6 +284,22 @@ fn rd32(p: *const u8) -> u32 {
             | ((*p.add(1) as u32) << 8)
             | ((*p.add(2) as u32) << 16)
             | ((*p.add(3) as u32) << 24)
+    }
+}
+#[inline(always)]
+fn wd16(p: *mut u8, v: u16) {
+    unsafe {
+        *p = v as u8;
+        *p.add(1) = (v >> 8) as u8;
+    }
+}
+#[inline(always)]
+fn wd32(p: *mut u8, v: u32) {
+    unsafe {
+        *p = v as u8;
+        *p.add(1) = (v >> 8) as u8;
+        *p.add(2) = (v >> 16) as u8;
+        *p.add(3) = (v >> 24) as u8;
     }
 }
 
@@ -395,6 +426,81 @@ fn vol_write_sectors(v: *const Vol, lba: u64, buf: *const u8, count: u16) -> i32
     }
 }
 
+/// Recompute the APA header checksum (sum of words 1..256) into word 0.
+#[inline(never)]
+fn header_update_checksum(buf: *mut u8) {
+    unsafe {
+        let mut sum: u32 = 0;
+        let mut i = 1usize;
+        while i < 256 {
+            sum = sum.wrapping_add(rd32(buf.add(i * 4)));
+            i += 1;
+        }
+        wd32(buf, sum);
+    }
+}
+
+/// Zero the in-memory APA journal and stamp its magic
+/// (`apaJournalInit`/`apaJournalReset` payload).
+#[inline(never)]
+fn journal_init() {
+    unsafe {
+        let d = inner();
+        let j = (*d).journal.0.as_mut_ptr();
+        core::ptr::write_bytes(j, 0, 512);
+        wd32(j, APAL_MAGIC);
+    }
+}
+
+/// Stage one header in the on-disk journal (`apaJournalWrite`): checksum
+/// it in place, copy it to the journal area and record its target lba.
+#[inline(never)]
+fn journal_stage(vol: *const Vol, lba: u32, hdr: *mut u8) -> bool {
+    unsafe {
+        header_update_checksum(hdr);
+        let d = inner();
+        let j = (*d).journal.0.as_mut_ptr();
+        let num = rd32(j.add(4)) as usize;
+        if num >= 126 {
+            return false;
+        }
+        if vol_write_sectors(vol, APA_SECTOR_APAL_HEADERS as u64 + 2 * num as u64, hdr, 2) != 2 {
+            return false;
+        }
+        wd32(j.add(8 + num * 4), lba);
+        wd32(j.add(4), (num + 1) as u32);
+        true
+    }
+}
+
+/// Write the staged journal to disk (`apaJournalFlush`).
+#[inline(never)]
+fn journal_commit(vol: *const Vol) -> bool {
+    unsafe {
+        let d = inner();
+        let j = (*d).journal.0.as_ptr();
+        vol_write_sectors(vol, APA_SECTOR_APAL as u64, j, 1) == 1
+    }
+}
+
+/// Erase the on-disk journal (`apaJournalReset`).
+#[inline(never)]
+fn journal_erase(vol: *const Vol) -> bool {
+    unsafe {
+        let d = inner();
+        let j = (*d).journal.0.as_mut_ptr();
+        core::ptr::write_bytes(j, 0, 512);
+        wd32(j, APAL_MAGIC);
+        vol_write_sectors(vol, APA_SECTOR_APAL as u64, j, 1) == 1
+    }
+}
+
+/// Write one already-staged header to its final location.
+#[inline(never)]
+fn header_write(vol: *const Vol, lba: u32, hdr: *const u8) -> bool {
+    vol_write_sectors(vol, lba as u64, hdr, 2) == 2
+}
+
 /// Parsed fields of one APA header (offsets per `apa_header_t`).
 #[derive(Clone, Copy)]
 struct HdrInfo {
@@ -409,6 +515,19 @@ struct HdrInfo {
     main: u32,
     number: u32,
 }
+
+const HDR_EMPTY: HdrInfo = HdrInfo {
+    next: 0,
+    id: [0; APA_IDMAX],
+    start: 0,
+    length: 0,
+    ptype: 0,
+    flags: 0,
+    nsub: 0,
+    created: [0; 8],
+    main: 0,
+    number: 0,
+};
 
 #[inline(never)]
 fn parse_header(buf: *const u8) -> HdrInfo {
@@ -1145,7 +1264,7 @@ extern "C" fn apa_devctl(
     file: *mut IopFile,
     _name: *const u8,
     cmd: i32,
-    _arg: *mut c_void,
+    arg: *mut c_void,
     _arglen: u32,
     _buf: *mut c_void,
     _buflen: u32,
@@ -1207,7 +1326,14 @@ extern "C" fn apa_devctl(
                     r
                 }
             }
-            HDIOC_SWAPTMP | HDIOC_DEV9OFF => -EPERM,
+            HDIOC_SWAPTMP => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    devctl_swap_temp(vol, arg as *const u8)
+                }
+            }
+            HDIOC_DEV9OFF => -EPERM,
             _ => -EINVAL,
         }
     }
@@ -1343,13 +1469,127 @@ extern "C" fn apa_eperm_ioctl(_file: *mut IopFile, _cmd: i32, _param: *mut c_voi
 extern "C" fn apa_eperm_str(_file: *mut IopFile, _name: *const u8) -> i32 {
     -EPERM
 }
-/// `EPERM` rename (Phase A: read-only).
-extern "C" fn apa_eperm_rename(
-    _file: *mut IopFile,
-    _old: *const u8,
-    _new: *const u8,
-) -> i32 {
+/// `EPERM` symlink (upstream table).
+extern "C" fn apa_eperm_str_str(_file: *mut IopFile, _a: *const u8, _b: *const u8) -> i32 {
     -EPERM
+}
+/// `apaRename` (unofficial upstream helper): rename a partition.
+extern "C" fn apa_rename(file: *mut IopFile, old: *const u8, new_: *const u8) -> i32 {
+    unsafe {
+        let vol = vol_at((*file).unit);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        let mut old_id = [0u8; APA_IDMAX];
+        let mut new_id = [0u8; APA_IDMAX];
+        if parse_id(old, old_id.as_mut_ptr()) < 0 || parse_id(new_, new_id.as_mut_ptr()) < 0 {
+            return -EINVAL;
+        }
+        if old_id[0] == b'_' && old_id[1] == b'_' {
+            return -EACCES;
+        }
+        fs_lock();
+        let mut info = HDR_EMPTY;
+        if find_main_partition(vol, &new_id, &mut info) {
+            fs_unlock();
+            return -EEXIST;
+        }
+        let d = inner();
+        let mut i = 0usize;
+        while i < MAX_OPEN {
+            let sl = (*d).slots.as_ptr().add(i);
+            if (*sl).used && (*sl).id == old_id {
+                fs_unlock();
+                return -EBUSY;
+            }
+            i += 1;
+        }
+        if !find_main_partition(vol, &old_id, &mut info) {
+            fs_unlock();
+            return -ENOENT;
+        }
+        let hdr = (*d).hdr.0.as_mut_ptr();
+        if !read_header(vol, info.start, hdr) {
+            fs_unlock();
+            return -EIO;
+        }
+        core::ptr::write_bytes(hdr.add(16), 0, APA_IDMAX);
+        core::ptr::copy_nonoverlapping(new_id.as_ptr(), hdr.add(16), APA_IDMAX - 1);
+        if !journal_stage(vol, info.start, hdr) || !journal_commit(vol) {
+            fs_unlock();
+            return -EIO;
+        }
+        let ok = header_write(vol, info.start, hdr);
+        journal_erase(vol);
+        fs_unlock();
+        if ok {
+            0
+        } else {
+            -EIO
+        }
+    }
+}
+
+/// `devctlSwapTemp` (`hdd_fio.c`): swap `_tmp` with a partition's
+/// identity (passwords are not checked in this port).
+#[inline(never)]
+fn devctl_swap_temp(vol: *mut Vol, argp: *const u8) -> i32 {
+    unsafe {
+        if argp.is_null() {
+            return -EINVAL;
+        }
+        let mut id = [0u8; APA_IDMAX];
+        if parse_id(argp, id.as_mut_ptr()) < 0 {
+            return -EINVAL;
+        }
+        if id[0] == b'_' && id[1] == b'_' {
+            return -EINVAL;
+        }
+        let mut tmp_id = [0u8; APA_IDMAX];
+        tmp_id[0] = b'_';
+        tmp_id[1] = b't';
+        tmp_id[2] = b'm';
+        tmp_id[3] = b'p';
+        fs_lock();
+        let mut tmp_info = HDR_EMPTY;
+        let mut new_info = HDR_EMPTY;
+        let mut rv = 0;
+        if !find_main_partition(vol, &tmp_id, &mut tmp_info) {
+            rv = -ENOENT;
+        } else if !find_main_partition(vol, &id, &mut new_info) {
+            rv = -ENOENT;
+        } else {
+            let d = inner();
+            let a = (*d).hdr.0.as_mut_ptr();
+            let b = (*d).hdr2.0.as_mut_ptr();
+            if !read_header(vol, tmp_info.start, a) || !read_header(vol, new_info.start, b) {
+                rv = -EIO;
+            } else {
+                core::ptr::copy_nonoverlapping(b.add(16), a.add(16), APA_IDMAX);
+                core::ptr::copy_nonoverlapping(b.add(48), a.add(48), 16);
+                core::ptr::write_bytes(b.add(16), 0, APA_IDMAX);
+                core::ptr::copy_nonoverlapping(tmp_id.as_ptr(), b.add(16), APA_IDMAX);
+                core::ptr::write_bytes(b.add(48), 0, 16);
+                if !journal_stage(vol, tmp_info.start, a)
+                    || !journal_stage(vol, new_info.start, b)
+                    || !journal_commit(vol)
+                {
+                    rv = -EIO;
+                } else {
+                    if header_write(vol, tmp_info.start, a)
+                        && header_write(vol, new_info.start, b)
+                    {
+                        rv = 0;
+                    } else {
+                        rv = -EIO;
+                    }
+                    journal_erase(vol);
+                }
+            }
+        }
+        fs_unlock();
+        rv
+    }
 }
 /// `EPERM` sync (upstream table entry).
 extern "C" fn apa_eperm_sync(_file: *mut IopFile, _dev: *const u8, _flag: i32) -> i32 {
@@ -1481,7 +1721,7 @@ static APA_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
     dread: apa_dread,
     getstat: apa_getstat,
     chstat: apa_chstat_x,
-    rename: apa_eperm_rename,
+    rename: apa_rename,
     chdir: apa_eperm_str,
     sync: apa_eperm_sync,
     #[cfg(not(feature = "iomanx"))]
@@ -1494,7 +1734,7 @@ static APA_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
     umount: apa_umount_x,
     lseek64: apa_eperm_lseek64,
     devctl: apa_devctl,
-    symlink: apa_eperm_rename,
+    symlink: apa_eperm_str_str,
     readlink: apa_eperm_readlink,
     ioctl2: apa_ioctl2,
 };
@@ -1522,6 +1762,7 @@ static mut HDD_DEVICE: IopDevice = IopDevice {
 
 #[inline(never)]
 fn init_apa() -> i32 {
+    journal_init();
     if fs_lock_init() < 0 {
         // lock creation failure is nonfatal (guards no-op),
         // matching the bdmfs pattern.
