@@ -360,3 +360,205 @@ pub unsafe fn _SsVmSeqKeyOff(seq_sep_no: i16) {
         cur_voice_tmp += 1;
     }
 }
+
+/// `_SsVmAlloc` (`vm_aloc1.c`): pick a voice to allocate.
+pub unsafe fn _SsVmAlloc() -> i16 {
+    let mut voice_to_alloc_idx: u8 = 99;
+    let mut lowest_key_stat: u16 = 0xFFFF;
+    let mut match_counter: i8 = 0;
+    let mut lowest_unk02: i32 = 0;
+    let mut lowest_match: i8 = 99;
+    let mut lowest_prior: u16 = st()._svm_cur.m_prior as u16;
+
+    let mut i_cur_1: u8 = 0;
+    while i_cur_1 < st()._SsVmMaxVoice {
+        let voice_struct = &mut *st()._svm_voice.as_mut_ptr().add(i_cur_1 as usize);
+
+        if (st()._snd_vmask & (1 << i_cur_1)) == 0 {
+            if voice_struct.m_unk1d == 0 && voice_struct.m_key_stat == 0 {
+                voice_to_alloc_idx = i_cur_1;
+                break;
+            }
+            let m_priority = voice_struct.m_priority;
+            if (m_priority as i32) >= lowest_prior as i32 {
+                if m_priority as u16 == lowest_prior {
+                    let m_key_stat = voice_struct.m_key_stat as u16;
+                    match_counter = match_counter.wrapping_add(1);
+                    if m_key_stat >= lowest_key_stat {
+                        if m_key_stat == lowest_key_stat {
+                            let m_unk02 = voice_struct.m_unk02 as i32;
+                            if lowest_unk02 < m_unk02 {
+                                lowest_unk02 = voice_struct.m_unk02 as u16 as i32;
+                                lowest_match = i_cur_1 as i8;
+                            }
+                        }
+                    } else {
+                        lowest_unk02 = voice_struct.m_unk02 as u16 as i32;
+                        lowest_key_stat = voice_struct.m_key_stat as u16;
+                        lowest_match = i_cur_1 as i8;
+                    }
+                }
+            } else {
+                lowest_prior = voice_struct.m_priority as u16;
+                lowest_match = i_cur_1 as i8;
+                lowest_key_stat = voice_struct.m_key_stat as u16;
+                lowest_unk02 = voice_struct.m_unk02 as u16 as i32;
+                match_counter = 1;
+            }
+        }
+        i_cur_1 += 1;
+    }
+    if voice_to_alloc_idx == 99 {
+        voice_to_alloc_idx = lowest_match as u8;
+        if match_counter == 0 {
+            voice_to_alloc_idx = st()._SsVmMaxVoice;
+        }
+    }
+    if voice_to_alloc_idx < st()._SsVmMaxVoice {
+        let mut v16: i32 = 0;
+        while (v16 as u8) < st()._SsVmMaxVoice {
+            let voice_struct_1 = &mut *st()._svm_voice.as_mut_ptr().add(v16 as u8 as usize);
+
+            if (st()._snd_vmask & (1 << v16 as u8)) == 0 {
+                voice_struct_1.m_unk02 = voice_struct_1.m_unk02.wrapping_add(1);
+            }
+            v16 += 1;
+        }
+        let voice_struct = &mut *st()._svm_voice.as_mut_ptr().add(voice_to_alloc_idx as usize);
+        voice_struct.m_unk02 = 0;
+        voice_struct.m_b_auto_pan = 0;
+        voice_struct.m_b_auto_vol = 0;
+        voice_struct.m_priority = st()._svm_cur.m_prior as i16;
+    }
+    voice_to_alloc_idx as i16
+}
+
+/// `_SsVmDoAllocate` (`vm_aloc2.c`): program the allocated voice.
+pub unsafe fn _SsVmDoAllocate() {
+    let voice_idx = st()._svm_cur.m_voice_idx;
+    let voice_struct = &mut *st()._svm_voice.as_mut_ptr().offset(voice_idx as isize);
+
+    voice_struct.m_key_stat = 0x7FFF;
+    let mut v0 = 0;
+    while v0 < 16 {
+        st()._svm_envx_hist[v0 as usize] &= !(1u32 << (voice_idx & 0xFF));
+        v0 += 1;
+    }
+    let vag_idx2 = st()._svm_cur.m_vag_idx2 as i32;
+    let vag_spu_addr = if (vag_idx2 & 1) != 0 {
+        (*st()._svm_pg.offset(((vag_idx2 - 1) / 2) as isize)).m_vag_spu_addr_hi
+    } else {
+        (*st()._svm_pg.offset(((vag_idx2 - 1) / 2) as isize)).m_vag_spu_addr_lo
+    };
+    st()._svm_sreg_buf2.as_mut_ptr().offset(voice_idx as isize).as_mut().unwrap().m_vag_spu_addr = vag_spu_addr;
+    st()._svm_sreg_dirty[voice_idx as usize] |= 8;
+    st()._svm_sreg_buf2.as_mut_ptr().offset(voice_idx as isize).as_mut().unwrap().m_vab_spu_offset =
+        st().gVabOffet[st()._svm_cur.m_vab_id as usize] as u16;
+    let v6 = &*st()
+        ._svm_tn
+        .offset((16 * st()._svm_cur.m_fake_program as i32 + st()._svm_cur.m_tone as i32) as isize);
+    st()._svm_sreg_buf.as_mut_ptr().offset(voice_idx as isize).as_mut().unwrap().m_adsr1 = v6.adsr1;
+    let mut damper: i16 = (st()._svm_damper as i32 + (v6.adsr2 & 0x1F) as i32) as i16;
+    if damper >= 32 {
+        damper = 31;
+    }
+    let adsr2 = (damper as u16) | (v6.adsr2 & !0x1F);
+    st()._svm_sreg_buf.as_mut_ptr().offset(voice_idx as isize).as_mut().unwrap().m_adsr2 = adsr2;
+    st()._svm_sreg_dirty[voice_idx as usize] |= 0x30;
+}
+
+/// `SsBlockVoiceAllocation` (`vm_aloc3.c`).
+pub fn SsBlockVoiceAllocation() -> i8 {
+    if st()._snd_ev_flag == 1 {
+        return -1;
+    }
+    st()._snd_ev_flag = 1;
+    1
+}
+
+/// `SsUnBlockVoiceAllocation` (`vm_aloc3.c`).
+pub fn SsUnBlockVoiceAllocation() -> i8 {
+    if st()._snd_ev_flag == 0 {
+        return -1;
+    }
+    st()._snd_ev_flag = 0;
+    1
+}
+
+/// `SsAllocateVoices` (`vm_aloc3.c`): reserve `voices` voices at
+/// `priority`, returning the voice bitmask.
+pub unsafe fn SsAllocateVoices(voices: u8, priority: u8) -> i32 {
+    let mut v3: i32 = 0;
+
+    let mut v2: i32 = 0;
+    while (v2 as u8) < voices {
+        let mut v4: u16 = 0xFFFF;
+        let mut v5: u16 = priority as u16;
+        let mut m_unk02: i32 = 0;
+        let mut v7: i8 = 99;
+        let mut v8: i8 = 99;
+        let mut v9: u8 = 0;
+        while v9 < st()._SsVmMaxVoice {
+            if ((1 << v9) & v3) == 0 {
+                let voice_struct = &mut *st()._svm_voice.as_mut_ptr().add(v9 as usize);
+
+                if voice_struct.m_unk1d == 0 && voice_struct.m_key_stat == 0 {
+                    v8 = v9 as i8;
+                    break;
+                }
+                let m_priority = voice_struct.m_priority;
+                if (m_priority as i32) >= v5 as i32 {
+                    if m_priority as u16 == v5 {
+                        let m_key_stat = voice_struct.m_key_stat as u16;
+                        if m_key_stat >= v4 {
+                            if m_key_stat != v4 || m_unk02 >= voice_struct.m_unk02 as i32 {
+                                v9 += 1;
+                                continue;
+                            }
+                            m_unk02 = voice_struct.m_unk02 as u16 as i32;
+                        } else {
+                            m_unk02 = voice_struct.m_unk02 as u16 as i32;
+                            v4 = voice_struct.m_key_stat as u16;
+                        }
+                        v7 = v9 as i8;
+                    }
+                } else {
+                    v5 = voice_struct.m_priority as u16;
+                    v4 = voice_struct.m_key_stat as u16;
+                    m_unk02 = voice_struct.m_unk02 as u16 as i32;
+                    v7 = v9 as i8;
+                }
+            }
+            v9 += 1;
+        }
+        if v7 != 99 {
+            v3 |= 1 << v7;
+        } else if v8 != 99 {
+            v3 |= 1 << v8;
+        } else {
+            return -1;
+        }
+        v2 += 1;
+    }
+    let mut v16: i32 = voices as i32;
+    let mut v17: i32 = 0;
+    while (v17 as u8) < st()._SsVmMaxVoice {
+        let voice_struct = &mut *st()._svm_voice.as_mut_ptr().add(v17 as u8 as usize);
+
+        if ((1 << v17) & v3) != 0 {
+            v16 -= 1;
+            voice_struct.m_unk02 = v16 as u8 as i16;
+            voice_struct.m_priority = priority as i16;
+            voice_struct.m_b_auto_vol = 0;
+            voice_struct.m_b_auto_pan = 0;
+            if voice_struct.m_unk1d == 2 {
+                SpuSetNoiseVoice(SPU_OFF, 1 << v17 as u32);
+            }
+            voice_struct.m_unk1d = 1;
+        } else {
+            voice_struct.m_unk02 = voice_struct.m_unk02.wrapping_add(voices as i16);
+        }
+        v17 += 1;
+    }
+    v3
+}
