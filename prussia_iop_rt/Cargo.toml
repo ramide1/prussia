@@ -122,6 +122,9 @@ s147nand-imports = []
 # The accdvd import table (arcade CD/DVD control core) for consumers
 # such as accdvde.
 accdvd-imports = []
+# The pvrdrv import table (Personal Video Recorder driver) for dvrp
+# consumers such as dvrdv.
+pvrdrv-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

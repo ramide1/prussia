@@ -4850,3 +4850,57 @@ core::arch::global_asm!(
     ".globl cdc_resumes\ncdc_resumes:\n.word 0x03e00008\n.word 0x24000046\n",
     ".word 0, 0\n",
 );
+
+// ---- pvrdrv (Personal Video Recorder driver) import table ------------
+
+#[cfg(feature = "pvrdrv-imports")]
+extern "C" {
+    /// `DvrdrvResetSystem` (pvrdrv ordinal 4).
+    pub fn DvrdrvResetSystem() -> i32;
+    /// `DvrdrvEnableIntr` (5).
+    pub fn DvrdrvEnableIntr(a1: u16) -> i32;
+    /// `DvrdrvDisableIntr` (6).
+    pub fn DvrdrvDisableIntr(a1: i16) -> i32;
+    /// `DvrdrvRegisterIntrHandler` (7).
+    pub fn DvrdrvRegisterIntrHandler(
+        a1: i32,
+        arg: *mut core::ffi::c_void,
+        a3: *mut core::ffi::c_void,
+    ) -> i32;
+    /// `DvrdrvUnregisterIntrHandler` (8).
+    pub fn DvrdrvUnregisterIntrHandler(a1: *mut core::ffi::c_void) -> i32;
+    /// `DvrdrvExecCmdAck` (9).
+    pub fn DvrdrvExecCmdAck(a1: *mut core::ffi::c_void) -> i32;
+    /// `DvrdrvExecCmdAckComp` (10).
+    pub fn DvrdrvExecCmdAckComp(a1: *mut core::ffi::c_void) -> i32;
+    /// `DvrdrvExecCmdAckDmaSendComp` (11).
+    pub fn DvrdrvExecCmdAckDmaSendComp(a1: *mut core::ffi::c_void) -> i32;
+    /// `DvrdrvExecCmdAckDmaRecvComp` (12).
+    pub fn DvrdrvExecCmdAckDmaRecvComp(a1: *mut core::ffi::c_void) -> i32;
+    /// `DvrdrvExecCmdAckDma2Comp` (13).
+    pub fn DvrdrvExecCmdAckDma2Comp(a1: *mut core::ffi::c_void) -> i32;
+}
+
+#[cfg(feature = "pvrdrv-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_pvrdrv\n",
+    "_imp_pvrdrv:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"pvrdrv\\0\\0\"\n",
+    ".globl DvrdrvResetSystem\nDvrdrvResetSystem:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl DvrdrvEnableIntr\nDvrdrvEnableIntr:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl DvrdrvDisableIntr\nDvrdrvDisableIntr:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl DvrdrvRegisterIntrHandler\nDvrdrvRegisterIntrHandler:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl DvrdrvUnregisterIntrHandler\nDvrdrvUnregisterIntrHandler:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl DvrdrvExecCmdAck\nDvrdrvExecCmdAck:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl DvrdrvExecCmdAckComp\nDvrdrvExecCmdAckComp:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl DvrdrvExecCmdAckDmaSendComp\nDvrdrvExecCmdAckDmaSendComp:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl DvrdrvExecCmdAckDmaRecvComp\nDvrdrvExecCmdAckDmaRecvComp:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl DvrdrvExecCmdAckDma2Comp\nDvrdrvExecCmdAckDma2Comp:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".word 0, 0\n",
+);
