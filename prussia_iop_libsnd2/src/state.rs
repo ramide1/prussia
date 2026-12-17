@@ -46,6 +46,9 @@ impl SeqTickEnv {
     }
 }
 
+/// `libsnd2_vab_allocate_callback` (`libsnd2_internal.h`).
+pub type VabAllocateCallback = extern "C" fn(u32, i32, i16) -> i32;
+
 /// `libsnd2_ss_mark_callback_proc` (`libsnd2_internal.h`).
 pub type SsMarkCallbackProc = extern "C" fn(i16, i16, i16);
 
@@ -597,6 +600,8 @@ pub struct State {
     pub _snd_seq_tick_env: SeqTickEnv,
     /// Tick interval.
     pub _snd_seq_interval: i32,
+    /// VAB id of the partly-transferred body (`vs_vtbp.c`).
+    pub vabid_old_2: i16,
     /// Global pitch correction.
     pub gPitchCorrect: i16,
 }
@@ -651,6 +656,7 @@ impl State {
             _snd_vmask: 0,
             _snd_seq_tick_env: SeqTickEnv::new(),
             _snd_seq_interval: 0,
+            vabid_old_2: -1,
             gPitchCorrect: 0,
         }
     }
