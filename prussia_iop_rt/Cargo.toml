@@ -125,6 +125,11 @@ accdvd-imports = []
 # The pvrdrv import table (Personal Video Recorder driver) for dvrp
 # consumers such as dvrdv.
 pvrdrv-imports = []
+# The iLinkman import table (IEEE 1394 / i.Link manager API) for
+# consumers such as IEEE1394_bd. Off by default so the iLinkman
+# provider crate itself can link this runtime without duplicate
+# symbols.
+ilinkman-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

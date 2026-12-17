@@ -4904,3 +4904,91 @@ core::arch::global_asm!(
     ".globl DvrdrvExecCmdAckDma2Comp\nDvrdrvExecCmdAckDma2Comp:\n.word 0x03e00008\n.word 0x2400000d\n",
     ".word 0, 0\n",
 );
+
+// ---- iLinkman (IEEE 1394 / i.Link manager) import table ---------------
+
+#[cfg(feature = "ilinkman-imports")]
+extern "C" {
+    /// `iLinkEnableSBus` (iLinkman ordinal 4).
+    pub fn iLinkEnableSBus();
+    /// `iLinkResetSBus` (6).
+    pub fn iLinkResetSBus();
+    /// `iLinkSetNodeCapabilities` (7).
+    pub fn iLinkSetNodeCapabilities(capabilities: u32) -> u32;
+    /// `iLinkSetTrCallbackHandler` (8): install a transaction callback,
+    /// returning the previous one.
+    pub fn iLinkSetTrCallbackHandler(
+        function: *mut core::ffi::c_void,
+    ) -> *mut core::ffi::c_void;
+    /// `iLinkGetGenerationNumber` (9).
+    pub fn iLinkGetGenerationNumber() -> i32;
+    /// `iLinkGetLocalNodeID` (10).
+    pub fn iLinkGetLocalNodeID() -> i32;
+    /// `iLinkGetNodeCount` (11).
+    pub fn iLinkGetNodeCount() -> i32;
+    /// `iLinkTrAlloc` (12): reserve a transaction context.
+    pub fn iLinkTrAlloc(node_id: u16, speed: u8) -> i32;
+    /// `iLinkTrFree` (13).
+    pub fn iLinkTrFree(tr_context: i32);
+    /// `iLinkTrWrite` (14).
+    pub fn iLinkTrWrite(
+        tr_context: i32,
+        offset_high: u16,
+        offset_low: u32,
+        buffer: *mut core::ffi::c_void,
+        n_bytes: u32,
+    ) -> i32;
+    /// `iLinkTrRead` (15).
+    pub fn iLinkTrRead(
+        tr_context: i32,
+        offset_high: u16,
+        offset_low: u32,
+        buffer: *mut core::ffi::c_void,
+        n_bytes: u32,
+    ) -> i32;
+    /// `iLinkGetNodeMaxSpeed` (20).
+    pub fn iLinkGetNodeMaxSpeed(node_id: u16) -> i32;
+    /// `iLinkGetNodeTrSpeed` (21).
+    pub fn iLinkGetNodeTrSpeed(tr_context: i32) -> i32;
+    /// `iLinkSetNodeTrSpeed` (22).
+    pub fn iLinkSetNodeTrSpeed(tr_context: i32, speed: u8) -> i32;
+    /// `iLinkFindUnit` (23).
+    pub fn iLinkFindUnit(unit_in_list: i32, unit_spec: u32, unit_sw_version: u32) -> i32;
+    /// `iLinkReadCROM` (24).
+    pub fn iLinkReadCROM(
+        node_id: u16,
+        offset: u32,
+        n_quads: u32,
+        buffer: *mut u32,
+    ) -> i32;
+}
+
+#[cfg(feature = "ilinkman-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_iLinkman\n",
+    "_imp_iLinkman:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"iLinkman\"\n",
+    ".globl iLinkEnableSBus\niLinkEnableSBus:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl iLinkResetSBus\niLinkResetSBus:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl iLinkSetNodeCapabilities\niLinkSetNodeCapabilities:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl iLinkSetTrCallbackHandler\niLinkSetTrCallbackHandler:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl iLinkGetGenerationNumber\niLinkGetGenerationNumber:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl iLinkGetLocalNodeID\niLinkGetLocalNodeID:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl iLinkGetNodeCount\niLinkGetNodeCount:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl iLinkTrAlloc\niLinkTrAlloc:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl iLinkTrFree\niLinkTrFree:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl iLinkTrWrite\niLinkTrWrite:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl iLinkTrRead\niLinkTrRead:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl iLinkGetNodeMaxSpeed\niLinkGetNodeMaxSpeed:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl iLinkGetNodeTrSpeed\niLinkGetNodeTrSpeed:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".globl iLinkSetNodeTrSpeed\niLinkSetNodeTrSpeed:\n.word 0x03e00008\n.word 0x24000016\n",
+    ".globl iLinkFindUnit\niLinkFindUnit:\n.word 0x03e00008\n.word 0x24000017\n",
+    ".globl iLinkReadCROM\niLinkReadCROM:\n.word 0x03e00008\n.word 0x24000018\n",
+    ".word 0, 0\n",
+);
