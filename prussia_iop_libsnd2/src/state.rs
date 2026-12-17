@@ -656,6 +656,15 @@ impl State {
     }
 }
 
+/// `_ss_score[sep][seq]` with upstream's unchecked indexing.
+#[inline(always)]
+pub fn score(sep: i16, seq: i16) -> *mut SequenceStruct {
+    unsafe {
+        let base = *st()._ss_score.as_ptr().add(sep as u16 as usize);
+        base.offset(seq as isize)
+    }
+}
+
 static mut STATE: State = State::new();
 
 /// Mutable access to the libsnd2 globals.
