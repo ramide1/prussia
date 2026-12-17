@@ -97,3 +97,32 @@ pub unsafe fn SsStart() {
 pub unsafe fn SsStart2() {
     _SsStart(0);
 }
+
+// The two helpers below are only built upstream with LIB_1300; they are
+// kept for source parity.
+
+static mut N_4: i32 = 0;
+
+/// `_SsTrapIntrVSync` (`ssstart.c`, `LIB_1300` only).
+pub extern "C" fn _SsTrapIntrVSync() {
+    if let Some(f) = st()._snd_seq_tick_env.m_vsync_callback {
+        f();
+    }
+    if let Some(f) = st()._snd_seq_tick_env.m_tick_callback {
+        f();
+    }
+}
+
+/// `_SsSeqCalledTbyT_1per2` (`ssstart.c`, `LIB_1300` only).
+pub extern "C" fn _SsSeqCalledTbyT_1per2() {
+    unsafe {
+        if N_4 != 0 {
+            N_4 = 0;
+            if let Some(f) = st()._snd_seq_tick_env.m_tick_callback {
+                f();
+            }
+        } else {
+            N_4 = 1;
+        }
+    }
+}
