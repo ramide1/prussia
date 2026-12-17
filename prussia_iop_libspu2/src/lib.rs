@@ -39,6 +39,7 @@
 
 pub mod attr_get;
 pub mod attr_set;
+pub mod common_set;
 pub mod config;
 pub mod consts;
 pub mod memory;

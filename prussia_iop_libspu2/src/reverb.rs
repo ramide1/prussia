@@ -508,3 +508,22 @@ pub unsafe fn SpuSetReverbModeFeedback(feedback: i32) {
         _ => {}
     }
 }
+
+/// `SPU_CHECK`.
+pub const SPU_CHECK: i32 = -1;
+/// `SPU_DIAG`.
+pub const SPU_DIAG: i32 = -2;
+
+/// `SpuIsReverbWorkAreaReserved` (`s_irwar.c`).
+pub unsafe fn SpuIsReverbWorkAreaReserved(on_off: i32) -> i32 {
+    match on_off {
+        SPU_CHECK => st()._spu_rev_reserve_wa as i32,
+        _ => {
+            if crate::memory::_SpuIsInAllocateArea_(st()._spu_rev_offsetaddr) == 0 {
+                crate::consts::SPU_ON
+            } else {
+                crate::consts::SPU_OFF
+            }
+        }
+    }
+}
