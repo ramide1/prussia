@@ -14,15 +14,16 @@
 //! API (init/read/seek/stop/pause/break/standby/tray/clock/RI/RM/MV/
 //! status/diskready/gettoc/search-file/stream) and the `cdrom:`
 //! device over a direct ISO9660 walk are ported. Not ported:
-//! the `CDVD_VARIANT_XOSD` ATAPI writer-drive paths (excluded:
+//! the `CDVD_VARIANT_XOSD`/`CDVD_VARIANT_OSD` paths (excluded:
 //! no ATAPI recording hardware in the homebrew context),
 //! DVD9 seek-time layer adaptation (`sceCdLsnDualChg` in the
 //! read engine — `sceCdReadDvdDualInfo` detection IS ported,
 //! so dual-layer discs report correctly, but parallel-track
 //! seeks across the layer boundary are not adjusted), the
 //! `iomanX` ioctl2/devctl surface of `cdrom:`
-//! (plain IOMAN ops only), the path-table/file cluster cache (reads
-//! go straight to disc), read-retry accounting and decryption
+//! (plain IOMAN ops only, plus the `0x10000` ioctl), the host-side
+//! path/file cache (`g_cdvdman_pathtbl`, `CDIOC_FSCACHE*`; reads go
+//! straight to disc), read-retry accounting and decryption
 //! (`sceCdDecSet` is a no-op in the non-DNAS build upstream too),
 //! and `sceCdReadChain`'s chained DMA (sequential reads).
 //! Streaming (`sceCdSt*`) runs internally over Read0 instead of
@@ -274,6 +275,38 @@ impl FhInfo {
     }
 }
 
+/// `cdvdman_dirtbl_entry_t` (`cdvdman.c`).
+#[derive(Clone, Copy)]
+struct DirtblEntry {
+    m_number: i32,
+    m_parent: i32,
+    m_extent: i32,
+    m_name: [u8; 32],
+}
+
+/// `cdvdman_filetbl_entry_t` (`cdvdman.c`).
+#[derive(Clone, Copy)]
+struct FiletblEntry {
+    m_file_struct: CdlFile,
+    m_flags: i32,
+}
+
+const DIRTBL_EMPTY: DirtblEntry = DirtblEntry {
+    m_number: 0,
+    m_parent: 0,
+    m_extent: 0,
+    m_name: [0; 32],
+};
+const FILETBL_EMPTY: FiletblEntry = FiletblEntry {
+    m_file_struct: CdlFile {
+        lsn: 0,
+        size: 0,
+        name: [0; 16],
+        date: [0; 8],
+    },
+    m_flags: 0,
+};
+
 struct Inner {
     intr_evfid: i32,
     scmd_evfid: i32,
@@ -339,6 +372,17 @@ struct Inner {
     readid_time: SysClock,
     /// Raw TOC scratch for `DvdDual_infochk` (`g_cdvdman_ptoc`).
     ptoc: [u8; 520],
+    /// ISO9660 directory/path-table state (`g_cdvdman_fs_*`,
+    /// `g_cdvdman_dirtbl`, `g_cdvdman_filetbl`).
+    fs_cdsec: i32,
+    fs_layer: i32,
+    fs_cache: i32,
+    fs_base2: u32,
+    fs_rbuf: [u8; 0x800],
+    dirtbl: [DirtblEntry; 128],
+    filetbl: [FiletblEntry; 64],
+    chmedia: i32,
+    chflags: [i32; 4],
     /// Cached dual-layer state: opo/para (0/1/2), -1 = unchecked.
     dual_opo: i32,
     /// Cached layer-1 LSN from the TOC.
@@ -423,6 +467,15 @@ static mut DATA: Inner = Inner {
     root_size: 0,
     readid_time: SysClock { lo: 0, hi: 0 },
     ptoc: [0; 520],
+    fs_cdsec: 0,
+    fs_layer: -1,
+    fs_cache: 0,
+    fs_base2: 0,
+    fs_rbuf: [0; 0x800],
+    dirtbl: [DIRTBL_EMPTY; 128],
+    filetbl: [FILETBL_EMPTY; 64],
+    chmedia: 0,
+    chflags: [1, 1, 1, 1],
     dual_opo: -1,
     dual_layer1: 0,
 };
@@ -2298,10 +2351,20 @@ pub extern "C" fn sceCdSearchFile(file: *mut CdlFile, name: *const u8) -> i32 {
     iso_search_file(file, name)
 }
 
-/// `sceCdLayerSearchFile` (single-layer port: layer ignored).
+/// `sceCdLayerSearchFile` (`cdvdman.c`): resolve through the path table.
 #[no_mangle]
-pub extern "C" fn sceCdLayerSearchFile(file: *mut CdlFile, name: *const u8, _layer: i32) -> i32 {
-    iso_search_file(file, name)
+pub extern "C" fn sceCdLayerSearchFile(file: *mut CdlFile, name: *const u8, layer: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        if file.is_null() {
+            return 0;
+        }
+        v_wait_event((*d).sfile_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let result = CdSearchFileInner(file as *mut FiletblEntry, name, layer);
+        v_set_event((*d).sfile_evfid, 1);
+        result
+    }
 }
 
 /// `sceCdReadDvdDualInfo`: real detection transliterated from
@@ -2496,6 +2559,346 @@ pub extern "C" fn cdvdman_termcall(with_stop: i32) -> i32 {
         let _ = sceCdStop();
     }
     0
+}
+
+
+// --- ISO9660 directory/path tables (upstream CD_newmedia/CD_cachefile) ---
+
+/// `strcmp` equality (`sysclib`).
+unsafe fn str_eq_c(a: *const u8, b: *const u8) -> bool {
+    let mut i = 0;
+    loop {
+        let ca = *a.add(i);
+        let cb = *b.add(i);
+        if ca != cb {
+            return false;
+        }
+        if ca == 0 {
+            return true;
+        }
+        i += 1;
+    }
+}
+
+/// `strncmp` equality (`sysclib`).
+unsafe fn str_neq(a: *const u8, b: *const u8, n: usize) -> bool {
+    let mut i = 0;
+    while i < n {
+        let ca = *a.add(i);
+        let cb = *b.add(i);
+        if ca != cb {
+            return false;
+        }
+        if ca == 0 {
+            return true;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// `cdvdman_cmpname` (`cdvdman.c`).
+fn cdvdman_cmpname(p: *const u8, q: *const u8) -> i32 {
+    unsafe { (!str_neq(p, q, 12)) as i32 }
+}
+
+/// `cdvdman_cdfname` (`cdvdman.c`): append `;1` unless the name already
+/// ends in `;` or `1`. Returns 1 when it appended.
+fn cdvdman_cdfname(filename: *mut u8) -> i32 {
+    unsafe {
+        let mut len = 0usize;
+        while *filename.add(len) != 0 {
+            len += 1;
+        }
+        if len >= 3 && !(*filename.add(len - 2) != b';' && *filename.add(len - 1) != b'1') {
+            return 0;
+        }
+        *filename.add(len) = b';';
+        *filename.add(len + 1) = b'1';
+        *filename.add(len + 2) = 0;
+        1
+    }
+}
+
+/// `cdvdman_finddir` (`cdvdman.c`).
+fn cdvdman_finddir(target_parent: i32, target_name: *const u8) -> i32 {
+    unsafe {
+        let d = data();
+        let mut i = 0usize;
+        while i < (*d).dirtbl.len() && (*d).dirtbl[i].m_parent != 0 {
+            if (*d).dirtbl[i].m_parent == target_parent
+                && str_eq_c(target_name, (*d).dirtbl[i].m_name.as_ptr())
+            {
+                return i as i32 + 1;
+            }
+            i += 1;
+        }
+        -1
+    }
+}
+
+/// `cdvdman_mediactl` (`cdvdman.c`).
+fn cdvdman_mediactl(code: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut rdata: [u8; 1] = [0];
+        let mut efbits: u32 = 0;
+        if v_poll_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND {
+            return 0;
+        }
+        let reg_00b_tmp_1 = (rd8(0x0B) as i32) & SCE_CD_STAT_SHELL_OPEN;
+        let mut retval;
+        if reg_00b_tmp_1 == (*d).chmedia {
+            retval = 0;
+            if (*d).chflags[code as usize] != 0 {
+                (*d).chflags[code as usize] = 0;
+                retval = 1;
+            }
+        } else {
+            let mut i = 0;
+            while i < (*d).chflags.len() {
+                (*d).chflags[i] = (i as i32 != code) as i32;
+                i += 1;
+            }
+            retval = 1;
+        }
+        if ((rd8(0x0A) as i32) & SCE_CD_STAT_SHELL_OPEN) != reg_00b_tmp_1 {
+            while set_prev_command(0x05, core::ptr::null(), 0, rdata.as_mut_ptr(), 1, 0) == 0
+                || rdata[0] != 0
+            {
+                v_delay(4000);
+            }
+        }
+        (*d).chmedia = (rd8(0x0B) as i32) & 1;
+        v_set_event((*d).scmd_evfid, 1);
+        retval
+    }
+}
+
+/// `CD_newmedia` (`cdvdman.c`): load the ISO9660 path table.
+///
+/// Deviation: the path-table cache reset (`g_cdvdman_pathtbl` and the
+/// cache bookkeeping) is not ported yet, so only the dirtbl load is
+/// done here.
+fn CD_newmedia(arg: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let disk_type = sceCdGetDiskType();
+
+        (*d).fs_layer = arg;
+        match disk_type {
+            SCE_CD_PSCD | SCE_CD_PSCDDA | SCE_CD_PS2CD | SCE_CD_PS2CDDA | SCE_CD_PS2DVD => {}
+            _ => {
+                
+                return 0;
+            }
+        }
+        (*d).fs_base2 = 0;
+        if disk_type == SCE_CD_PS2DVD {
+            let mut on_dual: i32 = 0;
+            let mut layer1: u32 = 0;
+            if sceCdReadDvdDualInfo(&mut on_dual, &mut layer1) == 0 {
+                
+                return 0;
+            }
+            (*d).fs_base2 = if arg != 0 { layer1 } else { 0 };
+        }
+        if disc_read(
+            1,
+            ((*d).fs_base2 + 0x10) as i32,
+            (*d).fs_rbuf.as_mut_ptr() as *mut c_void,
+            arg,
+        ) != 1
+        {
+            
+            return 0;
+        }
+        if !str_neq((*d).fs_rbuf.as_ptr().add(1), b"CD001".as_ptr(), 5) {
+            
+            return 0;
+        }
+        let ptsector: u32 = match disk_type {
+            SCE_CD_PSCD | SCE_CD_PSCDDA | SCE_CD_PS2CD | SCE_CD_PS2CDDA => {
+                rd_le32((*d).fs_rbuf.as_ptr().add(140))
+            }
+            _ => 257,
+        };
+        if disc_read(
+            1,
+            ((*d).fs_base2 as i32) + ptsector as i32,
+            (*d).fs_rbuf.as_mut_ptr() as *mut c_void,
+            arg,
+        ) != 1
+        {
+            
+            return 0;
+        }
+        let mut i = 0usize;
+        let mut path_cur = (*d).fs_rbuf.as_ptr();
+        let end = (*d).fs_rbuf.as_ptr().add((*d).fs_rbuf.len());
+        while i < (*d).dirtbl.len() && path_cur < end && *path_cur != 0 {
+            let name_len = *path_cur as usize;
+            (*d).dirtbl[i].m_extent = rd_le32(path_cur.add(2)) as i32;
+            (*d).dirtbl[i].m_number = i as i32;
+            (*d).dirtbl[i].m_parent = (*path_cur.add(6) as i32) | ((*path_cur.add(7) as i32) << 8);
+            core::ptr::copy_nonoverlapping(path_cur.add(8), (*d).dirtbl[i].m_name.as_mut_ptr(), name_len);
+            (*d).dirtbl[i].m_name[name_len] = 0;
+            i += 1;
+            path_cur = path_cur.add(name_len + (name_len & 1) + 8);
+        }
+        if i < (*d).dirtbl.len() {
+            (*d).dirtbl[i].m_parent = 0;
+        }
+        (*d).fs_cdsec = 0;
+        (*d).fs_layer = arg;
+        1
+    }
+}
+
+/// `CD_cachefile` (`cdvdman.c`): load one directory sector into the file
+/// table.
+fn CD_cachefile(dsec: i32, layer: i32) -> i32 {
+    unsafe {
+        let d = data();
+        if dsec == (*d).fs_cdsec {
+            return 1;
+        }
+        let loc = (*d).dirtbl[(dsec - 1) as usize].m_extent
+            + if layer != 0 { (*d).fs_base2 as i32 } else { 0 };
+        if disc_read(1, loc, (*d).fs_rbuf.as_mut_ptr() as *mut c_void, layer) != 1 {
+            
+            (*d).fs_cdsec = 0;
+            return 0;
+        }
+        let mut i = 0usize;
+        let mut dirent = (*d).fs_rbuf.as_ptr();
+        let end = (*d).fs_rbuf.as_ptr().add((*d).fs_rbuf.len());
+        while i < (*d).filetbl.len() && dirent < end {
+            if *dirent == 0 {
+                break;
+            }
+            let ent = (*d).filetbl.as_mut_ptr().add(i);
+            (*ent).m_file_struct.lsn = rd_le32(dirent.add(2));
+            (*ent).m_file_struct.size = rd_le32(dirent.add(10));
+            let file_year = *dirent.add(18) as i32 + 1900;
+            (*ent).m_file_struct.date[7] = (file_year >> 8) as u8;
+            (*ent).m_file_struct.date[6] = file_year as u8;
+            (*ent).m_file_struct.date[5] = *dirent.add(19);
+            (*ent).m_file_struct.date[4] = *dirent.add(20);
+            (*ent).m_file_struct.date[3] = *dirent.add(21);
+            (*ent).m_file_struct.date[2] = *dirent.add(22);
+            (*ent).m_file_struct.date[1] = *dirent.add(23);
+            (*ent).m_flags = *dirent.add(25) as i32;
+            match i {
+                0 => {
+                    (*ent).m_file_struct.name[0] = b'.';
+                    (*ent).m_file_struct.name[1] = 0;
+                }
+                1 => {
+                    (*ent).m_file_struct.name[0] = b'.';
+                    (*ent).m_file_struct.name[1] = b'.';
+                    (*ent).m_file_struct.name[2] = 0;
+                }
+                _ => {
+                    let name_len = *dirent.add(32) as usize;
+                    core::ptr::copy_nonoverlapping(dirent.add(33), (*ent).m_file_struct.name.as_mut_ptr(), name_len);
+                    (*ent).m_file_struct.name[name_len] = 0;
+                }
+            }
+            
+            i += 1;
+            dirent = dirent.add(*dirent as usize);
+        }
+        (*d).fs_cdsec = dsec;
+        if i < (*d).filetbl.len() {
+            (*d).filetbl[i].m_file_struct.name[0] = 0;
+        }
+        1
+    }
+}
+
+/// `CdSearchFileInner` (`cdvdman.c`): resolve a full ISO path through the
+/// path table and one cached directory.
+fn CdSearchFileInner(fp: *mut FiletblEntry, name: *const u8, layer: i32) -> i32 {
+    unsafe {
+        let d = data();
+        
+        if (*d).fs_layer != layer {
+            (*d).fs_cache = 0;
+        }
+        if cdvdman_mediactl(0) == 0 && (*d).fs_cache != 0 {
+            
+        } else {
+            if CD_newmedia(layer) == 0 {
+                (*d).fs_cache = 0;
+                return 0;
+            }
+            (*d).fs_cache = 1;
+        }
+        if *name != b'\\' {
+            return 0;
+        }
+        let mut name_buf: [u8; 32] = [0; 32];
+        name_buf[0] = 0;
+        let mut parent_level: i32 = 1;
+        let mut j: usize = 0;
+        let mut i: i32 = 0;
+        while i < 8 && *name.offset(i as isize) != 0 {
+            j = 0;
+            while *name.offset(i as isize + j as isize) != b'\\' {
+                name_buf[j] = *name.offset(i as isize + j as isize);
+                j += 1;
+            }
+            name_buf[j] = 0;
+            parent_level = cdvdman_finddir(parent_level, name_buf.as_ptr());
+            if parent_level == -1 {
+                name_buf[0] = 0;
+                break;
+            }
+            i += 1;
+        }
+        if i >= 8 {
+            
+            return 0;
+        }
+        if name_buf[0] == 0 {
+            
+            return 0;
+        }
+        name_buf[j] = 0;
+        if CD_cachefile(parent_level, layer) == 0 {
+            
+            return 0;
+        }
+        
+        let mut j2 = 0usize;
+        while j2 < (*d).filetbl.len()
+            && (*d).filetbl[j2].m_file_struct.name[0] != 0
+        {
+            if cdvdman_cmpname((*d).filetbl[j2].m_file_struct.name.as_ptr(), name_buf.as_ptr()) != 0 {
+                
+                core::ptr::copy_nonoverlapping(
+                    (*d).filetbl.as_ptr().add(j2),
+                    fp,
+                    1,
+                );
+                (*fp).m_file_struct.lsn += if layer != 0 { (*d).fs_base2 } else { 0 };
+                return 1;
+            }
+            j2 += 1;
+        }
+        
+        0
+    }
+}
+
+/// NUL-terminated C string as `&str` (ASCII data only).
+unsafe fn cstr(p: *const u8) -> &'static str {
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    core::str::from_utf8_unchecked(core::slice::from_raw_parts(p, n))
 }
 
 // --- `cdrom:` device (upstream cdrom_* ops, direct ISO walk) ---
