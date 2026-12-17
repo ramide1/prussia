@@ -5,7 +5,7 @@
 //! (the `hdd:` device comes from `prussia_iop_apa`), then uses
 //! `pfs0:/path` like any filesystem.
 //!
-//! Phase B scope (this port) — READ-ONLY mount:
+//! Phase B scope (this port) — read plus the write path below:
 //! - superblock at sector 8192 (magic/version/zone-size
 //!   validation like `pfsMountSuperBlock`), zone addressing
 //!   (zone_size is in *bytes*, 8 KiB default): inode #n lives
@@ -27,12 +27,13 @@
 //!   (dentry move with the ".." fixup and the move-into-itself check),
 //!   `chstat` and `symlink` (dentry insert/merge/remove in the parent,
 //!   "." / ".." for new dirs, zone free on delete). Metadata is
-//!   written straight to disc (no journal record of these writes) and
-//!   SEGI creation is not ported yet (`-ENOSPC` once the 114 SEGD
-//!   entries are full).
+//!   written straight to disc (no journal record of these writes);
+//!   SEGI descriptors are created as the SEGD fills (`extend_zones`),
+//!   and the attr add/delete and `PIOCALLOC`/`PIOCFREE` ioctls plus
+//!   `format` are implemented.
 //! Deviations from upstream (documented, no silent change):
-//! format, attr add/delete and the alloc/free ioctls are still
-//! rejected; journal replay at mount is
+//! `PIOCINVINODE` (OSD/XOSD checksum invalidation) is refused;
+//! journal replay at mount is
 //! done (upstream `pfsJournalRestore`: magic/checksum validated,
 //! logged blocks replayed and the journal reset) and
 //! `PDIOC_CLRFSCKSTAT` rewrites the superblock fsck word; the
@@ -150,6 +151,8 @@ const PIOCATTRDEL: i32 = 0x7004;
 const PIOCATTRLOOKUP: i32 = 0x7005;
 /// ATTRREAD.
 const PIOCATTRREAD: i32 = 0x7006;
+/// INVINODE (OSD/XOSD flavor only).
+const PIOCINVINODE_SLOT: i32 = 0x7032;
 
 /// errno values.
 const EPERM: i32 = 1;
@@ -691,6 +694,8 @@ fn locate(mnt: *mut Mount, inode: &Inode, pos: u64) -> Result<(u32, u32, u32), i
                     return Err(EIO);
                 }
                 cur = read_inode(mnt, ns, SEGI_MAGIC)?;
+                // the new descriptor's entry 0 is its own block
+                seg += 1;
             }
             guard += 1;
             if guard > 100000 {
@@ -953,6 +958,27 @@ fn resolve_path(mnt: *mut Mount, path: *const u8) -> Result<(Inode, BlockInfo), 
             }
         }
     }
+}
+
+/// `strlen` (`sysclib`).
+unsafe fn c_strlen(p: *const u8) -> usize {
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// `memcmp` equality (`sysclib`).
+unsafe fn c_memcmp(a: *const u8, b: *const u8, n: usize) -> bool {
+    let mut i = 0usize;
+    while i < n {
+        if *a.add(i) != *b.add(i) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 /// Resolve `path` without following a symlink in the final component
@@ -1301,9 +1327,116 @@ fn alloc_zones(mnt: *mut Mount, sub_hint: u32, hint: u32, want: u32) -> Result<B
     }
 }
 
-/// Grow `ino` until it can hold `want_size` bytes, appending/extending
-/// data segments (SEGD entries only; SEGI creation not ported yet ->
-/// `-ENOSPC` when the array is full).
+/// Total data capacity of `ino`'s segment chain, in bytes.
+#[inline(never)]
+fn inode_capacity(mnt: *mut Mount, ino: &Inode) -> Result<u64, i32> {
+    unsafe {
+        let zb = (*mnt).zsize as u64;
+        if zb == 0 {
+            return Err(EIO);
+        }
+        let mut cap = 0u64;
+        let mut seg = 1u32;
+        let mut cur = *ino;
+        while seg < ino.number_data {
+            let idx = fix_index(seg);
+            if idx == 0 {
+                if cur.next_segment.number == 0 {
+                    break;
+                }
+                cur = read_inode(mnt, cur.next_segment, SEGI_MAGIC)?;
+                seg += 1; // skip the descriptor's self entry
+                continue;
+            }
+            cap += cur.data[idx as usize].count as u64 * zb;
+            seg += 1;
+        }
+        Ok(cap)
+    }
+}
+
+/// Allocate `need` more data zones for `ino`, creating SEGI
+/// descriptor inodes when the SEGD array fills
+/// (`pfsBlockAllocNewSegment` + `pfsBlockExpandSegment`).
+#[inline(never)]
+fn extend_zones(mnt: *mut Mount, ino: *mut Inode, mut need: u32) -> Result<(), i32> {
+    unsafe {
+        if need == 0 {
+            return Ok(());
+        }
+        // walk to the last descriptor of the chain
+        let mut cur = *ino;
+        let mut cur_bi = (*ino).inode_block;
+        loop {
+            if cur.next_segment.number == 0 {
+                break;
+            }
+            cur_bi = cur.next_segment;
+            cur = read_inode(mnt, cur_bi, SEGI_MAGIC)?;
+        }
+        let mut cur_dirty = false;
+        while need > 0 {
+            let nd = (*ino).number_data;
+            let last_idx = fix_index(nd - 1);
+            // 1) try to grow the last data segment contiguously
+            if nd > 1 && last_idx != 0 {
+                let dp = cur.data.as_mut_ptr().add(last_idx as usize);
+                let last = *dp;
+                if last.count < u16::MAX {
+                    let hint = last.number.wrapping_add(last.count as u32);
+                    let max = core::cmp::min(need, u16::MAX as u32 - last.count as u32);
+                    if let Ok(bi) = alloc_zones(mnt, last.subpart as u32, hint, max) {
+                        (*dp).count = (*dp).count.wrapping_add(bi.count);
+                        (*ino).number_blocks = (*ino).number_blocks.wrapping_add(bi.count as u32);
+                        cur_dirty = true;
+                        need -= bi.count as u32;
+                        continue;
+                    }
+                }
+            }
+            // 2) the array is full: create an indirect descriptor
+            if fix_index(nd) == 0 {
+                if cur_dirty {
+                    write_inode(mnt, cur_bi, &cur)?;
+                    cur_dirty = false;
+                }
+                let hint = cur.data[0].number;
+                let z = alloc_zones(mnt, cur.subpart as u32, hint, 1)?;
+                let mut segi = INODE_EMPTY;
+                segi.magic = SEGI_MAGIC;
+                segi.inode_block = (*ino).inode_block;
+                segi.last_segment = cur.data[0];
+                segi.data[0] = z;
+                write_inode(mnt, z, &segi)?;
+                cur.next_segment = z;
+                cur.last_segment = z;
+                write_inode(mnt, cur_bi, &cur)?;
+                (*ino).number_blocks = (*ino).number_blocks.wrapping_add(z.count as u32);
+                (*ino).number_data += 1;
+                (*ino).number_segdesg += 1;
+                (*ino).last_segment = z;
+                cur = segi;
+                cur_bi = z;
+                continue;
+            }
+            // 3) new data segment in the current descriptor
+            let hint = (*ino).inode_block.number;
+            let bi = alloc_zones(mnt, cur.subpart as u32, hint, need)?;
+            let idx = fix_index((*ino).number_data) as usize;
+            *cur.data.as_mut_ptr().add(idx) = bi;
+            (*ino).number_data += 1;
+            (*ino).number_blocks = (*ino).number_blocks.wrapping_add(bi.count as u32);
+            cur_dirty = true;
+            need -= bi.count as u32;
+        }
+        if cur_dirty {
+            write_inode(mnt, cur_bi, &cur)?;
+        }
+        Ok(())
+    }
+}
+
+/// Grow `ino` until it can hold `want_size` bytes.
 #[inline(never)]
 fn file_extend(mnt: *mut Mount, ino: *mut Inode, want_size: u64) -> Result<(), i32> {
     unsafe {
@@ -1311,43 +1444,12 @@ fn file_extend(mnt: *mut Mount, ino: *mut Inode, want_size: u64) -> Result<(), i
         if zb == 0 {
             return Err(EIO);
         }
-        let mut cap: u64 = 0;
-        let mut i: u32 = 1;
-        while i < (*ino).number_data {
-            cap += (*ino).data[fix_index(i) as usize].count as u64 * zb;
-            i += 1;
+        let cap = inode_capacity(mnt, &*ino)?;
+        if cap >= want_size {
+            return Ok(());
         }
-        while cap < want_size {
-            let need = (((want_size - cap + zb - 1) / zb) as u32).max(1);
-            let mut got: u32 = 0;
-            if (*ino).number_data > 1 {
-                let idx = fix_index((*ino).number_data - 1) as usize;
-                let last = (*ino).data[idx];
-                if last.count < u16::MAX {
-                    let hint = last.number.wrapping_add(last.count as u32);
-                    let max = core::cmp::min(need, u16::MAX as u32 - last.count as u32);
-                    if let Ok(bi) = alloc_zones(mnt, last.subpart as u32, hint, max) {
-                        (*ino).data[idx].count = (*ino).data[idx].count.wrapping_add(bi.count);
-                        (*ino).number_blocks = (*ino).number_blocks.wrapping_add(bi.count as u32);
-                        got = bi.count as u32;
-                    }
-                }
-            }
-            if got == 0 {
-                if (*ino).number_data >= MAX_BLOCKS {
-                    return Err(ENOSPC);
-                }
-                let hint = (*ino).inode_block.number;
-                let bi = alloc_zones(mnt, 0, hint, need)?;
-                let idx = fix_index((*ino).number_data) as usize;
-                (*ino).data[idx] = bi;
-                (*ino).number_data += 1;
-                (*ino).number_blocks = (*ino).number_blocks.wrapping_add(bi.count as u32);
-                got = bi.count as u32;
-            }
-            cap += got as u64 * zb;
-        }
-        Ok(())
+        let need = ((want_size - cap + zb - 1) / zb) as u32;
+        extend_zones(mnt, ino, need)
     }
 }
 
@@ -1718,7 +1820,7 @@ fn dir_remove_entry(
 }
 
 /// Free the data zones past `keep_size` and shrink the segment list
-/// (`pfsFreeZones`, SEGD-level).
+/// (`pfsFreeZones`, walking SEGI descriptors).
 #[inline(never)]
 fn free_file_data(mnt: *mut Mount, ino: *mut Inode, keep_size: u64) -> Result<(), i32> {
     unsafe {
@@ -1726,53 +1828,75 @@ fn free_file_data(mnt: *mut Mount, ino: *mut Inode, keep_size: u64) -> Result<()
         if zb == 0 {
             return Err(EIO);
         }
-        let zones = (keep_size / zb) + ((keep_size % zb != 0) as u64);
-        let mut j = zones as u32;
+        let zones = ((keep_size / zb) + ((keep_size % zb != 0) as u64)) as u32;
+        let limit = (*ino).number_data;
+        if (*ino).number_segdesg.wrapping_add(zones) == (*ino).number_blocks {
+            return Ok(());
+        }
+        let mut cur = *ino;
+        let mut cur_bi = (*ino).inode_block;
+        let mut cur_dirty = false;
+        let mut nextsegdesc: u32 = 1;
+        let mut b = BI_EMPTY;
         let mut i: u32 = 1;
-        while i < (*ino).number_data {
-            let idx = fix_index(i) as usize;
-            let c = (*ino).data[idx].count as u32;
-            if j == 0 {
-                if c != 0 {
-                    bitmap_free(mnt, &(*ino).data[idx])?;
-                    (*ino).data[idx] = BI_EMPTY;
+        let mut j = zones;
+        while i < limit && j != 0 {
+            let idx = fix_index(i);
+            if idx == 0 {
+                if cur_dirty {
+                    write_inode(mnt, cur_bi, &cur)?;
+                    cur_dirty = false;
                 }
-            } else if j < c {
-                let tail = BlockInfo {
-                    number: (*ino).data[idx].number.wrapping_add(j),
-                    subpart: (*ino).data[idx].subpart,
-                    count: (c - j) as u16,
-                };
-                bitmap_free(mnt, &tail)?;
-                (*ino).data[idx].count = j as u16;
-                j = 0;
+                let nb = cur.next_segment;
+                if nb.number == 0 {
+                    break;
+                }
+                cur_bi = nb;
+                cur = read_inode(mnt, nb, SEGI_MAGIC)?;
+                nextsegdesc += 1;
             } else {
-                j -= c;
+                let idxu = idx as usize;
+                let cnt = cur.data[idxu].count as u32;
+                if j < cnt {
+                    cur.data[idxu].count = (cnt - j) as u16;
+                    b.subpart = cur.data[idxu].subpart;
+                    b.count = j as u16;
+                    b.number = cur.data[idxu].number.wrapping_add(cur.data[idxu].count as u32);
+                    j = 0;
+                    cur_dirty = true;
+                } else {
+                    j -= cnt;
+                }
             }
             i += 1;
         }
-        // drop trailing empty entries
-        let mut nd: u32 = 1;
-        let mut k: u32 = 1;
-        while k < (*ino).number_data {
-            if (*ino).data[fix_index(k) as usize].count != 0 {
-                nd = k + 1;
+        (*ino).number_data = i;
+        (*ino).number_blocks = zones.wrapping_add(nextsegdesc);
+        (*ino).number_segdesg = nextsegdesc;
+        (*ino).last_segment = cur.data[0];
+        if cur_dirty {
+            write_inode(mnt, cur_bi, &cur)?;
+        }
+        if b.number != 0 {
+            bitmap_free(mnt, &b)?;
+        }
+        // free the remaining segments (descriptor self entries included)
+        while i < limit {
+            let idx = fix_index(i) as usize;
+            if idx == 0 {
+                let nb = cur.next_segment;
+                if nb.number == 0 {
+                    break;
+                }
+                cur_bi = nb;
+                cur = read_inode(mnt, nb, SEGI_MAGIC)?;
             }
-            k += 1;
+            let bi = cur.data[idx];
+            if bi.count != 0 {
+                bitmap_free(mnt, &bi)?;
+            }
+            i += 1;
         }
-        (*ino).number_data = nd;
-        let mut blocks: u32 = 0;
-        let mut k: u32 = 0;
-        while k < nd {
-            blocks = blocks.wrapping_add((*ino).data[fix_index(k) as usize].count as u32);
-            k += 1;
-        }
-        (*ino).number_blocks = blocks;
-        (*ino).last_segment = if nd > 1 {
-            (*ino).data[fix_index(nd - 1) as usize]
-        } else {
-            (*ino).data[0]
-        };
         Ok(())
     }
 }
@@ -2504,6 +2628,139 @@ fn attr_block(mnt: *mut Mount, ino_bi: BlockInfo, buf: *mut u8) -> Result<(), i3
     }
 }
 
+/// Write the attribute block back (meta block after the inode's zone start).
+#[inline(never)]
+fn attr_block_write(mnt: *mut Mount, ino_bi: BlockInfo, buf: *const u8) -> Result<(), i32> {
+    unsafe {
+        let meta = (ino_bi.number << (*mnt).inode_scale) + 1;
+        let sector = meta << 1;
+        xfer_write(mnt, ino_bi.subpart as u32, sector, buf, 2)
+    }
+}
+
+// `getAentry` search modes.
+const AENTRY_LOOKUP: u32 = 1;
+const AENTRY_ADD: u32 = 2;
+const AENTRY_DELETE: u32 = 3;
+
+/// `getAentry` (`pfs_fioctl.c`): find an attribute entry by key (lookup /
+/// delete) or one with room for `value` (add).
+#[inline(never)]
+unsafe fn aentry_find(buf: *mut u8, key: *const u8, value: *const u8, mode: u32) -> *mut u8 {
+    let klen = c_strlen(key);
+    let fullsize: usize = if value.is_null() {
+        0
+    } else {
+        (klen + c_strlen(value) + 7) & !3
+    };
+    let end = buf.add(1024);
+    let mut e = buf;
+    let mut last: *mut u8 = core::ptr::null_mut();
+    while e < end {
+        let k = *e as usize;
+        let v = *e.add(1) as usize;
+        let al = rd16(e.add(2)) as usize;
+        if al < ((k + v + 7) & !3) {
+            return core::ptr::null_mut();
+        }
+        match mode {
+            AENTRY_LOOKUP => {
+                if k == klen && c_memcmp(e.add(4), key, klen) {
+                    return e;
+                }
+            }
+            AENTRY_ADD => {
+                if k == 0 && al >= fullsize {
+                    return e;
+                }
+                if al - ((k + v + 7) & !3) >= fullsize {
+                    return e;
+                }
+            }
+            _ => {
+                if k == klen && c_memcmp(e.add(4), key, klen) {
+                    if !last.is_null() {
+                        let la = rd16(last.add(2)) as usize;
+                        wd16(last.add(2), (la + al) as u16);
+                        return e;
+                    }
+                    *e = 0;
+                    *e.add(1) = 0;
+                    return e;
+                }
+                last = e;
+            }
+        }
+        if al == 0 {
+            break;
+        }
+        e = e.add(al);
+    }
+    core::ptr::null_mut()
+}
+
+/// `ioctl2AttrAdd` (`pfs_fioctl.c`).
+#[inline(never)]
+fn attr_add(mnt: *mut Mount, ino_bi: BlockInfo, key: *const u8, value: *const u8) -> i32 {
+    unsafe {
+        let klen = c_strlen(key);
+        let vlen = c_strlen(value);
+        if klen >= 256 || vlen >= 256 || klen == 0 || vlen == 0 {
+            return -EINVAL;
+        }
+        let d = inner();
+        let buf = (*d).meta.0.as_mut_ptr();
+        if attr_block(mnt, ino_bi, buf).is_err() {
+            return -EIO;
+        }
+        if !aentry_find(buf, key, core::ptr::null(), AENTRY_LOOKUP).is_null() {
+            return -EEXIST;
+        }
+        let e = aentry_find(buf, key, value, AENTRY_ADD);
+        if e.is_null() {
+            return -ENOSPC;
+        }
+        let al = rd16(e.add(2)) as usize;
+        let tmp = if *e == 0 {
+            al
+        } else {
+            let k = *e as usize;
+            let v = *e.add(1) as usize;
+            al - ((k + (v + 7)) & 0x3FC)
+        };
+        wd16(e.add(2), (al - tmp) as u16);
+        let ne = e.add(al - tmp);
+        *ne = klen as u8;
+        *ne.add(1) = vlen as u8;
+        wd16(ne.add(2), tmp as u16);
+        core::ptr::copy_nonoverlapping(key, ne.add(4), klen);
+        core::ptr::copy_nonoverlapping(value, ne.add(4 + klen), vlen);
+        match attr_block_write(mnt, ino_bi, buf) {
+            Ok(()) => 0,
+            Err(e) => e,
+        }
+    }
+}
+
+/// `ioctl2AttrDelete` (`pfs_fioctl.c`).
+#[inline(never)]
+fn attr_delete(mnt: *mut Mount, ino_bi: BlockInfo, key: *const u8) -> i32 {
+    unsafe {
+        let d = inner();
+        let buf = (*d).meta.0.as_mut_ptr();
+        if attr_block(mnt, ino_bi, buf).is_err() {
+            return -EIO;
+        }
+        if aentry_find(buf, key, core::ptr::null(), AENTRY_DELETE).is_null() {
+            return -ENOENT;
+        }
+        match attr_block_write(mnt, ino_bi, buf) {
+            Ok(()) => 0,
+            Err(e) => e,
+        }
+    }
+}
+
 extern "C" fn pfs_ioctl2(
     file: *mut IopFile,
     cmd: i32,
@@ -2513,6 +2770,14 @@ extern "C" fn pfs_ioctl2(
     _buflen: u32,
 ) -> i32 {
     unsafe {
+        if (*file).mode & 0x0008 != 0 && cmd == PIOCATTRREAD {
+            return -EISDIR;
+        }
+        if (*file).mode & O_WRONLY == 0
+            && !(cmd == PIOCATTRLOOKUP || cmd == PIOCATTRREAD || cmd == PIOCINVINODE_SLOT)
+        {
+            return -EACCES;
+        }
         let slot = slot_of(file);
         if slot.is_null() {
             return -EBADF;
@@ -2608,12 +2873,65 @@ extern "C" fn pfs_ioctl2(
                     ret
                 }
             }
-            PIOCALLOC | PIOCFREE | PIOCATTRADD | PIOCATTRDEL => -EACCES,
+            PIOCALLOC => {
+                if argp.is_null() {
+                    -EINVAL
+                } else {
+                    let msize = *(argp as *const i32);
+                    let zs = (*mnt).zsize as i32;
+                    let val = if msize <= 0 || zs <= 0 {
+                        0
+                    } else {
+                        // zs > 0 here: no div-by-zero panic path
+                        (((msize - 1 + zs) & (-zs)) / zs) as u32
+                    };
+                    let mut ino = (*slot).inode;
+                    match extend_zones(mnt, &mut ino, val) {
+                        Err(e) => e,
+                        Ok(()) => match write_inode(mnt, (*slot).inode_bi, &ino) {
+                            Err(e) => e,
+                            Ok(()) => {
+                                (*slot).inode = ino;
+                                0
+                            }
+                        },
+                    }
+                }
+            }
+            PIOCFREE => {
+                let mut ino = (*slot).inode;
+                let size = ino.size;
+                match free_file_data(mnt, &mut ino, size) {
+                    Err(e) => e,
+                    Ok(()) => match write_inode(mnt, (*slot).inode_bi, &ino) {
+                        Err(e) => e,
+                        Ok(()) => {
+                            (*slot).inode = ino;
+                            0
+                        }
+                    },
+                }
+            }
+            PIOCATTRADD => {
+                if argp.is_null() {
+                    -EINVAL
+                } else {
+                    let ap = argp as *const u8;
+                    attr_add(mnt, (*slot).inode_bi, ap, ap.add(256))
+                }
+            }
+            PIOCATTRDEL => {
+                if argp.is_null() {
+                    -EINVAL
+                } else {
+                    attr_delete(mnt, (*slot).inode_bi, argp as *const u8)
+                }
+            }
             // PIOCINVINODE (PFS_IOCTL2_INC_CHECKSUM, OSD/XOSD
-            // only): upstream bumps the inode checksum and writes
-            // the inode back. This port is read-only (see crate
-            // docs), so the write-back is refused instead of
-            // silently reporting success.
+            // only): upstream bumps the inode checksum (deliberately
+            // invalidating it) and writes the inode back. Not ported:
+            // write_inode always stores a valid checksum, so the
+            // invalidation is refused instead of silently ignored.
             #[cfg(feature = "osd")]
             PIOCINVINODE => -EACCES,
             _ => -EINVAL,
@@ -2892,6 +3210,187 @@ extern "C" fn pfs_symlink(file: *mut IopFile, old: *const u8, new_: *const u8) -
     }
 }
 
+// --- format (pfsFormat / pfsFormatSub) ---
+
+/// `pfsGetBitmapSizeSectors` (`super.c`).
+#[inline(never)]
+fn bitmap_size_sectors(zone_scale: u32, part_size: u32) -> u32 {
+    let mut zones = part_size / (1 << zone_scale);
+    let mut w = zones & 7;
+    zones = zones / 8 + w;
+    w = zones & 511;
+    zones / 512 + w
+}
+
+/// `pfsGetBitmapSizeBlocks` (`super.c`).
+#[inline(never)]
+fn bitmap_size_blocks(scale: u32, mainsize: u32) -> u32 {
+    let a = bitmap_size_sectors(scale, mainsize);
+    a / (1 << scale) + (((a % (1 << scale)) > 0) as u32)
+}
+
+/// `pfsFormatSub` (`superWrite.c`): fill one partition's bitmap with the
+/// fragment pattern and mark the reserved zones.
+#[inline(never)]
+fn format_sub(mnt: *mut Mount, sub: u32, mut reserved: u32, scale: u32, fragment: u32) -> Result<(), i32> {
+    unsafe {
+        let size = xfer_getsize(mnt, sub)?;
+        let mut sector: u32 = 1 << scale;
+        let mut count = bitmap_size_sectors(scale, size);
+        if reserved >= 2 {
+            sector += 0x2000;
+        }
+        reserved += bitmap_size_blocks(scale, size);
+        let mut cache = [0u32; 128];
+        let mut first: u32 = 0;
+        while count > 0 {
+            count -= 1;
+            let mut j = 0usize;
+            while j < 128 {
+                cache[j] = fragment;
+                j += 1;
+            }
+            let mut z = first;
+            while z < reserved && z < first + 4096 {
+                cache[((z - first) >> 5) as usize] |= 1 << (z & 0x1F);
+                z += 1;
+            }
+            xfer_write(mnt, sub, sector, cache.as_ptr() as *const u8, 1)?;
+            sector += 1;
+            first += 4096;
+        }
+        Ok(())
+    }
+}
+
+/// `pfsFormat` (`superWrite.c`): superblock + journal + root dir/inode +
+/// per-partition bitmaps.
+#[inline(never)]
+fn format_impl(mnt: *mut Mount, zonesize: i32, fragment: u32) -> i32 {
+    unsafe {
+        let d = inner();
+        let zs = zonesize as u32;
+        if zs < 2048 || zs > 131072 || zs & (zs - 1) != 0 {
+            return -EINVAL;
+        }
+        let scale = get_scale(zs, 512);
+        let iscale = get_scale(zs, META as u32);
+        (*mnt).zsize = zs;
+        (*mnt).zsec = zs >> 9;
+        (*mnt).sector_scale = scale;
+        (*mnt).inode_scale = iscale;
+        let subnumber = match xfer_getsubcount(mnt) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let mainsize = match xfer_getsize(mnt, 0) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let sb = (*d).meta.0.as_mut_ptr();
+        core::ptr::write_bytes(sb, 0, META);
+        wd32(sb, SUPER_MAGIC);
+        wd32(sb.add(4), FORMAT_VERSION);
+        wd32(sb.add(8), (1 << 8) | 2); // PFS_MAJOR << 8 | PFS_MINOR
+        wd32(sb.add(16), zs);
+        wd32(sb.add(20), subnumber);
+        let bitmap_blocks = bitmap_size_blocks(scale, mainsize);
+        let log_number = bitmap_blocks + (0x2000 >> scale) + 1;
+        let log_count = {
+            let v = 0x20000 / zs;
+            if v != 0 {
+                v
+            } else {
+                1
+            }
+        };
+        write_blockinfo(
+            sb.add(24),
+            &BlockInfo {
+                number: log_number,
+                subpart: 0,
+                count: log_count as u16,
+            },
+        );
+        let root_number = log_number + log_count;
+        write_blockinfo(
+            sb.add(32),
+            &BlockInfo {
+                number: root_number,
+                subpart: 0,
+                count: 1,
+            },
+        );
+        // superblock + backup (before the meta buffer is reused)
+        if let Err(e) = xfer_write(mnt, 0, SUPER_SECTOR, sb, 1) {
+            return e;
+        }
+        if let Err(e) = xfer_write(mnt, 0, SUPER_SECTOR + 1, sb, 1) {
+            return e;
+        }
+        // journal reset
+        let jbuf = (*d).scratch.0.as_mut_ptr();
+        core::ptr::write_bytes(jbuf, 0, 1024);
+        wd32(jbuf, JOURNAL_MAGIC);
+        if let Err(e) = xfer_write(mnt, 0, log_number << scale, jbuf, 2) {
+            return e;
+        }
+        // root directory dentries ("." self, ".." self)
+        core::ptr::write_bytes(jbuf, 0, 512);
+        wd32(jbuf, root_number);
+        *jbuf.add(5) = 1;
+        wd16(jbuf.add(6), 12 | S_IFDIR);
+        *jbuf.add(8) = b'.';
+        let q = jbuf.add(12);
+        wd32(q, root_number);
+        *q.add(5) = 2;
+        wd16(q.add(6), 500 | S_IFDIR);
+        *q.add(8) = b'.';
+        *q.add(9) = b'.';
+        if let Err(e) = xfer_write(mnt, 0, (root_number + 1) << scale, jbuf, 1) {
+            return e;
+        }
+        // root inode
+        let mut root = INODE_EMPTY;
+        root.magic = SEGD_MAGIC;
+        root.inode_block = BlockInfo {
+            number: root_number,
+            subpart: 0,
+            count: 1,
+        };
+        root.last_segment = root.inode_block;
+        root.mode = 0x11FF;
+        root.attr = 0xA0;
+        root.size = 512;
+        root.number_data = 2;
+        root.number_blocks = 2;
+        root.number_segdesg = 1;
+        root.data[0] = root.inode_block;
+        root.data[1] = BlockInfo {
+            number: root_number + 1,
+            subpart: 0,
+            count: 1,
+        };
+        if let Err(e) = write_inode(mnt, root.inode_block, &root) {
+            return e;
+        }
+        // bitmaps
+        let mut i = 0u32;
+        while i <= subnumber {
+            let reserved = if i != 0 {
+                1
+            } else {
+                (0x2000 >> scale) + log_count + 3
+            };
+            if let Err(e) = format_sub(mnt, i, reserved, scale, fragment) {
+                return e;
+            }
+            i += 1;
+        }
+        0
+    }
+}
+
 // --- iomanX wrappers / stubs ---
 
 extern "C" fn pfs_ret0_dev(_dev: *mut IopDevice) -> i32 {
@@ -3070,11 +3569,31 @@ extern "C" fn pfs_mkdir(file: *mut IopFile, path: *const u8, mode: i32) -> i32 {
 extern "C" fn pfs_format_x(
     _file: *mut IopFile,
     _dev: *const u8,
-    _blockdev: *const u8,
-    _arg: *mut c_void,
-    _arglen: i32,
+    blockdev: *const u8,
+    arg: *mut c_void,
+    arglen: i32,
 ) -> i32 {
-    -EPERM
+    unsafe {
+        if arg.is_null() || blockdev.is_null() {
+            return -EINVAL;
+        }
+        let a = arg as *const i32;
+        let zonesize = *a;
+        let fragment = if arglen == 12 && *a.add(1) == 0x2D66 {
+            *a.add(2) as u32
+        } else {
+            0
+        };
+        let fd = iomanX_open(blockdev, O_RDWR, 0);
+        if fd < 0 {
+            return fd;
+        }
+        let mut mnt = MOUNT_EMPTY;
+        mnt.fd = fd;
+        let rv = format_impl(&mut mnt, zonesize, fragment);
+        iomanX_close(fd);
+        rv
+    }
 }
 extern "C" fn pfs_sync(_file: *mut IopFile, _dev: *const u8, _flag: i32) -> i32 {
     // nothing to flush in the read-only port

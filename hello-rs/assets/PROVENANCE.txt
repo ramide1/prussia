@@ -57,7 +57,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - apa-gpt-rs.irx    : Rust-built IOP apa GPT flavor (--features gpt = upstream ps2hdd-gpt.irx, APA_SUPPORT_GPT)
 - apa-gpt-rs.irx    : Rust-built IOP apa, GPT flavor (prussia_iop_apa --features gpt: MBR-sector headers accept the first-128-words checksum on full-checksum failure, upstream APA_SUPPORT_GPT read path)
 - apa-iomanx-rs.irx : Rust-built IOP apa, iomanX flavor (prussia_iop_apa --features iomanx: no BDM registration, vhdd image files via mount/umount over iomanX, upstream APA_USE_IOMANX)
-- pfs-rs.irx        : Rust-built IOP pfs DEFAULT flavor (prussia_iop_pfs, upstream ps2fs.irx: PFS filesystem over the apa `hdd:` device; read-only file ops, journal replay and PDIOC_CLRFSCKSTAT at mount since V3.4 - see crate docs)
+- pfs-rs.irx        : Rust-built IOP pfs DEFAULT flavor (prussia_iop_pfs, upstream ps2fs.irx: PFS filesystem over the apa `hdd:` device; read/write path, create/truncate/remove/mkdir/rmdir/rename/chstat/symlink, attr and alloc ioctls, format, journal replay at mount since V3.4 - see crate docs)
 - pfs-osd-rs.irx    : Rust-built IOP pfs OSD flavor (--features osd = upstream ps2fs-osd.irx, PFS_OSD_VER: stat private_4/5 = inode sub/LBA + ioctl2 PIOCINVINODE 0x7032)
 - pfs-xosd-rs.irx   : Rust-built IOP pfs XOSD flavor (--features xosd = upstream ps2fs-xosd.irx: OSD + bhdd read-only device checks)
 - hdck-rs.irx       : Rust-built IOP hdck (prussia_iop_hdck over the prussia_iop_libapa rlib: APA partition-table checker/repair iomanX device `hdck` v1.4 with HDCK_CHECK_CROSSLINK, devctl-only repair scan over raw sceAta transfers; upstream quirks preserved - see crate docs)
