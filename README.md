@@ -34,7 +34,7 @@ Implemented today (see *Features* below for crate-level detail):
   `usbhdfsd` name), `mx4sio_bd`, USB mouse/keyboard/camera,
   `secrman`/`secrsif`/`sec_checker`, `sior`, `an986`, the iLink family
   (`iLinkman`, `IEEE1394_bd`, `IEEE1394_disk`) and the sound stack
-  (`libspu2` as a library, `rspu2drv` in progress) — plus cargo-feature
+  (`libspu2` and `libsnd2` as libraries, `rspu2drv`) — plus cargo-feature
   flavours (1300/2000/nano/mini/verbose/DNAS/GPT/iomanX, …). Shared
   libraries ship as crates too: `vfat` (FAT12/16/32 over a caller-supplied
   block device, used by `IEEE1394_disk`), `libapa`, `libpfs` and
@@ -333,12 +333,11 @@ What remains is hardware-gated:
   `rom0:ROMVER` read; writes/flushes work).
 - **Remaining IOP ports** (all runtime-blocked on today's test setup —
   slim SCPH-70012, no Ethernet cable, no DEV9 modem, no internal HDD,
-  no AN986 adapter): `cdvdstm`, `xatapi`, `sdhd`, `libsnd2`, and the
-  `libsnd2`-dispatched half of `rspu2drv` (its SPU2 half is ported;
-  `rspu2drv` is the RPC server that exposes `libsnd2`'s sequencer API).
-  Everything else, `vmcman` and `xfromman` included, is ported at least
-  at load level (xfromman runtime needs X-Flash hardware absent
-  on the test console). `netfs`, `smbman`
+  no AN986 adapter): `cdvdstm`, `xatapi`, `sdhd`.
+  Everything else, `vmcman`, `xfromman`, `libsnd2` and `rspu2drv`
+  included, is ported at least at load level (xfromman runtime needs
+  X-Flash hardware absent on the test console; `rspu2drv` is load-tested
+  on PCSX2). `netfs`, `smbman`
   and `spduart` are ported at load level; their runtime paths need a
   LAN cable / DEV9 modem respectively.
   Runtime verification of already-ported drivers (USB classes,
