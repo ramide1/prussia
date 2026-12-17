@@ -198,3 +198,58 @@ pub unsafe fn SpuSetKeyOnWithAttr(attr: *mut SpuVoiceAttr) {
     SpuSetVoiceAttr(attr);
     crate::s_sk::SpuSetKey(SPU_ON, (*attr).voice);
 }
+
+/// `SpuLSetVoiceAttr` (`sl_sva.c`): apply the attributes of a voice
+/// list.
+pub unsafe fn SpuLSetVoiceAttr(num: i32, arg_list: *mut crate::state::SpuLVoiceAttr) {
+    let mut v3 = 0;
+    while v3 < num {
+        let entry = arg_list.add(v3 as usize);
+        let mut attr_mask = (*entry).attr.mask;
+
+        if attr_mask == 0 {
+            attr_mask = 0xFFFF_FFFF;
+        }
+        let voice_num = (*entry).voiceNum as i32;
+        set_voice_fields(voice_num, attr_mask, core::ptr::addr_of_mut!((*entry).attr));
+        v3 += 1;
+    }
+    _spu_wait();
+}
+
+/// `SpuRSetVoiceAttr` (`sr_sva.c`): apply the attributes to the voices
+/// of `arg.voice` within `min_`..=`max_`.
+pub unsafe fn SpuRSetVoiceAttr(min_: i32, max_: i32, arg: *mut SpuVoiceAttr) -> i32 {
+    let mut attr_mask = (*arg).mask;
+
+    if attr_mask == 0 {
+        attr_mask = 0xFFFF_FFFF;
+    }
+    let mut min_ = min_;
+    let mut v5 = max_;
+    if min_ < 0 {
+        min_ = 0;
+    }
+    if min_ >= 24 {
+        return crate::voice_get::SPU_INVALID_ARGS;
+    }
+    if max_ >= 24 {
+        v5 = 23;
+    }
+    if v5 < 0 {
+        return crate::voice_get::SPU_INVALID_ARGS;
+    }
+    let v8 = v5 + 1;
+    if v5 < min_ {
+        return crate::voice_get::SPU_INVALID_ARGS;
+    }
+    let mut i = min_;
+    while i < v8 {
+        if ((*arg).voice & (1 << i)) != 0 {
+            set_voice_fields(i, attr_mask, arg);
+        }
+        i += 1;
+    }
+    _spu_wait();
+    crate::voice_get::SPU_SUCCESS
+}
