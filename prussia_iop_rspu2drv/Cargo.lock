@@ -16,6 +16,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "prussia_iop_libsnd2"
+version = "0.1.0"
+dependencies = [
+ "prussia_iop_kernel",
+ "prussia_iop_libspu2",
+ "prussia_iop_rt",
+]
+
+[[package]]
 name = "prussia_iop_libspu2"
 version = "0.1.0"
 dependencies = [
@@ -28,6 +37,7 @@ version = "0.1.0"
 dependencies = [
  "panic-halt",
  "prussia_iop_kernel",
+ "prussia_iop_libsnd2",
  "prussia_iop_libspu2",
  "prussia_iop_rt",
 ]

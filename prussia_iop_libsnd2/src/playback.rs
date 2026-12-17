@@ -76,7 +76,10 @@ pub unsafe fn _SsSndCrescendo(sep_no: i16, seq_no: i16) {
     (*score_struct).m_unkA0 += 1;
     if (*score_struct).m_unk9C >= (*score_struct).m_unkA0 {
         let mulfield_tmp = (*score_struct).m_unk48 as i32 * (*score_struct).m_unkA0;
-        let new_field_4a = mulfield_tmp / (*score_struct).m_unk9C;
+        // Upstream divides directly; the divisor is >= 1 on this path.
+        let new_field_4a = mulfield_tmp
+            .checked_div((*score_struct).m_unk9C)
+            .unwrap_or(0);
 
         let vol_inc_by = new_field_4a - (*score_struct).m_unk4A as i32;
 

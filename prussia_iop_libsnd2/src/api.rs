@@ -27,7 +27,7 @@ use crate::key::{_SsVmSeKeyOff, _SsVmSeKeyOn};
 use crate::noise::{_SsVmNoiseOff, _SsVmNoiseOn};
 use crate::playback::Snd_SetPlayMode;
 use crate::seq_vol::{_SsVmGetSeqVol, _SsVmSetSeqVol};
-use crate::ssstart::{alarm_cb, _SsTrapIntrProcIOP};
+use crate::ssstart::{alarm_cb, trap_intr_handler};
 use crate::state::{score, st};
 use crate::types::{
     SndVolume, SSPLAY_PAUSE, SSPLAY_PLAY, SS_MIX, SS_MUTE_OFF, SS_MUTE_ON, SS_REV, SS_SERIAL_A,
@@ -58,12 +58,12 @@ pub unsafe fn SsEnd() {
                 core::ptr::addr_of_mut!(st()._snd_seq_interval) as *mut core::ffi::c_void;
 
             if st()._snd_seq_tick_env.m_vsync_tick != 0 {
-                let _ = release_handler(0, _SsTrapIntrProcIOP);
+                let _ = release_handler(0, trap_intr_handler());
                 st()._snd_seq_tick_env.m_vsync_tick = 0;
             } else if st()._snd_seq_tick_env.m_alarm_tick != 0 {
                 CancelAlarm(alarm_cb, interval_arg);
             } else {
-                let _ = release_handler(0, _SsTrapIntrProcIOP);
+                let _ = release_handler(0, trap_intr_handler());
                 st()._snd_seq_tick_env.m_vsync_callback = None;
             }
             CpuEnableIntr();

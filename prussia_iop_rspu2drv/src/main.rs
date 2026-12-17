@@ -6,10 +6,9 @@
 //! thread (`sce_SPUST_CB`) reports streaming callbacks back to the EE.
 //!
 //! Port status: the SPU2 half of the dispatcher (`0x00xx`, `0x01xx`,
-//! `0x10xx`, `0x6xxx`, `0x7xxx`, `0x8xxx`, `0xE621`) is complete. The
-//! `0x40xx` sequencer commands are thin wrappers around `libsnd2`
-//! (`Ss*`), which is not ported yet, so they currently return `-1`;
-//! they will be filled in once `prussia_iop_libsnd2` exists.
+//! `0x10xx`, `0x6xxx`, `0x7xxx`, `0x8xxx`, `0xE621`) is complete, and the
+//! `0x40xx` sequencer commands are thin wrappers around
+//! `prussia_iop_libsnd2` (`Ss*`).
 
 #![no_std]
 #![no_main]
@@ -36,6 +35,7 @@ use prussia_iop_rt::imports::{
 };
 
 use prussia_iop_libspu2 as spu2;
+use prussia_iop_libsnd2 as snd;
 use prussia_iop_libspu2::state::{
     SpuCommonAttr, SpuReverbAttr, SpuStEnv, SpuVoiceAttr,
 };
@@ -466,10 +466,244 @@ extern "C" fn spu_func(command: i32, data: *mut c_void, size: i32) -> *mut c_voi
             0x1024 => spu2::voice_set::SpuSetSerialInAttr(*d16.add(2) as i16, *d16.add(4) as i16),
             0x1030 => state().multi_voice_num = *d32.add(1) as i32,
             0x1031 => spu2::misc::SpuSetDigitalOut(*d32.add(1) as i32),
-            // 0x4001..=0x4070: libsnd2 sequencer commands (pending).
-            c if (0x4001..=0x4070).contains(&c) => {
-                let _ = d8;
-                state().ret = -1;
+            // 0x4001..=0x4070: libsnd2 sequencer commands.
+            0x4001 => state().ret = snd::vm::SsBlockVoiceAllocation() as i32,
+            0x4002 => snd::api::SsEnd(),
+            0x4003 => snd::api::SsChannelMute(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d32.add(3) as i32,
+            ),
+            0x4004 => {
+                state().ret = snd::q_keyon::SsGetActualProgFromProg(
+                    *d16.add(2) as i16,
+                    *d16.add(4) as i16,
+                ) as i32
+            }
+            0x4005 => {
+                state().ret =
+                    snd::api::SsGetChannelMute(*d16.add(2) as i16, *d16.add(4) as i16)
+            }
+            0x4006 => {
+                state().ret =
+                    snd::api::SsGetCurrentPoint(*d16.add(2) as i16, *d16.add(4) as i16) as i32
+            }
+            0x4007 => state().ret = snd::api::SsGetVoiceMask() as i32,
+            0x4008 => snd::ss_init::SsInit(),
+            0x4009 => {
+                state().ret = snd::api::SsIsEos(*d16.add(2) as i16, *d16.add(4) as i16) as i32
+            }
+            0x400A => {
+                snd::vm::SsAllocateVoices(*d8.add(4), *d8.add(8));
+            }
+            0x4010 => snd::ss_init::SsPitchCorrect(*d16.add(2) as i16),
+            0x4011 => {
+                state().ret = snd::pitch::SsPitchFromNote(
+                    *d16.add(2) as i16,
+                    *d16.add(4) as i16,
+                    *d8.add(12),
+                    *d8.add(16),
+                ) as u16 as i32
+            }
+            0x4012 => snd::api::SsPlayBack(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d16.add(6) as i16,
+            ),
+            0x4013 => snd::q_keyon::SsQueueKeyOn(*d32.add(1) as i32),
+            0x4014 => snd::q_keyon::SsQueueReverb(*d32.add(1) as i32, *d32.add(2) as i32),
+            0x4015 => snd::api::SsQuit(),
+            0x4017 => snd::api::SsSetTableSize(
+                state().seq_table.as_mut_ptr() as *mut i8,
+                *d16.add(4) as i16,
+                *d16.add(6) as i16,
+            ),
+            0x4018 => snd::snd::SsSetTickMode(*d32.add(1) as i32),
+            0x4019 => snd::open::SsSepClose(*d16.add(2) as i16),
+            0x4020 => {
+                state().ret = snd::open::SsSepOpen(
+                    d32.add(1),
+                    *d16.add(4) as i16,
+                    *d16.add(6) as i16,
+                ) as i32
+            }
+            0x4021 => snd::playback::SsSepPause(*d16.add(2) as i16, *d16.add(4) as i16),
+            0x4022 => snd::api::SsSepPlay(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d8.add(12) as i8,
+                *d16.add(8) as i16,
+            ),
+            0x4023 => snd::playback::SsSepReplay(*d16.add(2) as i16, *d16.add(4) as i16),
+            0x4024 => snd::playback::SsSepSetAccelerando(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d32.add(3) as i32,
+                *d32.add(4) as i32,
+            ),
+            0x4025 => snd::playback::SsSepSetCrescendo(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d16.add(6) as i16,
+                *d32.add(4) as i32,
+            ),
+            0x4026 => snd::playback::SsSepSetDecrescendo(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d16.add(6) as i16,
+                *d32.add(4) as i32,
+            ),
+            0x4027 => snd::playback::SsSepSetRitardando(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d32.add(3) as i32,
+                *d32.add(4) as i32,
+            ),
+            0x4028 => snd::api::SsSepSetVol(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d16.add(6) as i16,
+                *d16.add(8) as i16,
+            ),
+            0x4029 => snd::playback::SsSepStop(*d16.add(2) as i16, *d16.add(4) as i16),
+            0x4030 => snd::api::SsSeqGetVol(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                d16.add(6) as *mut i16,
+                d16.add(8) as *mut i16,
+            ),
+            0x4031 => {
+                state().ret = snd::open::SsSeqOpen(d32.add(1), *d16.add(4) as i16) as i32
+            }
+            0x4032 => snd::playback::SsSeqPause(*d16.add(2) as i16),
+            0x4033 => snd::api::SsSeqPlayPtoP(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *(data as *mut *mut u8).add(3),
+                *(data as *mut *mut u8).add(4),
+                *d8.add(20) as i8,
+                *d16.add(12) as i16,
+            ),
+            0x4034 => snd::playback::SsSeqReplay(*d16.add(2) as i16),
+            0x4035 => snd::playback::SsSeqSetAccelerando(
+                *d16.add(2) as i16,
+                *d32.add(2) as i32,
+                *d32.add(3) as i32,
+            ),
+            0x4036 => snd::playback::SsSeqSetCrescendo(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d32.add(3) as i32,
+            ),
+            0x4037 => snd::playback::SsSeqSetDecrescendo(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d32.add(3) as i32,
+            ),
+            0x4038 => snd::playback::SsSeqSetRitardando(
+                *d16.add(2) as i16,
+                *d32.add(2) as i32,
+                *d32.add(3) as i32,
+            ),
+            0x4039 => snd::api::SsSeqSetNext(*d16.add(2) as i16, *d16.add(4) as i16),
+            0x4040 => snd::playback::SsSeqCalledTbyT(),
+            0x4041 => snd::open::SsSeqClose(*d16.add(2) as i16),
+            0x4042 => snd::api::SsSeqPlay(
+                *d16.add(2) as i16,
+                *d8.add(8) as i8,
+                *d16.add(6) as i16,
+            ),
+            0x4043 => snd::api::SsSeqSetVol(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d16.add(6) as i16,
+            ),
+            0x4044 => {
+                snd::ssp::SsSeqSkip(
+                    *d16.add(2) as i16,
+                    *d16.add(4) as i16,
+                    *d8.add(12) as i8,
+                    *d16.add(8) as i16,
+                );
+            }
+            0x4045 => snd::playback::SsSeqStop(*d16.add(2) as i16),
+            0x4046 => snd::vm_api::SsSetAutoKeyOffMode(*d16.add(2) as i16),
+            0x4047 => {
+                snd::api::SsSetCurrentPoint(
+                    *d16.add(2) as i16,
+                    *d16.add(4) as i16,
+                    *(data as *mut *mut u8).add(3),
+                );
+            }
+            0x4048 => snd::api::SsSetLoop(*d16.add(2) as i16, *d16.add(4) as i16, *d16.add(6) as i16),
+            0x4049 => snd::vm_api::SsSetMono(),
+            0x404A => snd::api::SsSetMVol(*d16.add(2) as i16, *d16.add(4) as i16),
+            0x4050 => snd::api::SsSetNext(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d16.add(6) as i16,
+                *d16.add(8) as i16,
+            ),
+            0x4051 => state().ret = snd::vm_api::SsSetReservedVoice(*d8.add(4) as i8) as i32,
+            0x4052 => snd::vm_api::SsSetStereo(),
+            0x4053 => snd::snd::SsSetTempo(
+                *d16.add(2) as i16,
+                *d16.add(4) as i16,
+                *d16.add(6) as i16,
+            ),
+            0x4054 => snd::api::SsSetVoiceMask(*d32.add(1)),
+            0x4055 => snd::ssstart::SsStart(),
+            0x4056 => snd::ssstart::SsStart2(),
+            0x4057 => state().ret = snd::vm::SsUnBlockVoiceAllocation() as i32,
+            0x4058 => snd::vm_api::SsUtFlush(),
+            0x4059 => state().ret = snd::vm_api::SsUtGetVagAddr(*d16.add(2) as i16, *d16.add(4) as i16),
+            0x4060 => {
+                state().ret = snd::vm_api::SsUtGetVagAddrFromTone(
+                    *d16.add(2) as i16,
+                    *d16.add(4) as i16,
+                    *d16.add(6) as i16,
+                ) as i32
+            }
+            0x4061 => state().ret = snd::vm_api::SsUtGetVBaddrInSB(*d16.add(2) as i16) as i32,
+            0x4062 => snd::vm_api::SsVabClose(*d16.add(2) as i16),
+            0x4063 => {
+                state().ret =
+                    snd::vab::SsVabOpenHead(*(data as *mut *mut u8).add(1), *d16.add(4) as i16)
+                        as i32
+            }
+            0x4064 => {
+                state().ret = snd::vab::SsVabTransBodyPartly(
+                    *(data as *mut *mut u8).add(1),
+                    *d32.add(2),
+                    *d16.add(6) as i16,
+                ) as i32
+            }
+            0x4065 => state().ret = snd::vm_api::SsVabTransCompleted(*d16.add(2) as i16) as i32,
+            0x4066 => {
+                snd::vm_api::SsVabTransBody(*(data as *mut *mut u8).add(1), *d16.add(4) as i16);
+            }
+            0x4067 => {
+                state().ret = snd::q_keyon::SsVoiceCheck(
+                    *d32.add(1) as i32,
+                    *d32.add(2) as i32,
+                    *d16.add(6) as i16,
+                ) as i32
+            }
+            0x4068 => state().ret = snd::api::SsVoKeyOff(*d32.add(1) as i32, *d32.add(2) as i32),
+            0x4069 => {
+                state().ret = snd::api::SsVoKeyOn(
+                    *d32.add(1) as i32,
+                    *d32.add(2) as i32,
+                    *d16.add(6),
+                    *d16.add(8),
+                )
+            }
+            0x4070 => {
+                state().ret = snd::vab::SsVabOpenHeadSticky(
+                    *(data as *mut *mut u8).add(1),
+                    *d16.add(4) as i16,
+                    *d32.add(3),
+                ) as i32
             }
             0x6128 => {
                 spu2::attr_get::SpuGetCommonAttr(core::ptr::addr_of_mut!(state().c_attr));

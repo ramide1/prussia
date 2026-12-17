@@ -174,8 +174,9 @@ pub unsafe extern "C" fn _SsContNrpn1(sep_no: i16, seq_no: i16, control_value: u
     let mut m_unk1B = (*score_struct).m_unk1B;
 
     if m_unk1B == 40 {
-        let p_func = st()._SsMarkCallback[sep_no as u16 as usize].m_entries
-            [seq_no as u16 as usize];
+        // Raw-pointer access keeps the bounds-check panic path out.
+        let m = st()._SsMarkCallback.as_mut_ptr().add(sep_no as u16 as usize);
+        let p_func = *(*m).m_entries.as_ptr().add(seq_no as u16 as usize);
 
         if let Some(f) = p_func {
             f(sep_no, seq_no, control_value as i16);

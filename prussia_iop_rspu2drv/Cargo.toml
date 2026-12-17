@@ -12,6 +12,7 @@ license = "MIT OR Apache-2.0"
 prussia_iop_rt = { path = "../prussia_iop_rt" }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
 prussia_iop_libspu2 = { path = "../prussia_iop_libspu2" }
+prussia_iop_libsnd2 = { path = "../prussia_iop_libsnd2" }
 panic-halt = "0.2"
 
 [profile.dev]

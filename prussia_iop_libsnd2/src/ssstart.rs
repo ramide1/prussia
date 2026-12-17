@@ -6,7 +6,7 @@ use core::ffi::c_void;
 use prussia_iop_kernel::imports::{
     CpuDisableIntr, CpuEnableIntr, EnableIntr, SetAlarm, SysClock, USec2SysClock,
 };
-use prussia_iop_kernel::vblank::register_handler;
+use prussia_iop_kernel::vblank::{register_handler, VblankHandler};
 
 use crate::state::st;
 use crate::types::*;
@@ -22,10 +22,24 @@ pub extern "C" fn _SsTrapIntrProcIOP(userdata: *mut c_void) -> i32 {
     }
 }
 
+/// [`_SsTrapIntrProcIOP`] materialised in a single block so srxfixup keeps
+/// its HI16/LO16 relocations paired.
+#[inline(never)]
+pub(crate) fn trap_intr_handler() -> VblankHandler {
+    core::hint::black_box(_SsTrapIntrProcIOP)
+}
+
 /// Alarm-shaped trampoline (the C code casts `_SsTrapIntrProcIOP` to the
 /// alarm callback type).
 pub(crate) extern "C" fn alarm_cb(userdata: *mut c_void) -> u32 {
     _SsTrapIntrProcIOP(userdata) as u32
+}
+
+/// [`alarm_cb`] materialised in a single block for srxfixup's HI16/LO16
+/// pairing.
+#[inline(never)]
+fn alarm_handler() -> extern "C" fn(*mut c_void) -> u32 {
+    core::hint::black_box(alarm_cb)
 }
 
 /// `_SsStart` (`ssstart.c`, static).
@@ -75,15 +89,15 @@ unsafe fn _SsStart(start_param: i32) {
     let interval_arg = core::ptr::addr_of_mut!(st()._snd_seq_interval) as *mut c_void;
 
     if st()._snd_seq_tick_env.m_vsync_tick != 0 {
-        let _ = register_handler(0, 64, _SsTrapIntrProcIOP, interval_arg);
+        let _ = register_handler(0, 64, trap_intr_handler(), interval_arg);
         EnableIntr(0);
     } else if st()._snd_seq_tick_env.m_alarm_tick != 0 {
         USec2SysClock(rcount_target, &mut iop_clock);
         st()._snd_seq_interval = iop_clock.lo as i32;
-        SetAlarm(&iop_clock, alarm_cb, interval_arg);
+        SetAlarm(&iop_clock, alarm_handler(), interval_arg);
     } else {
         EnableIntr(0);
-        let _ = register_handler(0, 64, _SsTrapIntrProcIOP, interval_arg);
+        let _ = register_handler(0, 64, trap_intr_handler(), interval_arg);
     }
     CpuEnableIntr();
 }

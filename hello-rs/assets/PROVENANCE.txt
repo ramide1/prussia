@@ -176,6 +176,7 @@ tasks/iop-variants-inventory-v319.md for exact upstream deltas):
 - filexio-verbose-rs.irx: filexio feature verbose (Kprintf M_DEBUG tracing)
 - smap-none-rs.irx      : smap feature none (hook registration refused)
 - smap-modular-none-rs.irx: smap feature modular-none (modular flavor marker)
+- rspu2drv-rs.irx      : Rust-built IOP rspu2drv (prussia_iop_rspu2drv: SPU2 RPC server + full libsnd2 sequencer dispatcher 0x40xx; build-only/PCSX2 load evidence)
 
 EE C-object test archives (built with the ps2dev Docker EE gcc, -mabi=32
 to match the GNU binutils o32 flags the EE linker expects; sources in
