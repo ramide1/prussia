@@ -137,3 +137,99 @@ pub unsafe fn _SsVmGetSeqRVol(seq_sep_no: i16) -> i32 {
     st()._svm_cur.m_seq_sep_no = seq_sep_no;
     (*score_struct).m_volr as i32
 }
+
+/// `_SsVmSetVol` (`vm_vol.c`): re-apply sequence/voice volumes after a
+/// sequence volume change.
+pub unsafe fn _SsVmSetVol(seq_sep_no: i16, vab_id: i16, prog: i16, mut voll: i16, volr: i16) -> i32 {
+    let mut v7: i32 = 0;
+    let mut volr_tmp = volr as u8;
+    let score_struct = score(
+        seq_sep_no as u8 as i16,
+        ((seq_sep_no as i32 & 0xFF00) >> 8) as i16,
+    );
+
+    _SsVmVSetUp(vab_id, prog);
+    st()._svm_cur.m_seq_sep_no = seq_sep_no;
+    if volr == 0 {
+        volr_tmp = 1;
+    }
+    if voll == 0 {
+        voll = 1;
+    }
+    let mut v13: i32 = 0;
+    while (v13 as i16) < st()._SsVmMaxVoice as i16 {
+        if (st()._snd_vmask as i32 & (1i32 << v13)) == 0 {
+            let voice_struct = &mut *st()._svm_voice.as_mut_ptr().add(v13 as usize);
+
+            if voice_struct.m_seq_sep_no == seq_sep_no
+                && voice_struct.m_prog == prog
+                && voice_struct.m_vab_id == vab_id
+            {
+                let ch = (*score_struct).m_channel_idx as usize;
+                let v20 = (*score_struct).m_vol[ch] as i32;
+
+                // Upstream condition kept as-is (it is always true for
+                // voll != 0, which is guaranteed above).
+                if (v20 != 0) || (v20 != (voll as u16 as i32)) {
+                    let vag_attr_ptr = &*st()._svm_tn.add(
+                        (16 * voice_struct.m_fake_program + voice_struct.m_tone) as usize,
+                    );
+                    let volcalc = (voice_struct.m_voll1 as i32)
+                        .wrapping_mul(voll as u16 as i32)
+                        .wrapping_div(127)
+                        .wrapping_mul(0x3FFF)
+                        .wrapping_mul((*st()._svm_vh).mvol as i32)
+                        .wrapping_div(0x3F01)
+                        .wrapping_mul((*st()._svm_pg.add(prog as usize)).mvol as i32)
+                        .wrapping_mul(vag_attr_ptr.vol as i32) as u32;
+                    let mut left_vol =
+                        volcalc / 0x3F01 * (*score_struct).m_voll as u16 as u32 / 0x7F;
+                    let pan = vag_attr_ptr.pan as u32;
+                    let mut right_vol =
+                        volcalc / 0x3F01 * (*score_struct).m_volr as u16 as u32 / 0x7F;
+
+                    if pan >= 0x40 {
+                        left_vol = left_vol.wrapping_mul(127 - pan) / 0x3F;
+                    } else {
+                        right_vol = right_vol.wrapping_mul(pan) / 0x3F;
+                    }
+                    let mpan = (*st()._svm_pg.add(voice_struct.m_prog as usize)).mpan as u32;
+
+                    if mpan >= 0x40 {
+                        left_vol = left_vol.wrapping_mul(127 - mpan) / 0x3F;
+                    } else {
+                        right_vol = right_vol
+                            .wrapping_mul((*st()._svm_pg.add(voice_struct.m_prog as usize)).mpan as u32)
+                            / 0x3F;
+                    }
+                    if volr_tmp >= 0x40 {
+                        left_vol = left_vol.wrapping_mul(127 - volr_tmp as u32) / 0x3F;
+                    } else {
+                        right_vol = right_vol.wrapping_mul(volr_tmp as u32) / 0x3F;
+                    }
+                    let mut vol_selfmul = left_vol.wrapping_mul(left_vol);
+
+                    if st()._svm_stereo_mono == 1 {
+                        if left_vol >= right_vol {
+                            right_vol = left_vol;
+                        } else {
+                            left_vol = right_vol;
+                        }
+                        vol_selfmul = left_vol.wrapping_mul(left_vol);
+                    }
+                    v7 += 1;
+                    st()._svm_sreg_dirty[v13 as usize] |= 3;
+                    st()._svm_sreg_buf[v13 as usize].m_vol_left =
+                        (vol_selfmul / 0x3FFF) as i16;
+                    st()._svm_sreg_buf[v13 as usize].m_vol_right =
+                        (right_vol.wrapping_mul(right_vol) / 0x3FFF) as i16;
+                }
+                if v20 != 0 {
+                    (*score_struct).m_vol[ch] = 1;
+                }
+            }
+        }
+        v13 += 1;
+    }
+    v7
+}

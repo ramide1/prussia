@@ -32,6 +32,7 @@ pub mod ss_init;
 pub mod state;
 pub mod vm;
 pub mod types;
+pub mod ut;
 pub mod vib;
 pub mod vab;
 pub mod vm_api;
