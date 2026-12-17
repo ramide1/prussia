@@ -31,6 +31,7 @@ fn main() -> ! {
         ("acfpgald", include_bytes!("../../assets/acfpgald-rs.irx").as_slice()),
         ("s147mdev", include_bytes!("../../assets/s147mdev-rs.irx").as_slice()),
         ("s147nand", include_bytes!("../../assets/s147nand-rs.irx").as_slice()),
+        ("s147ctrl", include_bytes!("../../assets/s147ctrl-rs.irx").as_slice()),
         ("s147netb", include_bytes!("../../assets/s147netb-rs.irx").as_slice()),
         ("acjvld", include_bytes!("../../assets/acjvld-rs.irx").as_slice()),
         ("acram", include_bytes!("../../assets/acram-rs.irx").as_slice()),
