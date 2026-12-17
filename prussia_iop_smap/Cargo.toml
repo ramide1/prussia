@@ -24,11 +24,11 @@ modular-none = []
 # NetManRegisterNetIF. Build with `--no-default-features
 # --features netman`.
 netman = ["prussia_iop_rt/netman-imports"]
-# NOTE: the upstream netdev flavor (BUILDING_SMAP_NETDEV, `smap`
-# v1.1 bound to the sceInet* device-ops table with its own ioctl
-# signature, SceInetDevOps queues and RuntimeStats_NetDev counters)
-# is not built yet: it needs the netdev glue in ipstack.c/smap.c
-# transliterated (rt already ships the netdev import table).
+# netdev flavor (upstream BUILDING_SMAP_NETDEV): the `smap` v1.1 IRX
+# bound to the sceInet* device-ops table (SceInetDevOps queues,
+# RuntimeStats_NetDev counters, netdev ioctl set). Build with
+# `--no-default-features --features netdev`.
+netdev = ["prussia_iop_rt/netdev-imports"]
 
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["dev9-imports"] }

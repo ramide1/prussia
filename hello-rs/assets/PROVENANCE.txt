@@ -80,6 +80,7 @@ prussietest.irx: same command with the testmod dir mounted at /src.
 - smap-netman-rs.irx: Rust-built IOP smap netman flavor (--no-default-features --features netman = upstream smap.irx: plain smap v1.1 table, NetManTxPacketNext/DeQ + NetManNetProtStack* transport, NetManRegisterNetIF)
 - smap-modular-none-rs.irx : Rust-built IOP smap modular-none flavor (--features modular-none)
 - smap-none-rs.irx  : Rust-built IOP smap-none flavor (--no-default-features --features none: no bound consumer, hook registration refused)
+- smap-netdev-rs.irx: Rust-built IOP smap netdev flavor (--features netdev = upstream BUILDING_SMAP_NETDEV: smap v1.1 IRX bound to the sceInet* device-ops table, RuntimeStats_NetDev counters, netdev ioctl set; PCSX2 load evidence)
 - netman-rs.irx     : Rust-built IOP netman (prussia_iop_netman, Network Manager RPC + EE packet ring over modular smap; also registers the netdev sceInet* provider table for USB-Ethernet drivers)
 - an986-rs.irx      : Rust-built IOP an986 (prussia_iop_an986, ADMtek Pegasus/PegasusII USB-Ethernet LDD over usbd registering a sceInetDevOps device; runtime needs the adapter + lwIP-family stack - see crate docs)
 - an986-uepcb-rs.irx: Rust-built IOP an986, UEPCB flavor (prussia_iop_an986 --features uepcb: arcade System246 USB Ethernet PCB, IRX v1.80, UEPCB framing)

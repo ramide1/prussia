@@ -301,7 +301,7 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
 - Audio: `libsd` (freesd SPU2 engine), `sdrdrv` (+EE callback loop),
   `audsrv`, `ps2snd`, `clearspu`, `ahx` (+EE client), `poffsim`.
 - Expansion/network/USB: `dev9`, `atad`, `hdpro_atad`, `poweroff`,
-  `extflash`, `smap` (modular), `netman`, `ps2ips` (own IPv4/TCP/UDP
+  `extflash`, `smap` (modular and netdev flavors), `netman`, `ps2ips` (own IPv4/TCP/UDP
   stack + DNS over modular smap), `smbman` (SMB1 client filesystem),
   `usbd` (OHCI host), `usbmload`,
   `usbhdfsd` (USB mass storage → BDM device `usb`, FAT via

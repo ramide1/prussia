@@ -50,6 +50,13 @@ use prussia_iop_rt::imports::{
     NetManNetProtStackAllocRxPacket, NetManNetProtStackEnQRxPacket, NetManRegisterNetIF,
     NetManToggleNetIFLinkState, NetManTxPacketDeQ, NetManTxPacketNext,
 };
+#[cfg(feature = "netdev")]
+use prussia_iop_kernel::imports::{CancelAlarm, ChangeThreadPriority, ReleaseLibraryEntries};
+#[cfg(feature = "netdev")]
+use prussia_iop_rt::imports::{
+    sceInetAllocPkt, sceInetFreePkt, sceInetPktDeQ, sceInetPktEnQ, sceInetPrintf,
+    sceInetRegisterNetDevice, sceInetUnregisterNetDevice, SceInetDevOps, SceInetPkt,
+};
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
 irx_id!("SMAP_driver", 2, 0x1A);
@@ -78,6 +85,120 @@ const WEF_OR: i32 = 1;
 const NETMAN_NETIF_ETH_LINK_DISABLE_PAUSE: i32 = 0x40;
 /// WEF_CLEAR.
 const WEF_CLEAR: i32 = 0x10;
+
+// netdev flavor constants (netdev.h).
+/// `sceInetBus_NIC`.
+#[cfg(feature = "netdev")]
+const sceInetBus_NIC: u8 = 5;
+/// `sceInetDevProtVer`.
+#[cfg(feature = "netdev")]
+const sceInetDevProtVer: u16 = 2;
+/// `sceInetDevF_ARP`.
+#[cfg(feature = "netdev")]
+const sceInetDevF_ARP: i32 = 0x0010;
+/// `sceInetDevF_Multicast`.
+#[cfg(feature = "netdev")]
+const sceInetDevF_Multicast: i32 = 0x0400;
+/// `sceInetDevF_NIC`.
+#[cfg(feature = "netdev")]
+const sceInetDevF_NIC: i32 = 0x0080;
+/// `sceInetDevEFP_StartDone`.
+#[cfg(feature = "netdev")]
+const sceInetDevEFP_StartDone: u32 = 0x0000_0001;
+/// `sceInetDevEFP_Recv`.
+#[cfg(feature = "netdev")]
+const sceInetDevEFP_Recv: u32 = 0x0000_0004;
+/// `sceInetNDIFT_ETHERNET`.
+#[cfg(feature = "netdev")]
+const sceInetNDIFT_ETHERNET: i32 = 0x0000_0001;
+/// `sceInetNDCC_*` (`netdev.h`).
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_THPRI: u32 = 0x8000_0000;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_SET_THPRI: u32 = 0x8100_0000;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_IF_TYPE: u32 = 0x8000_0100;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_PACKETS: u32 = 0x8001_0000;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_PACKETS: u32 = 0x8001_0001;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_BYTES: u32 = 0x8001_0002;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_BYTES: u32 = 0x8001_0003;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_ERRORS: u32 = 0x8001_0004;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_ERRORS: u32 = 0x8001_0005;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_DROPPED: u32 = 0x8001_0006;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_DROPPED: u32 = 0x8001_0007;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_BROADCAST_PACKETS: u32 = 0x8001_0008;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_BROADCAST_PACKETS: u32 = 0x8001_0009;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_BROADCAST_BYTES: u32 = 0x8001_000a;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_BROADCAST_BYTES: u32 = 0x8001_000b;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_MULTICAST_PACKETS: u32 = 0x8001_000c;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_MULTICAST_PACKETS: u32 = 0x8001_000d;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_MULTICAST_BYTES: u32 = 0x8001_000e;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_MULTICAST_BYTES: u32 = 0x8001_000f;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_MULTICAST: u32 = 0x8001_1000;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_COLLISIONS: u32 = 0x8001_1001;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_LENGTH_ER: u32 = 0x8001_1002;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_OVER_ER: u32 = 0x8001_1003;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_CRC_ER: u32 = 0x8001_1004;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_FRAME_ER: u32 = 0x8001_1005;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_FIFO_ER: u32 = 0x8001_1006;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_RX_MISSED_ER: u32 = 0x8001_1007;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_ABORTED_ER: u32 = 0x8001_1008;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_CARRIER_ER: u32 = 0x8001_1009;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_FIFO_ER: u32 = 0x8001_100a;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_HEARTBEAT_ER: u32 = 0x8001_100b;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_TX_WINDOW_ER: u32 = 0x8001_100c;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_NEGO_MODE: u32 = 0x8002_0000;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_SET_NEGO_MODE: u32 = 0x8102_0000;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_NEGO_STATUS: u32 = 0x8002_0001;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_GET_LINK_STATUS: u32 = 0x8003_0000;
+#[cfg(feature = "netdev")]
+const sceInetNDCC_SET_MULTICAST_LIST: u32 = 0x8104_0000;
+/// `sceInetNDNEGO_*`.
+#[cfg(feature = "netdev")]
+const sceInetNDNEGO_10: i32 = 0x0001;
+#[cfg(feature = "netdev")]
+const sceInetNDNEGO_10_FD: i32 = 0x0002;
+#[cfg(feature = "netdev")]
+const sceInetNDNEGO_TX: i32 = 0x0004;
+#[cfg(feature = "netdev")]
+const sceInetNDNEGO_TX_FD: i32 = 0x0008;
+#[cfg(feature = "netdev")]
+const sceInetNDNEGO_PAUSE: i32 = 0x0040;
+#[cfg(feature = "netdev")]
+const sceInetNDNEGO_AUTO: i32 = 0x0080;
 
 /// SMAP_INTR bits.
 const SMAP_INTR_EMAC3: u32 = 1 << 6;
@@ -168,6 +289,75 @@ pub struct RuntimeStats {
     pub rx_alloc_fail: u16,
 }
 
+/// `RuntimeStats_NetDev` (`main.h`, netdev flavor).
+#[cfg(feature = "netdev")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RuntimeStatsNetDev {
+    /// Per-bit RX error counters.
+    pub m_RxErrorVarious: [u32; 16],
+    /// Per-bit TX error counters.
+    pub m_TxErrorVarious: [u32; 16],
+    /// RX packets.
+    pub m_Rx_Packets: u32,
+    /// TX packets.
+    pub m_Tx_Packets: u32,
+    /// RX bytes.
+    pub m_Rx_Bytes: u32,
+    /// TX bytes.
+    pub m_Tx_Bytes: u32,
+    /// RX errors.
+    pub m_Rx_Errors: u32,
+    /// TX errors.
+    pub m_Tx_Errors: u32,
+    /// RX dropped.
+    pub m_Rx_Dropped: u32,
+    /// TX dropped.
+    pub m_Tx_Dropped: u32,
+    /// RX broadcast packets.
+    pub m_Rx_Broadcast_Packets: u32,
+    /// TX broadcast packets.
+    pub m_Tx_Broadcast_Packets: u32,
+    /// RX broadcast bytes.
+    pub m_Rx_Broadcast_Bytes: u32,
+    /// TX broadcast bytes.
+    pub m_Tx_Broadcast_Bytes: u32,
+    /// RX multicast packets.
+    pub m_Rx_Multicast_Packets: u32,
+    /// TX multicast packets.
+    pub m_Tx_Multicast_Packets: u32,
+    /// RX multicast bytes.
+    pub m_Rx_Multicast_Bytes: u32,
+    /// TX multicast bytes.
+    pub m_Tx_Multicast_Bytes: u32,
+    /// Multicast total.
+    pub m_Multicast: u32,
+    /// Collisions.
+    pub m_Collisions: u32,
+    /// RX length errors.
+    pub m_Rx_Length_Er: u32,
+    /// RX overrun errors.
+    pub m_Rx_Over_Er: u32,
+    /// RX CRC errors.
+    pub m_Rx_Crc_Er: u32,
+    /// RX frame errors.
+    pub m_Rx_Frame_Er: u32,
+    /// RX FIFO errors.
+    pub m_Rx_Fifo_Er: u32,
+    /// RX missed errors.
+    pub m_Rx_Missed_Er: u32,
+    /// TX aborted errors.
+    pub m_Tx_Aborted_Er: u32,
+    /// TX carrier errors.
+    pub m_Tx_Carrier_Er: u32,
+    /// TX FIFO errors.
+    pub m_Tx_Fifo_Er: u32,
+    /// TX heartbeat errors.
+    pub m_Tx_Heartbeat_Er: u32,
+    /// TX window errors.
+    pub m_Tx_Window_Er: u32,
+}
+
 /// `SmapDriverData` (modular subset of fields).
 struct DriverData {
     tx_buffer_space_available: u32,
@@ -188,7 +378,15 @@ struct DriverData {
     netif_id: i32,
     link_mode: u8,
     link_check_timer: SysClock,
+    /// Kernel thread priority (`ThreadPriority`).
+    thread_priority: i32,
     runtime_stats: RuntimeStats,
+    /// netdev runtime counters (`RuntimeStats_NetDev`).
+    #[cfg(feature = "netdev")]
+    runtime_stats_netdev: RuntimeStatsNetDev,
+    /// netdev device operations block (`m_devops`).
+    #[cfg(feature = "netdev")]
+    devops: SceInetDevOps,
     hook_table: [*const HookTable; 1],
     verbose: bool,
     auto_negotiation: bool,
@@ -214,6 +412,7 @@ static mut DATA: DriverData = DriverData {
     netif_id: 0,
     link_mode: 0,
     link_check_timer: SysClock { lo: 0, hi: 0 },
+    thread_priority: 0x28,
     runtime_stats: RuntimeStats {
         rx_dropped_frame_count: 0,
         rx_error_count: 0,
@@ -229,6 +428,10 @@ static mut DATA: DriverData = DriverData {
         tx_frame_underrun_count: 0,
         rx_alloc_fail: 0,
     },
+    #[cfg(feature = "netdev")]
+    runtime_stats_netdev: unsafe { core::mem::zeroed() },
+    #[cfg(feature = "netdev")]
+    devops: unsafe { core::mem::zeroed() },
     hook_table: [core::ptr::null()],
     verbose: false,
     auto_negotiation: true,
@@ -721,24 +924,48 @@ fn handle_tx_intr() -> i32 {
                     while i < 16 {
                         if (ctrl >> i) & 1 != 0 {
                             (*d).runtime_stats.tx_error_count += 1;
+                            #[cfg(feature = "netdev")]
+                            {
+                                (*d).runtime_stats_netdev.m_TxErrorVarious[i as usize] += 1;
+                            }
                         }
                         i += 1;
                     }
                     (*d).runtime_stats.tx_dropped_frame_count += 1;
+                    #[cfg(feature = "netdev")]
+                    {
+                        (*d).runtime_stats_netdev.m_Tx_Errors += 1;
+                    }
                     if ctrl & SMAP_BD_TX_LOSSCR != 0 {
                         (*d).runtime_stats.tx_frame_loss_cr_count += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Tx_Carrier_Er += 1;
+                        }
                     }
                     if ctrl & SMAP_BD_TX_EDEFER != 0 {
                         (*d).runtime_stats.tx_frame_edefer_count += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Tx_Window_Er += 1;
+                        }
                     }
                     if ctrl
                         & (SMAP_BD_TX_SCOLL | SMAP_BD_TX_MCOLL | SMAP_BD_TX_LCOLL | SMAP_BD_TX_ECOLL)
                         != 0
                     {
                         (*d).runtime_stats.tx_frame_collision_count += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Collisions += 1;
+                        }
                     }
                     if ctrl & SMAP_BD_TX_UNDERRUN != 0 {
                         (*d).runtime_stats.tx_frame_underrun_count += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Tx_Fifo_Er += 1;
+                        }
                     }
                 } else {
                     break;
@@ -765,7 +992,13 @@ fn common_link_state_down() {
             NetManToggleNetIFLinkState((*d).netif_id, 0);
             return;
         }
-        #[cfg(not(feature = "netman"))]
+        #[cfg(feature = "netdev")]
+        {
+            // Upstream netdev flavor has no link-down notification.
+            let _ = inner();
+            return;
+        }
+        #[cfg(not(any(feature = "netman", feature = "netdev")))]
         {
             let d = inner();
             let ht = (*d).hook_table[0];
@@ -789,7 +1022,13 @@ fn common_link_state_up() {
             NetManToggleNetIFLinkState((*d).netif_id, 1);
             return;
         }
-        #[cfg(not(feature = "netman"))]
+        #[cfg(feature = "netdev")]
+        {
+            let d = inner();
+            SetEventFlag((*d).devops.evfid, sceInetDevEFP_StartDone);
+            return;
+        }
+        #[cfg(not(any(feature = "netman", feature = "netdev")))]
         {
             let d = inner();
             let ht = (*d).hook_table[0];
@@ -831,6 +1070,10 @@ fn clear_packet_queue() {
         CpuResumeIntr(state);
         while !pbuf.is_null() {
             let mut data: *mut c_void = core::ptr::null_mut();
+            #[cfg(feature = "netdev")]
+            {
+                (*d).runtime_stats_netdev.m_Tx_Dropped += 1;
+            }
             if common_tx_packet_next(&mut data, &mut pbuf) <= 0 {
                 break;
             }
@@ -927,6 +1170,10 @@ extern "C" fn intr_handler_thread(_arg: *mut c_void) {
                         if intr_reg & SMAP_INTR_RXDNV != 0 {
                             smap_w16(0x28, SMAP_INTR_RXDNV as u16);
                             (*d).runtime_stats.rx_frame_overrun_count += 1;
+                            #[cfg(feature = "netdev")]
+                            {
+                                (*d).runtime_stats_netdev.m_Rx_Over_Er += 1;
+                            }
                         }
                         if intr_reg & SMAP_INTR_TXDNV != 0 {
                             smap_w16(0x28, SMAP_INTR_TXDNV as u16);
@@ -1162,7 +1409,11 @@ fn common_tx_packet_next(data: *mut *mut c_void, pbuf: *mut *mut c_void) -> i32 
             let _ = pbuf;
             return NetManTxPacketNext(data);
         }
-        #[cfg(not(feature = "netman"))]
+        #[cfg(feature = "netdev")]
+        {
+            return netdev_tx_packet_next(data, pbuf);
+        }
+        #[cfg(not(any(feature = "netman", feature = "netdev")))]
         {
             let d = inner();
             let ht = (*d).hook_table[0];
@@ -1181,16 +1432,24 @@ fn common_tx_packet_next(data: *mut *mut c_void, pbuf: *mut *mut c_void) -> i32 
 }
 
 #[inline(never)]
-fn common_tx_packet_deq(data: *mut *mut c_void, _pbuf: *mut *mut c_void) {
+fn common_tx_packet_deq(data: *mut *mut c_void, pbuf: *mut *mut c_void) {
     unsafe {
         #[cfg(feature = "netman")]
         {
-            let _ = data;
+            let _ = (data, pbuf);
             NetManTxPacketDeQ();
             return;
         }
-        #[cfg(not(feature = "netman"))]
+        #[cfg(feature = "netdev")]
         {
+            let d = inner();
+            let _ = data;
+            sceInetFreePkt(&mut (*d).devops, *pbuf as *mut SceInetPkt);
+            return;
+        }
+        #[cfg(not(any(feature = "netman", feature = "netdev")))]
+        {
+            let _ = pbuf;
             let d = inner();
             let ht = (*d).hook_table[0];
             if !ht.is_null() {
@@ -1211,7 +1470,16 @@ fn common_alloc_rx_packet(length_rounded: u16, payload: *mut *mut c_void) -> *mu
         {
             return NetManNetProtStackAllocRxPacket(length_rounded as u32, payload);
         }
-        #[cfg(not(feature = "netman"))]
+        #[cfg(feature = "netdev")]
+        {
+            let d = inner();
+            let pkt = sceInetAllocPkt(&mut (*d).devops, length_rounded as i32);
+            if !pkt.is_null() && !payload.is_null() {
+                *payload = (*pkt).wp as *mut c_void;
+            }
+            return pkt as *mut c_void;
+        }
+        #[cfg(not(any(feature = "netman", feature = "netdev")))]
         {
             let d = inner();
             let ht = (*d).hook_table[0];
@@ -1229,15 +1497,25 @@ fn common_alloc_rx_packet(length_rounded: u16, payload: *mut *mut c_void) -> *mu
 }
 
 #[inline(never)]
-fn common_enq_rx_packet(pbuf: *mut c_void) {
+fn common_enq_rx_packet(pbuf: *mut c_void, length: u16) {
     unsafe {
         #[cfg(feature = "netman")]
         {
+            let _ = length;
             NetManNetProtStackEnQRxPacket(pbuf);
             return;
         }
-        #[cfg(not(feature = "netman"))]
+        #[cfg(feature = "netdev")]
         {
+            let d = inner();
+            let pkt = pbuf as *mut SceInetPkt;
+            (*pkt).wp = (*pkt).rp.add(length as usize);
+            sceInetPktEnQ(&mut (*d).devops.rcvq, pkt);
+            return;
+        }
+        #[cfg(not(any(feature = "netman", feature = "netdev")))]
+        {
+            let _ = length;
             let d = inner();
             let ht = (*d).hook_table[0];
             if !ht.is_null() {
@@ -1278,12 +1556,24 @@ fn handle_rx_intr() -> i32 {
                     while i < 16 {
                         if (ctrl_stat >> i) & 1 != 0 {
                             (*d).runtime_stats.rx_error_count += 1;
+                            #[cfg(feature = "netdev")]
+                            {
+                                (*d).runtime_stats_netdev.m_RxErrorVarious[i as usize] += 1;
+                            }
                         }
                         i += 1;
                     }
                     (*d).runtime_stats.rx_dropped_frame_count += 1;
+                    #[cfg(feature = "netdev")]
+                    {
+                        (*d).runtime_stats_netdev.m_Rx_Errors += 1;
+                    }
                     if ctrl_stat & SMAP_BD_RX_OVERRUN != 0 {
                         (*d).runtime_stats.rx_frame_overrun_count += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Rx_Over_Er += 1;
+                        }
                     }
                     if ctrl_stat
                         & (SMAP_BD_RX_INRANGE
@@ -1294,12 +1584,24 @@ fn handle_rx_intr() -> i32 {
                         != 0
                     {
                         (*d).runtime_stats.rx_frame_bad_length_count += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Rx_Length_Er += 1;
+                        }
                     }
                     if ctrl_stat & SMAP_BD_RX_BADFCS != 0 {
                         (*d).runtime_stats.rx_frame_bad_fcs_count += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Rx_Crc_Er += 1;
+                        }
                     }
                     if ctrl_stat & SMAP_BD_RX_ALIGNERR != 0 {
                         (*d).runtime_stats.rx_frame_bad_alignment_count += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Rx_Frame_Er += 1;
+                        }
                     }
                     smap_w16(0xF34, pointer + length_rounded);
                 } else {
@@ -1307,10 +1609,32 @@ fn handle_rx_intr() -> i32 {
                     let pbuf = common_alloc_rx_packet(length_rounded, &mut payload);
                     if !pbuf.is_null() {
                         copy_from_fifo(payload, length as u32, pointer);
-                        common_enq_rx_packet(pbuf);
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Rx_Packets += 1;
+                            (*d).runtime_stats_netdev.m_Rx_Bytes += length as u32;
+                            if *((payload) as *const u8) & 1 != 0 {
+                                (*d).runtime_stats_netdev.m_Multicast += 1;
+                                if core::ptr::read_unaligned(payload as *const u32) == u32::MAX
+                                    && core::ptr::read_unaligned((payload as *const u16).add(2))
+                                        == 0xFFFF
+                                {
+                                    (*d).runtime_stats_netdev.m_Rx_Broadcast_Packets += 1;
+                                    (*d).runtime_stats_netdev.m_Rx_Broadcast_Bytes += length as u32;
+                                } else {
+                                    (*d).runtime_stats_netdev.m_Rx_Multicast_Packets += 1;
+                                    (*d).runtime_stats_netdev.m_Rx_Multicast_Bytes += length as u32;
+                                }
+                            }
+                        }
+                        common_enq_rx_packet(pbuf, length);
                         num_received += 1;
                     } else {
                         (*d).runtime_stats.rx_alloc_fail += 1;
+                        #[cfg(feature = "netdev")]
+                        {
+                            (*d).runtime_stats_netdev.m_Rx_Dropped += 1;
+                        }
                         smap_w16(0xF34, pointer + length_rounded);
                     }
                 }
@@ -1320,6 +1644,10 @@ fn handle_rx_intr() -> i32 {
             } else {
                 break;
             }
+        }
+        #[cfg(feature = "netdev")]
+        if num_received != 0 {
+            SetEventFlag((*d).devops.evfid, sceInetDevEFP_Recv);
         }
         num_received
     }
@@ -1345,6 +1673,20 @@ fn handle_tx_reqs() -> i32 {
             if (*d).tx_buffer_space_available < size_rounded {
                 return result;
             }
+            #[cfg(feature = "netdev")]
+            {
+                if *(data as *const u8) & 1 != 0 {
+                    if core::ptr::read_unaligned(data as *const u32) == u32::MAX
+                        && core::ptr::read_unaligned((data as *const u16).add(2)) == 0xFFFF
+                    {
+                        (*d).runtime_stats_netdev.m_Tx_Broadcast_Packets += 1;
+                        (*d).runtime_stats_netdev.m_Tx_Broadcast_Bytes += length as u32;
+                    } else {
+                        (*d).runtime_stats_netdev.m_Tx_Multicast_Packets += 1;
+                        (*d).runtime_stats_netdev.m_Tx_Multicast_Bytes += length as u32;
+                    }
+                }
+            }
             let bd_data_ptr = smap_r16(0xF04) + 0x1000;
             let bd = tx_bd(((*d).tx_bd_index as usize) % SMAP_BD_MAX_ENTRY);
             copy_to_fifo(data as *const u8, length as u32);
@@ -1356,10 +1698,371 @@ fn handle_tx_reqs() -> i32 {
             (*d).tx_bd_index = (*d).tx_bd_index.wrapping_add(1);
             (*d).num_packets_in_tx = (*d).num_packets_in_tx.wrapping_add(1);
             (*d).tx_buffer_space_available -= size_rounded;
+            #[cfg(feature = "netdev")]
+            {
+                (*d).runtime_stats_netdev.m_Tx_Bytes += length as u32;
+                (*d).runtime_stats_netdev.m_Tx_Packets += 1;
+            }
             (*d).packet_to_send = core::ptr::null_mut();
             common_tx_packet_deq(&mut data, &mut pbuf);
         }
     }
+}
+
+
+// --- netdev flavor (ipstack.c / smap.c BUILDING_SMAP_NETDEV) ---
+
+/// `SMAPCommonTxPacketNext` netdev path: dequeue a packet from the
+/// netdev send queue.
+#[cfg(feature = "netdev")]
+#[inline(never)]
+unsafe fn netdev_tx_packet_next(data: *mut *mut c_void, pbuf: *mut *mut c_void) -> i32 {
+    let d = inner();
+
+    loop {
+        let pkt = sceInetPktDeQ(&mut (*d).devops.sndq);
+
+        if pkt.is_null() {
+            return 0;
+        }
+        let rp = (*pkt).rp;
+        let length = ((*pkt).wp as usize).wrapping_sub(rp as usize) as u32;
+
+        if length == 0 || (rp as usize) & 3 != 0 {
+            sceInetPrintf(b"smap: dropped\n\0".as_ptr());
+            (*d).runtime_stats_netdev.m_Tx_Dropped += 1;
+            (*d).runtime_stats_netdev.m_Tx_Bytes += length;
+            (*d).runtime_stats_netdev.m_Tx_Packets += 1;
+            sceInetFreePkt(&mut (*d).devops, pkt);
+            continue;
+        }
+        *pbuf = pkt as *mut c_void;
+        *data = rp as *mut c_void;
+        return length as i32;
+    }
+}
+
+/// `SMAPStart` netdev signature (`int (*start)(void *priv, int flags)`).
+#[cfg(feature = "netdev")]
+#[inline(never)]
+extern "C" fn smap_start_netdev(_priv: *mut c_void, _flags: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        SetEventFlag((*d).dev9_intr_event_flag, SMAP_EVENT_START);
+    }
+    0
+}
+
+/// `SMAPStop` netdev signature.
+#[cfg(feature = "netdev")]
+#[inline(never)]
+extern "C" fn smap_stop_netdev(_priv: *mut c_void, _flags: i32) -> i32 {
+    unsafe {
+        let d = inner();
+        SetEventFlag((*d).dev9_intr_event_flag, SMAP_EVENT_STOP);
+        (*d).net_dev_stop_flag = 1;
+    }
+    0
+}
+
+/// `SMAPXmit_NetDev` (`SMAPXmit_NetDev(&SmapDriverData, 0)` is the
+/// exported `SMAPXmit`).
+#[cfg(feature = "netdev")]
+#[inline(never)]
+extern "C" fn smap_xmit_netdev(_priv: *mut c_void, _flags: i32) -> i32 {
+    SMAPXmit();
+    0
+}
+
+/// `do_set_multicast_list_helper` (`smap.c`, netdev flavor).
+#[cfg(feature = "netdev")]
+unsafe fn do_set_multicast_list_helper(in_out_ptr: *mut u8, in_out_len: i32) -> i32 {
+    let mut group_hash: [u16; 4] = [0; 4];
+
+    if in_out_len >= 0 {
+        let length_div_6 = in_out_len / 6;
+
+        if in_out_len != 6 * length_div_6 {
+            return -512;
+        }
+        if !in_out_ptr.is_null() {
+            let mut p = in_out_ptr;
+            let mut k = 0;
+            while k < length_div_6 {
+                if (*p & 1) != 0 {
+                    let mut cur_group_1: u32 = 0xFFFF_FFFF;
+                    let mut cur_group_2: u32 = 0;
+
+                    for _ in 0..4 {
+                        let mut cur_item = *p;
+
+                        p = p.add(1);
+                        for _ in 0..6 {
+                            cur_group_2 = cur_group_1 << 1;
+                            if (((((cur_group_1 & 0x8000_0000) != 0) as u32) ^ (cur_item as u32))
+                                & 1)
+                                != 0
+                            {
+                                cur_group_2 ^= 0x04C1_1DB7;
+                            }
+                            cur_group_1 = cur_group_2;
+                            cur_item >>= 1;
+                        }
+                    }
+                    group_hash[(cur_group_2 >> 30) as usize] |=
+                        1u16 << ((cur_group_2 >> 26) & 0xF);
+                } else {
+                    p = p.add(6);
+                }
+                k += 1;
+            }
+        }
+    } else {
+        if !in_out_ptr.is_null() {
+            return -512;
+        }
+        group_hash = [0xFFFF; 4];
+    }
+    emac3_set32(0x40, group_hash[3] as u32);
+    emac3_set32(0x44, group_hash[2] as u32);
+    emac3_set32(0x48, group_hash[1] as u32);
+    emac3_set32(0x4C, group_hash[0] as u32);
+    0
+}
+
+/// `SMAPIoctl` netdev signature (`int (*control)(void *priv, int code,
+/// void *ptr, int len)`).
+#[cfg(feature = "netdev")]
+#[inline(never)]
+extern "C" fn smap_ioctl_netdev(
+    _priv: *mut c_void,
+    command: i32,
+    in_out_ptr: *mut c_void,
+    in_out_len: i32,
+) -> i32 {
+    unsafe {
+        let d = inner();
+        let mut bufasint: i32 = 0;
+        let mut result: i32 = -512;
+        let mut tmpoutptr: *const c_void = core::ptr::null();
+
+        match command as u32 {
+            sceInetNDCC_GET_IF_TYPE => result = sceInetNDIFT_ETHERNET,
+            sceInetNDCC_GET_NEGO_STATUS => {
+                result = 0;
+                if (*d).link_status as i32 > 0 {
+                    result = (*d).link_mode as i32;
+                }
+            }
+            sceInetNDCC_GET_LINK_STATUS => result = (*d).link_status as i32,
+            sceInetNDCC_GET_THPRI => result = (*d).thread_priority,
+            sceInetNDCC_SET_THPRI => {
+                if !in_out_ptr.is_null() && in_out_len == 4 {
+                    result = -403;
+                    core::ptr::copy_nonoverlapping(
+                        in_out_ptr as *const u8,
+                        &mut bufasint as *mut i32 as *mut u8,
+                        4,
+                    );
+                    if ((bufasint - 9) as u32) < 0x73 {
+                        (*d).thread_priority = bufasint;
+                        result =
+                            ChangeThreadPriority((*d).intr_handler_thread_id, bufasint);
+                    }
+                }
+            }
+            sceInetNDCC_GET_NEGO_MODE => {
+                bufasint = 0;
+                if (*d).auto_negotiation {
+                    bufasint |= sceInetNDNEGO_AUTO;
+                }
+                if (*d).configuration & 0x400 != 0 {
+                    bufasint |= sceInetNDNEGO_PAUSE;
+                }
+                if (*d).configuration & 0x100 != 0 {
+                    bufasint |= sceInetNDNEGO_TX_FD;
+                }
+                if (*d).configuration & 0x80 != 0 {
+                    bufasint |= sceInetNDNEGO_TX;
+                }
+                if (*d).configuration & 0x40 != 0 {
+                    bufasint |= sceInetNDNEGO_10_FD;
+                }
+                if (*d).configuration & 0x20 != 0 {
+                    bufasint |= sceInetNDNEGO_10;
+                }
+                tmpoutptr = &bufasint as *const i32 as *const c_void;
+            }
+            sceInetNDCC_SET_NEGO_MODE => {
+                if !in_out_ptr.is_null() && in_out_len == 4 {
+                    let mut tmpconfig: u32 = 0;
+
+                    core::ptr::copy_nonoverlapping(
+                        in_out_ptr as *const u8,
+                        &mut bufasint as *mut i32 as *mut u8,
+                        4,
+                    );
+                    (*d).auto_negotiation = (bufasint as u32 & sceInetNDNEGO_AUTO as u32) != 0;
+                    if (bufasint as u32 & sceInetNDNEGO_PAUSE as u32) != 0 {
+                        tmpconfig |= 0x400;
+                    }
+                    if (bufasint as u32 & sceInetNDNEGO_TX_FD as u32) != 0 {
+                        tmpconfig |= 0x100;
+                    }
+                    if (bufasint as u32 & sceInetNDNEGO_TX as u32) != 0 {
+                        tmpconfig |= 0x80;
+                    }
+                    if (bufasint as u32 & sceInetNDNEGO_10_FD as u32) != 0 {
+                        tmpconfig |= 0x40;
+                    }
+                    if (bufasint as u32 & sceInetNDNEGO_10 as u32) != 0 {
+                        tmpconfig |= 0x20;
+                    }
+                    (*d).configuration = tmpconfig;
+                    result = 0;
+                }
+            }
+            sceInetNDCC_GET_MULTICAST => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Multicast) as *const c_void
+            }
+            sceInetNDCC_GET_COLLISIONS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Collisions) as *const c_void
+            }
+            sceInetNDCC_GET_RX_LENGTH_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Length_Er) as *const c_void
+            }
+            sceInetNDCC_GET_RX_OVER_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Over_Er) as *const c_void
+            }
+            sceInetNDCC_GET_RX_CRC_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Crc_Er) as *const c_void
+            }
+            sceInetNDCC_GET_RX_FRAME_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Frame_Er) as *const c_void
+            }
+            sceInetNDCC_GET_RX_FIFO_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Fifo_Er) as *const c_void
+            }
+            sceInetNDCC_GET_RX_MISSED_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Missed_Er) as *const c_void
+            }
+            sceInetNDCC_GET_TX_ABORTED_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Aborted_Er) as *const c_void
+            }
+            sceInetNDCC_GET_TX_CARRIER_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Carrier_Er) as *const c_void
+            }
+            sceInetNDCC_GET_TX_FIFO_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Fifo_Er) as *const c_void
+            }
+            sceInetNDCC_GET_TX_HEARTBEAT_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Heartbeat_Er) as *const c_void
+            }
+            sceInetNDCC_GET_TX_WINDOW_ER => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Window_Er) as *const c_void
+            }
+            sceInetNDCC_GET_RX_PACKETS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Packets) as *const c_void
+            }
+            sceInetNDCC_GET_TX_PACKETS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Packets) as *const c_void
+            }
+            sceInetNDCC_GET_RX_BYTES => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Bytes) as *const c_void
+            }
+            sceInetNDCC_GET_TX_BYTES => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Bytes) as *const c_void
+            }
+            sceInetNDCC_GET_RX_ERRORS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Errors) as *const c_void
+            }
+            sceInetNDCC_GET_TX_ERRORS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Errors) as *const c_void
+            }
+            sceInetNDCC_GET_RX_DROPPED => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Dropped) as *const c_void
+            }
+            sceInetNDCC_GET_TX_DROPPED => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Dropped) as *const c_void
+            }
+            sceInetNDCC_GET_RX_BROADCAST_PACKETS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Broadcast_Packets)
+                    as *const c_void
+            }
+            sceInetNDCC_GET_TX_BROADCAST_PACKETS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Broadcast_Packets)
+                    as *const c_void
+            }
+            sceInetNDCC_GET_RX_BROADCAST_BYTES => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Broadcast_Bytes)
+                    as *const c_void
+            }
+            sceInetNDCC_GET_TX_BROADCAST_BYTES => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Broadcast_Bytes)
+                    as *const c_void
+            }
+            sceInetNDCC_GET_RX_MULTICAST_PACKETS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Multicast_Packets)
+                    as *const c_void
+            }
+            sceInetNDCC_GET_TX_MULTICAST_PACKETS => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Multicast_Packets)
+                    as *const c_void
+            }
+            sceInetNDCC_GET_RX_MULTICAST_BYTES => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Rx_Multicast_Bytes)
+                    as *const c_void
+            }
+            sceInetNDCC_GET_TX_MULTICAST_BYTES => {
+                tmpoutptr = core::ptr::addr_of!((*d).runtime_stats_netdev.m_Tx_Multicast_Bytes)
+                    as *const c_void
+            }
+            sceInetNDCC_SET_MULTICAST_LIST => {
+                result = do_set_multicast_list_helper(in_out_ptr as *mut u8, in_out_len)
+            }
+            _ => {}
+        }
+
+        if !tmpoutptr.is_null() && !in_out_ptr.is_null() && in_out_len == 4 {
+            core::ptr::copy_nonoverlapping(tmpoutptr as *const u8, in_out_ptr as *mut u8, 4);
+            result = 0;
+        }
+        result
+    }
+}
+
+/// `smap_deinit` (`smap.c`, netdev flavor).
+#[cfg(feature = "netdev")]
+#[inline(never)]
+unsafe fn smap_deinit() -> i32 {
+    let d = inner();
+
+    if ((*d).smap_driver_starting != 0 || (*d).smap_is_initialized != 0)
+        && (*d).net_dev_stop_flag == 0
+    {
+        sceInetPrintf(b"smap: can't unload (busy)\n\0".as_ptr());
+        return 2;
+    }
+    sceInetUnregisterNetDevice(&mut (*d).devops);
+    TerminateThread((*d).intr_handler_thread_id);
+    DeleteThread((*d).intr_handler_thread_id);
+    DeleteEventFlag((*d).dev9_intr_event_flag);
+    if !(*d).packet_to_send.is_null() {
+        sceInetFreePkt(&mut (*d).devops, (*d).packet_to_send as *mut SceInetPkt);
+    }
+    if (*d).enable_link_check_timer != 0 {
+        CancelAlarm(timer_cb_ptr(), d as *mut c_void);
+    }
+    dev9RegisterPreDmaCb(1, None);
+    dev9RegisterPostDmaCb(1, None);
+    let mut i = 2;
+    while i < 7 {
+        SpdRegisterIntrHandler(i, None);
+        i += 1;
+    }
+    SpdIntrDisable(DEV9_SMAP_INTR_MASK2 as i32);
+    emac3_set32(0x00, 0);
+    1
 }
 
 // --- setup / init (smap.c smap_init, SetupNetDev modular core) ---
@@ -1368,6 +2071,30 @@ fn handle_tx_reqs() -> i32 {
 fn setup_net_dev() -> i32 {
     unsafe {
         let d = inner();
+        #[cfg(feature = "netdev")]
+        {
+            (*d).devops.module_name = b"smap\0".as_ptr();
+            (*d).devops.vendor_name = b"SCE\0".as_ptr();
+            (*d).devops.device_name = b"Ethernet (Network Adaptor)\0".as_ptr();
+            (*d).devops.bus_type = sceInetBus_NIC;
+            (*d).devops.prot_ver = sceInetDevProtVer;
+            (*d).devops.flags = sceInetDevF_ARP | sceInetDevF_Multicast | sceInetDevF_NIC;
+            (*d).devops.start = Some(smap_start_netdev);
+            (*d).devops.stop = Some(smap_stop_netdev);
+            (*d).devops.xmit = Some(smap_xmit_netdev);
+            (*d).devops.impl_ver = 0;
+            (*d).devops.priv_ = d as *mut c_void;
+            (*d).devops.control = Some(smap_ioctl_netdev);
+            (*d).devops.mtu = 1500;
+            let mac_hi = emac3_get32(0x1C);
+            let mac_lo = emac3_get32(0x20);
+            (*d).devops.hw_addr[0] = (mac_hi >> 8) as u8;
+            (*d).devops.hw_addr[1] = mac_hi as u8;
+            (*d).devops.hw_addr[2] = (mac_lo >> 24) as u8;
+            (*d).devops.hw_addr[3] = (mac_lo >> 16) as u8;
+            (*d).devops.hw_addr[4] = (mac_lo >> 8) as u8;
+            (*d).devops.hw_addr[5] = mac_lo as u8;
+        }
         let ev = IopEvent {
             attr: 0,
             option: 0,
@@ -1382,7 +2109,7 @@ fn setup_net_dev() -> i32 {
             option: 0,
             func: intr_handler_thread as *const c_void,
             stack_size: 0x1000,
-            priority: 0x28,
+            priority: (*d).thread_priority as u32,
         };
         (*d).intr_handler_thread_id =
             CreateThread(&param as *const IopThread as *mut c_void);
@@ -1401,6 +2128,17 @@ fn setup_net_dev() -> i32 {
         }
         // upstream registers the network interface after the
         // interrupt thread is running (smap.c, BUILDING_SMAP_NETMAN).
+        #[cfg(feature = "netdev")]
+        {
+            let r = sceInetRegisterNetDevice(&mut (*d).devops);
+            if r < 0 {
+                sceInetPrintf(b"smap: sceInetRegisterNetDevice -> %d\n\0".as_ptr(), r);
+                TerminateThread((*d).intr_handler_thread_id);
+                DeleteThread((*d).intr_handler_thread_id);
+                DeleteEventFlag((*d).dev9_intr_event_flag);
+                return -6;
+            }
+        }
         #[cfg(feature = "netman")]
         {
             (*d).netif_id = NetManRegisterNetIF(netman_netif_ptr() as *const c_void);
@@ -1830,12 +2568,12 @@ pub extern "C" fn SmapModularGetExportTable() -> *const ExportTable {
 #[no_mangle]
 pub extern "C" fn _retonly() {}
 
-#[cfg(not(feature = "netman"))]
+#[cfg(not(any(feature = "netman", feature = "netdev")))]
 extern "C" {
     /// `smapmodu` v1.1 export table (defined in asm below).
     static _exp_smapmodu: IrxExportTable;
 }
-#[cfg(feature = "netman")]
+#[cfg(any(feature = "netman", feature = "netdev"))]
 extern "C" {
     /// `smap` v1.1 export table (defined in asm below).
     static _exp_smap: IrxExportTable;
@@ -1843,11 +2581,11 @@ extern "C" {
 
 #[inline(never)]
 fn exp_ptr() -> *const IrxExportTable {
-    #[cfg(feature = "netman")]
+    #[cfg(any(feature = "netman", feature = "netdev"))]
     unsafe {
         return core::hint::black_box(core::ptr::addr_of!(_exp_smap));
     }
-    #[cfg(not(feature = "netman"))]
+    #[cfg(not(any(feature = "netman", feature = "netdev")))]
     unsafe {
         core::hint::black_box(core::ptr::addr_of!(_exp_smapmodu))
     }
@@ -1858,6 +2596,14 @@ fn exp_ptr() -> *const IrxExportTable {
 pub extern "C" fn iop_main(argc: i32, argv: *mut u8) -> i32 {
     unsafe {
         let d = inner();
+        #[cfg(feature = "netdev")]
+        if argc < 0 {
+            let result = smap_deinit();
+            if result == MODULE_NO_RESIDENT_END {
+                ReleaseLibraryEntries(exp_ptr());
+            }
+            return result;
+        }
         // argument parsing (smap_init upstream handles argv in
         // NETMAN/NETDEV flavors by skipping argv[0]; modular
         // passes argc/argv through smap_init's own loop which
@@ -1901,6 +2647,7 @@ pub extern "C" fn iop_main(argc: i32, argv: *mut u8) -> i32 {
         if smap_init() < 0 {
             return MODULE_NO_RESIDENT_END;
         }
+        #[cfg(not(feature = "netdev"))]
         smap_start();
         MODULE_RESIDENT_END
     }
@@ -1908,7 +2655,7 @@ pub extern "C" fn iop_main(argc: i32, argv: *mut u8) -> i32 {
 
 // smap v1.1 export table (upstream exports.tab, netman/netdev
 // flavors: four _retonly slots, no real exports).
-#[cfg(feature = "netman")]
+#[cfg(any(feature = "netman", feature = "netdev"))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
@@ -1927,7 +2674,7 @@ core::arch::global_asm!(
 );
 
 // smapmodu v1.1 export table (upstream exports.tab modular).
-#[cfg(not(feature = "netman"))]
+#[cfg(not(any(feature = "netman", feature = "netdev")))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",
