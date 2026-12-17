@@ -116,6 +116,92 @@ impl SpuStEnv {
     }
 }
 
+/// `SpuVoiceAttr` (`libspu2.h`).
+#[repr(C)]
+pub struct SpuVoiceAttr {
+    /// Voice bitmask.
+    pub voice: u32,
+    /// Fields to change.
+    pub mask: u32,
+    /// Voice volume.
+    pub volume: SpuVolume,
+    /// Volume mode.
+    pub volmode: SpuVolume,
+    /// Volume X.
+    pub volumex: SpuVolume,
+    /// Pitch.
+    pub pitch: u16,
+    /// Note.
+    pub note: u16,
+    /// Sample note.
+    pub sample_note: u16,
+    /// Envelope.
+    pub envx: i16,
+    /// Waveform data start address.
+    pub addr: u32,
+    /// Loop address.
+    pub loop_addr: u32,
+    /// Attack mode.
+    pub a_mode: i32,
+    /// Sustain mode.
+    pub s_mode: i32,
+    /// Release mode.
+    pub r_mode: i32,
+    /// Attack rate.
+    pub ar: u16,
+    /// Decay rate.
+    pub dr: u16,
+    /// Sustain rate.
+    pub sr: u16,
+    /// Release rate.
+    pub rr: u16,
+    /// Sustain level.
+    pub sl: u16,
+    /// ADSR1 register.
+    pub adsr1: u16,
+    /// ADSR2 register.
+    pub adsr2: u16,
+}
+
+/// `SpuLVoiceAttr` (`libspu2.h`).
+#[repr(C)]
+pub struct SpuLVoiceAttr {
+    /// Voice number.
+    pub voiceNum: i16,
+    /// Padding.
+    pub pad: i16,
+    /// Voice attributes.
+    pub attr: SpuVoiceAttr,
+}
+
+/// `SpuExtAttr` (`libspu2.h`).
+#[repr(C)]
+pub struct SpuExtAttr {
+    /// Volume.
+    pub volume: SpuVolume,
+    /// Reverb send.
+    pub reverb: i32,
+    /// Dry mix.
+    pub mix: i32,
+}
+
+/// `SpuCommonAttr` (`libspu2.h`).
+#[repr(C)]
+pub struct SpuCommonAttr {
+    /// Fields to change.
+    pub mask: u32,
+    /// Master volume.
+    pub mvol: SpuVolume,
+    /// Master volume mode.
+    pub mvolmode: SpuVolume,
+    /// Master volume X.
+    pub mvolx: SpuVolume,
+    /// CD input.
+    pub cd: SpuExtAttr,
+    /// External input.
+    pub ext: SpuExtAttr,
+}
+
 /// `libspu2_malloc_t` (`libspu2_internal.h`).
 #[repr(C)]
 pub struct Libspu2Malloc {

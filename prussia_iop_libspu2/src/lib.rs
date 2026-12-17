@@ -37,6 +37,8 @@
 #![allow(unpredictable_function_pointer_comparisons)]
 #![allow(non_upper_case_globals)]
 
+pub mod attr_get;
+pub mod attr_set;
 pub mod config;
 pub mod consts;
 pub mod misc;
@@ -57,6 +59,7 @@ pub mod s_w0;
 pub mod spu;
 pub mod st;
 pub mod state;
+pub mod volume;
 pub mod voice_get;
 pub mod voice_set;
 pub mod voice_set_any;
