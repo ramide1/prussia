@@ -41,6 +41,7 @@ pub mod attr_get;
 pub mod attr_set;
 pub mod config;
 pub mod consts;
+pub mod memory;
 pub mod misc;
 pub mod note;
 pub mod regs;
