@@ -45,6 +45,7 @@ fn main() -> ! {
         ("xesdrv", include_bytes!("../../assets/xesdrv-rs.irx").as_slice()),
         ("dvrdv", include_bytes!("../../assets/dvrdv-rs.irx").as_slice()),
         ("dvripl", include_bytes!("../../assets/dvripl-rs.irx").as_slice()),
+        ("dvrav", include_bytes!("../../assets/dvrav-rs.irx").as_slice()),
         ("acmeme", include_bytes!("../../assets/acmeme-rs.irx").as_slice()),
         ("acuart", include_bytes!("../../assets/acuart-rs.irx").as_slice()),
         ("acuart_tty", include_bytes!("../../assets/acuart_tty-rs.irx").as_slice()),

@@ -29,7 +29,7 @@ use prussia_iop_kernel::imports::{
 use prussia_iop_rt::imports::{
     DvrdrvExecCmdAck, DvrdrvExecCmdAckDmaSendComp, DvrdrvUnregisterIntrHandler,
 };
-use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
+use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_REMOVABLE_END, MODULE_RESIDENT_END};
 
 irx_id!("DVRIPL", 1, 1);
 
@@ -505,7 +505,7 @@ fn module_start() -> i32 {
 fn module_stop() -> i32 {
     unsafe {
         if DelDrv((*dvrman_dev()).name) != 0 {
-            return MODULE_NO_RESIDENT_END;
+            return MODULE_REMOVABLE_END;
         }
     }
     MODULE_NO_RESIDENT_END
