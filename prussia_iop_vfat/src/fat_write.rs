@@ -11,13 +11,13 @@
 
 use prussia_iop_rt::imports::{sceCdReadClock, CdClock};
 
-use crate::common::{get_ui16, get_ui32, get_ui32_2};
+use crate::common::{get_ui16, get_ui32, get_ui32_2, nz};
 use crate::fat::{
     FatDirentry, FatDirentryLfn, FatDirentrySfn, FatDirentrySummary, FAT12, FAT16, FAT32,
     FAT_MAX_NAME, FAT_MAX_PATH,
 };
 use crate::fat_driver::{
-    fat_cluster2sector, fat_get_cluster_at_file_pos, fat_get_cluster_chain,
+    cl_stack_slot, fat_cluster2sector, fat_get_cluster_at_file_pos, fat_get_cluster_chain,
     fat_get_cluster_record12, fat_get_direntry, fat_get_direntry_sector_data,
     fat_get_file_start_cluster, fat_invalidate_last_chain_result, str_equal, FatDir, FatDriver,
     DIR_MASK_SIZE, FAT_ATTR_ARCHIVE, FAT_ATTR_DIRECTORY, FAT_ATTR_READONLY, FAT_ATTR_VOLUME_LABEL,
@@ -211,9 +211,9 @@ fn swap_cl_stack(fatd: *mut FatDriver, start_index: i32, end_index: i32) {
         let offset1 = start_index + i;
         let offset2 = end_index - 1 - i;
         unsafe {
-            let tmp = (*fatd).cl_stack[offset1 as usize];
-            (*fatd).cl_stack[offset1 as usize] = (*fatd).cl_stack[offset2 as usize];
-            (*fatd).cl_stack[offset2 as usize] = tmp;
+            let tmp = *cl_stack_slot(fatd, offset1);
+            *cl_stack_slot(fatd, offset1) = *cl_stack_slot(fatd, offset2);
+            *cl_stack_slot(fatd, offset2) = tmp;
         }
         i += 1;
     }
@@ -228,7 +228,7 @@ unsafe fn fat_read_empty_clusters12(fatd: *mut FatDriver) -> i32 {
     let mut sbuf: *mut u8 = core::ptr::null_mut();
     let mut xbuf = [0u8; 4];
 
-    let size = sector_size(fatd);
+    let size = nz(sector_size(fatd));
 
     while ((*fatd).cl_stack_index as usize) < MAX_CLUSTER_STACK {
         let record_offset = cluster.wrapping_mul(3) / 2;
@@ -270,7 +270,7 @@ unsafe fn fat_read_empty_clusters12(fatd: *mut FatDriver) -> i32 {
         };
         if cluster_value == 0 {
             (*fatd).cl_stack_last = cluster;
-            (*fatd).cl_stack[(*fatd).cl_stack_index as usize] = cluster;
+            *cl_stack_slot(fatd, (*fatd).cl_stack_index) = cluster;
             (*fatd).cl_stack_index += 1;
         }
         cluster = cluster.wrapping_add(1);
@@ -285,7 +285,7 @@ unsafe fn fat_read_empty_clusters12(fatd: *mut FatDriver) -> i32 {
 unsafe fn fat_read_empty_clusters32(fatd: *mut FatDriver) -> i32 {
     let old_cl_stack_index = (*fatd).cl_stack_index;
 
-    let index_count = sector_size(fatd) / 4;
+    let index_count = nz(sector_size(fatd) / 4);
     let sector_skip = (*fatd).cl_stack_last / index_count;
     let mut record_skip = (*fatd).cl_stack_last % index_count;
 
@@ -307,7 +307,7 @@ unsafe fn fat_read_empty_clusters32(fatd: *mut FatDriver) -> i32 {
                 let cluster_value = i.wrapping_mul(index_count).wrapping_add(j);
                 if cluster_value < 0xFFFF_FF7 {
                     (*fatd).cl_stack_last = cluster_value;
-                    (*fatd).cl_stack[(*fatd).cl_stack_index as usize] = cluster_value;
+                    *cl_stack_slot(fatd, (*fatd).cl_stack_index) = cluster_value;
                     (*fatd).cl_stack_index += 1;
                 }
             }
@@ -325,7 +325,7 @@ unsafe fn fat_read_empty_clusters32(fatd: *mut FatDriver) -> i32 {
 unsafe fn fat_read_empty_clusters16(fatd: *mut FatDriver) -> i32 {
     let old_cl_stack_index = (*fatd).cl_stack_index;
 
-    let index_count = sector_size(fatd) / 2;
+    let index_count = nz(sector_size(fatd) / 2);
     let sector_skip = (*fatd).cl_stack_last / index_count;
     let mut record_skip = (*fatd).cl_stack_last % index_count;
 
@@ -345,7 +345,7 @@ unsafe fn fat_read_empty_clusters16(fatd: *mut FatDriver) -> i32 {
             let cluster = get_ui16(sbuf.add((j * 2) as usize));
             if cluster == 0 {
                 (*fatd).cl_stack_last = i.wrapping_mul(index_count).wrapping_add(j);
-                (*fatd).cl_stack[(*fatd).cl_stack_index as usize] = (*fatd).cl_stack_last;
+                *cl_stack_slot(fatd, (*fatd).cl_stack_index) = (*fatd).cl_stack_last;
                 (*fatd).cl_stack_index += 1;
             }
             j += 1;
@@ -405,7 +405,7 @@ unsafe fn fat_save_cluster_record12(
 ) -> i32 {
     let mut ret: i32 = -1;
     let record_offset = current_cluster.wrapping_mul(3) / 2;
-    let size = sector_size(fatd);
+    let size = nz(sector_size(fatd));
 
     let mut fat_number = 0u8;
     while fat_number < (*fatd).part_bpb.fat_count {
@@ -470,7 +470,7 @@ unsafe fn fat_save_cluster_record16(
     value: u32,
 ) -> i32 {
     let mut ret: i32 = -1;
-    let index_count = sector_size(fatd) / 2;
+    let index_count = nz(sector_size(fatd) / 2);
 
     let mut fat_number = 0u8;
     while fat_number < (*fatd).part_bpb.fat_count {
@@ -505,7 +505,7 @@ unsafe fn fat_save_cluster_record32(
     value: u32,
 ) -> i32 {
     let mut ret: i32 = -1;
-    let index_count = sector_size(fatd) / 4;
+    let index_count = nz(sector_size(fatd) / 4);
 
     let mut fat_number = 0u8;
     while fat_number < (*fatd).part_bpb.fat_count {
@@ -636,7 +636,7 @@ unsafe fn fat_get_free_cluster(fatd: *mut FatDriver, current_cluster: u32) -> u3
     }
 
     (*fatd).cl_stack_index -= 1;
-    let result = (*fatd).cl_stack[(*fatd).cl_stack_index as usize];
+    let result = *cl_stack_slot(fatd, (*fatd).cl_stack_index);
 
     let ret = if current_cluster != 0 {
         fat_append_cluster_chain(fatd, current_cluster, result)
@@ -1130,8 +1130,8 @@ unsafe fn fat_fill_direntry_info(
     let mut dir_sector: u32 = 0;
     fat_get_direntry_sector_data(fatd, start_cluster, &mut start_sector, &mut dir_sector);
 
-    let size = sector_size(fatd);
-    let cluster_size = (*fatd).part_bpb.cluster_size as u32;
+    let size = nz(sector_size(fatd));
+    let cluster_size = nz((*fatd).part_bpb.cluster_size as u32);
     let cbuf = core::ptr::addr_of!((*fatd).cbuf[0]);
 
     let mut j: i32 = 0;
@@ -1242,7 +1242,16 @@ unsafe fn enlarge_direntry_cluster_space(
         return 0;
     }
 
-    let entries_per_sector = sector_size(fatd) / 32;
+    // Non-zero guard: keeps LLVM from emitting a division-by-zero
+    // panic path (which also breaks srxfixup's HI16/LO16 pairing).
+    let entries_per_sector = {
+        let v = sector_size(fatd) / 32;
+        if v != 0 {
+            v
+        } else {
+            1
+        }
+    };
     let mut max_sector = (i as u32) / entries_per_sector;
     if (i as u32) % entries_per_sector != 0 {
         max_sector += 1;
@@ -1274,8 +1283,8 @@ unsafe fn enlarge_direntry_cluster_space(
 
     // Clean the new directory space.
     let start_sector = fat_cluster2sector(&(*fatd).part_bpb, new_cluster);
-    let cluster_size = (*fatd).part_bpb.cluster_size as u32;
-    let size = sector_size(fatd);
+    let cluster_size = nz((*fatd).part_bpb.cluster_size as u32);
+    let size = nz(sector_size(fatd));
     let mut k = 0;
     while k < cluster_size {
         let sbuf = match read_sector(fatd, start_sector.wrapping_add(k)) {
@@ -1302,8 +1311,8 @@ unsafe fn create_directory_space(
     }
 
     let start_sector = fat_cluster2sector(&(*fatd).part_bpb, dir_cluster);
-    let cluster_size = (*fatd).part_bpb.cluster_size as u32;
-    let size = sector_size(fatd);
+    let cluster_size = nz((*fatd).part_bpb.cluster_size as u32);
+    let size = nz(sector_size(fatd));
 
     let mut i = 0;
     while i < cluster_size {
@@ -1345,8 +1354,8 @@ unsafe fn update_directory_parent(
     }
 
     let start_sector = fat_cluster2sector(&(*fatd).part_bpb, dir_cluster);
-    let cluster_size = (*fatd).part_bpb.cluster_size as u32;
-    let size = sector_size(fatd);
+    let cluster_size = nz((*fatd).part_bpb.cluster_size as u32);
+    let size = nz(sector_size(fatd));
     let dotdot = b"..      ";
 
     let mut i = 0;
@@ -1410,8 +1419,8 @@ unsafe fn save_direntry(
     let mut dir_sector: u32 = 0;
     fat_get_direntry_sector_data(fatd, &mut start_cluster, &mut start_sector, &mut dir_sector);
 
-    let size = sector_size(fatd);
-    let cluster_size = (*fatd).part_bpb.cluster_size as u32;
+    let size = nz(sector_size(fatd));
+    let cluster_size = nz((*fatd).part_bpb.cluster_size as u32);
     let cbuf = core::ptr::addr_of!((*fatd).cbuf[0]);
 
     let mut i: u32 = 0;
@@ -2071,11 +2080,11 @@ pub unsafe fn fat_write_file(
     buffer: *mut u8,
     mut size: u32,
 ) -> i32 {
-    let cluster_size = (*fatd).part_bpb.cluster_size as u32;
-    let sector_size = sector_size(fatd);
+    let cluster_size = nz((*fatd).part_bpb.cluster_size as u32);
+    let sector_size = nz(sector_size(fatd));
 
     // Check whether enough clusters are allocated.
-    let cluster_bytes = cluster_size * sector_size;
+    let cluster_bytes = nz(cluster_size * sector_size);
     let mut j = (*fat_dir).size / cluster_bytes;
     if (*fat_dir).size % cluster_bytes != 0 {
         j += 1;

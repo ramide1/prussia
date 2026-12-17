@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "prussia_iop_ieee1394_disk"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP IEEE1394_disk (SBP-2 mass storage over IEEE 1394 / i.Link exposing the vfat filesystem as sd:, ps2sdk iop/iLink/IEEE1394_disk port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["ilinkman-imports"] }
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+prussia_iop_vfat = { path = "../prussia_iop_vfat" }
+panic-halt = "0.2"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false

@@ -3,7 +3,7 @@
 
 use core::ffi::c_void;
 
-use crate::common::{get_ui16, get_ui32, get_ui32_2, kmalloc};
+use crate::common::{get_ui16, get_ui32, get_ui32_2, kmalloc, nz};
 use crate::fat::{
     Fat32RawBpb, FatDirentry, FatDirentrySummary, FatRawBpb, FAT32, FAT12, FAT16, FAT_MAX_NAME,
 };
@@ -116,6 +116,14 @@ pub struct FatDir {
 }
 
 
+/// Raw access to one cluster-stack slot (upstream indexes it without
+/// bounds checks; the panic path also breaks srxfixup's HI16/LO16
+/// pairing).
+#[inline(always)]
+pub(crate) unsafe fn cl_stack_slot(fatd: *mut FatDriver, index: i32) -> *mut u32 {
+    core::ptr::addr_of_mut!((*fatd).cl_stack[0]).add(index as usize)
+}
+
 /// `fat_cluster2sector` (`fat.h`).
 #[inline(always)]
 pub(crate) fn fat_cluster2sector(part_bpb: &FatBpb, cluster: u32) -> u32 {
@@ -216,9 +224,9 @@ unsafe fn fat_get_cluster_chain12(
     }
     while i < buf_size && cont != 0 {
         let record_offset = cluster.wrapping_mul(3) / 2;
-        let fat_sector = record_offset / (*fatd).part_bpb.sector_size;
+        let fat_sector = record_offset / nz((*fatd).part_bpb.sector_size);
         let mut sector_span: u8 = 0;
-        if (record_offset % (*fatd).part_bpb.sector_size)
+        if (record_offset % nz((*fatd).part_bpb.sector_size))
             == ((*fatd).part_bpb.sector_size - 1)
         {
             sector_span = 1;
@@ -261,13 +269,13 @@ unsafe fn fat_get_cluster_chain12(
             cluster = fat_get_cluster_record12(
                 xbuf
                     .as_ptr()
-                    .add((record_offset % (*fatd).part_bpb.sector_size) as usize)
+                    .add((record_offset % nz((*fatd).part_bpb.sector_size)) as usize)
                     .sub((*fatd).part_bpb.sector_size as usize - 2),
                 (cluster % 2) as i32,
             );
         } else {
             cluster = fat_get_cluster_record12(
-                sbuf.add((record_offset % (*fatd).part_bpb.sector_size) as usize),
+                sbuf.add((record_offset % nz((*fatd).part_bpb.sector_size)) as usize),
                 (cluster % 2) as i32,
             );
         }
@@ -291,7 +299,7 @@ unsafe fn fat_get_cluster_chain16(
     start_flag: i32,
 ) -> i32 {
     let mut cont: u8 = 1;
-    let index_count = (*fatd).part_bpb.sector_size / 2;
+    let index_count = nz((*fatd).part_bpb.sector_size / 2);
     let mut last_fat_sector: u32 = 0xFFFF_FFFF;
     let mut sbuf: *mut u8 = core::ptr::null_mut();
     let mut i: u32 = 0;
@@ -335,7 +343,7 @@ unsafe fn fat_get_cluster_chain32(
     start_flag: i32,
 ) -> i32 {
     let mut cont: u8 = 1;
-    let index_count = (*fatd).part_bpb.sector_size / 4;
+    let index_count = nz((*fatd).part_bpb.sector_size / 4);
     let mut last_fat_sector: u32 = 0xFFFF_FFFF;
     let mut sbuf: *mut u8 = core::ptr::null_mut();
     let mut i: u32 = 0;
@@ -442,7 +450,7 @@ unsafe fn fat_determine_fat_type(part_bpb: *mut FatBpb) {
     let mut sector = fat_cluster2sector(&*part_bpb, 0);
     sector = sector.wrapping_sub((*part_bpb).part_start);
     sector = (*part_bpb).sector_count.wrapping_sub(sector);
-    let cluster_count = sector / (*part_bpb).cluster_size as u32;
+    let cluster_count = sector / nz((*part_bpb).cluster_size as u32);
 
     if cluster_count < 4085 {
         (*part_bpb).fat_type = FAT12;
@@ -495,7 +503,7 @@ unsafe fn fat_get_partition_boot_sector(
     (*part_bpb).root_dir_cluster = 0;
     (*part_bpb).data_start = (*part_bpb)
         .root_dir_start
-        .wrapping_add((*part_bpb).root_size / ((*part_bpb).sector_size >> 5));
+        .wrapping_add((*part_bpb).root_size / nz((*part_bpb).sector_size >> 5));
 
     fat_determine_fat_type(part_bpb);
 
@@ -845,11 +853,11 @@ unsafe fn fat_get_direntry_start_cluster(
         let mut dir_pos: u32 = 0;
 
         // At cluster borders, get the correct sector from the chain buffer.
-        if *start_cluster != 0 && (i % (*fatd).part_bpb.cluster_size as u32) == 0 {
+        if *start_cluster != 0 && (i % nz((*fatd).part_bpb.cluster_size as u32)) == 0 {
             start_sector = fat_cluster2sector(
                 &(*fatd).part_bpb,
                 *core::ptr::addr_of!((*fatd).cbuf[0])
-                    .add((i / (*fatd).part_bpb.cluster_size as u32) as usize),
+                    .add((i / nz((*fatd).part_bpb.cluster_size as u32)) as usize),
             )
             .wrapping_sub(i);
         }
@@ -1113,15 +1121,15 @@ pub unsafe fn fat_get_next_direntry(
     while i < dir_sector && cont != 0 {
         // At cluster borders, get the correct sector from the chain buffer.
         if dir_cluster != 0
-            && (new_entry != 0 || (i % (*fatd).part_bpb.cluster_size as u32) == 0)
+            && (new_entry != 0 || (i % nz((*fatd).part_bpb.cluster_size as u32)) == 0)
         {
             start_sector = fat_cluster2sector(
                 &(*fatd).part_bpb,
                 *core::ptr::addr_of!((*fatd).cbuf[0])
-                    .add((i / (*fatd).part_bpb.cluster_size as u32) as usize),
+                    .add((i / nz((*fatd).part_bpb.cluster_size as u32)) as usize),
             )
             .wrapping_sub(i)
-            .wrapping_add(i % (*fatd).part_bpb.cluster_size as u32);
+            .wrapping_add(i % nz((*fatd).part_bpb.cluster_size as u32));
             new_entry = 0;
         }
 

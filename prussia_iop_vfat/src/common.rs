@@ -66,3 +66,15 @@ pub(crate) fn kfree(p: *mut c_void) {
         CpuResumeIntr(old_state);
     }
 }
+
+/// Non-zero divisor guard: keeps LLVM from emitting division-by-zero
+/// panic paths (which also break srxfixup's HI16/LO16 pairing). A zero
+/// divisor cannot happen with a valid cache/BPB; upstream would fault.
+#[inline(always)]
+pub fn nz(v: u32) -> u32 {
+    if v != 0 {
+        v
+    } else {
+        1
+    }
+}

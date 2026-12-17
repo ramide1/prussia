@@ -13,7 +13,7 @@
 
 use core::ffi::c_void;
 
-use crate::common::{kfree, kmalloc};
+use crate::common::{kfree, kmalloc, nz};
 
 /// Number of cache slots (1 slot = 1 block).
 pub const CACHE_SIZE: usize = 32;
@@ -140,7 +140,7 @@ fn get_index_write(cache: &mut CacheSet, sector: u32) -> i32 {
             cache.dev,
             cache.rec[index].sector,
             unsafe { cache.sector_buf.add(index * cache.block_size as usize) },
-            cache.block_size / cache.sector_size,
+            cache.block_size / nz(cache.sector_size),
         );
         cache.rec[index].write_dirty = 0;
         if ret < 0 {
@@ -204,13 +204,13 @@ pub fn scache_read_sector(cache: *mut CacheSet, sector: u32, buf: *mut *mut u8) 
     }
 
     // Compute the aligned sector, to prevent duplicate sectors in slots.
-    let aligned_sector = (sector / cache.index_limit) * cache.index_limit;
+    let aligned_sector = (sector / nz(cache.index_limit)) * nz(cache.index_limit);
     index = get_index_write(cache, aligned_sector);
     let ret = (cache.read)(
         cache.dev,
         aligned_sector,
         unsafe { cache.sector_buf.add(index as usize * cache.sector_size as usize) },
-        cache.block_size / cache.sector_size,
+        cache.block_size / nz(cache.sector_size),
     );
 
     if ret < 0 {
@@ -297,7 +297,7 @@ pub fn scache_init(
                 read,
                 write,
                 sector_size,
-                index_limit: block_size / sector_size,
+                index_limit: nz(block_size / nz(sector_size)),
                 sector_buf,
                 rec: [EMPTY_RECORD; CACHE_SIZE],
                 cache_access: 0,
