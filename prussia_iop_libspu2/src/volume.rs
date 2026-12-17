@@ -34,3 +34,17 @@ pub fn vol_to_s16(v: u16) -> i16 {
         (v as i32 + 0x8000) as i16
     }
 }
+
+/// Encode a `SPU_VOICE_*` volume mode into its register bits.
+pub fn encode_vol_mode(mode: i32) -> i32 {
+    match mode {
+        SPU_VOICE_LINEARIncN => 0x8000,
+        SPU_VOICE_LINEARIncR => 0x9000,
+        SPU_VOICE_LINEARDecN => 0xA000,
+        SPU_VOICE_LINEARDecR => 0xB000,
+        SPU_VOICE_EXPIncN => 0xC000,
+        SPU_VOICE_EXPIncR => 0xD000,
+        SPU_VOICE_EXPDec => 0xE000,
+        _ => 0,
+    }
+}

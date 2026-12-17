@@ -337,3 +337,22 @@ pub unsafe fn SpuSetVoiceRR(v_num: i32, rr: u16) {
     w_rxx(base + 4, (r_rxx(base + 4) & !0x3F) | rr);
     _spu_wait();
 }
+
+/// `SpuSetVoiceVolumeAttr` (`s_svva.c`).
+pub unsafe fn SpuSetVoiceVolumeAttr(
+    v_num: i32,
+    voll: i16,
+    volr: i16,
+    voll_mode: i16,
+    volr_mode: i16,
+) {
+    let v5: i16 = voll & !0x8000u16 as i16;
+    let v6 = crate::volume::encode_vol_mode(voll_mode as i32);
+    let v7 = 8 * v_num;
+    let v8: i16 = volr & !0x8000u16 as i16;
+    let v9 = crate::volume::encode_vol_mode(volr_mode as i32);
+
+    w_rxx(512 * st()._spu_core + v7, (v5 as i32 | v6) as u16);
+    w_rxx(512 * st()._spu_core + 1 + v7, (v8 as i32 | v9) as u16);
+    _spu_wait();
+}

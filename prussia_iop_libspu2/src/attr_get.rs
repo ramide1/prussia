@@ -179,3 +179,64 @@ pub unsafe fn SpuGetVoiceAttr(arg: *mut crate::state::SpuVoiceAttr) {
     (*arg).adsr1 = v22 as u16;
     (*arg).adsr2 = v23 as u16;
 }
+
+/// `SpuNGetVoiceAttr` (`sn_gva.c`).
+pub unsafe fn SpuNGetVoiceAttr(v_num: i32, arg: *mut crate::state::SpuVoiceAttr) {
+    let core = st()._spu_core;
+    let v4 = 8 * v_num;
+    let base = 512 * core + v4;
+    let mut v6 = r_rxx(base);
+    let mut v7 = r_rxx(base + 1);
+
+    let v3 = decode_vol_mode(&mut v6) as i16;
+    let v10 = decode_vol_mode(&mut v7) as i16;
+    (*arg).volume.left = vol_to_s16(v6);
+    (*arg).volume.right = vol_to_s16(v7);
+    (*arg).volmode.left = v3;
+    (*arg).volmode.right = v10;
+    (*arg).volumex.left = r_rxx(base + 6) as i16;
+    (*arg).volumex.right = r_rxx(base + 7) as i16;
+    (*arg).pitch = r_rxx(base + 2);
+    let cn = *st()._spu_voice_centerNote[core as usize]
+        .as_ptr()
+        .add(v_num as usize);
+    let v15 = crate::note::_spu_pitch2note(
+        (((cn as i32) >> 8) & 0xFF) as i16,
+        cn as u8 as i16,
+        (*arg).pitch,
+    );
+    if v15 < 0 {
+        (*arg).note = 0;
+    } else {
+        (*arg).note = v15 as u16;
+    }
+    (*arg).sample_note = cn as u16;
+    (*arg).envx = r_rxx(base + 5) as i16;
+    (*arg).addr = crate::spu::_spu_MGFgetRXX2(224) as u32;
+    (*arg).loop_addr = crate::spu::_spu_MGFgetRXX2(226) as u32;
+    let v20 = r_rxx(base + 3) as u32;
+    let v21 = r_rxx(base + 4) as u32;
+    (*arg).a_mode = if (v20 & 0x8000) == 0 {
+        SPU_VOICE_LINEARIncN
+    } else {
+        SPU_VOICE_EXPIncN
+    };
+    (*arg).s_mode = match v21 & 0xE000 {
+        0xC000 => SPU_VOICE_EXPDec,
+        0x8000 => SPU_VOICE_EXPIncN,
+        0x4000 => SPU_VOICE_LINEARDecN,
+        _ => SPU_VOICE_LINEARIncN,
+    };
+    (*arg).r_mode = if (v21 & 0x20) == 0 {
+        SPU_VOICE_LINEARDecN
+    } else {
+        SPU_VOICE_EXPDec
+    };
+    (*arg).ar = ((v20 >> 8) & 0x3F) as u16;
+    (*arg).dr = (((v20 & 0xF0) as u8) >> 4) as u16;
+    (*arg).sr = ((v21 >> 6) & 0x7F) as u16;
+    (*arg).rr = (v21 & 0x1F) as u16;
+    (*arg).sl = (v20 & 0xF) as u16;
+    (*arg).adsr1 = v20 as u16;
+    (*arg).adsr2 = v21 as u16;
+}
