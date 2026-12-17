@@ -2,7 +2,7 @@
 //! service), `cdvdman-rs.irx`, `acrtc-rs.irx` (RTC/ID test RPC
 //! server), `acjv-rs.irx` (JV service) and `acdev9-rs.irx` (arcade DEV9
 //! stub driver), `acmem-rs.irx` (memory access) and `actimer-rs.irx`
-//! (timer service). Arcade hardware is not available here and PCSX2 `-elf`
+//! (timer service) and `acfpgald-rs.irx` (FPGA loader). Arcade hardware is not available here and PCSX2 `-elf`
 //! never executes late-loaded module entries, so this is load-level
 //! evidence only.
 
@@ -27,6 +27,7 @@ fn main() -> ! {
         ("acdev9", include_bytes!("../../assets/acdev9-rs.irx").as_slice()),
         ("acmem", include_bytes!("../../assets/acmem-rs.irx").as_slice()),
         ("actimer", include_bytes!("../../assets/actimer-rs.irx").as_slice()),
+        ("acfpgald", include_bytes!("../../assets/acfpgald-rs.irx").as_slice()),
     ] {
         match prussia_sif::bootstrap::exec_module_buffer(bytes, b"") {
             Ok((r, m)) => {
