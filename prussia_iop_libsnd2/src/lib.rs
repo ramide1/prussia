@@ -15,11 +15,15 @@
 #![allow(static_mut_refs)]
 
 pub mod auto;
+pub mod key;
 pub mod midi;
+pub mod noise;
+pub mod nowon;
 pub mod pb;
 pub mod pitch;
 pub mod seq;
 pub mod snd;
+pub mod stav;
 pub mod ss_init;
 pub mod state;
 pub mod vm;
