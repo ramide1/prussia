@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "prussia_iop_acuart"
+version = "0.1.0"
+authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
+edition = "2018"
+description = "Rust IOP acuart (arcade UART driver + optional tty device, ps2sdk iop/arcade/acuart port)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["accore-imports", "stdio-imports"] }
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+panic-halt = "0.2"
+
+[features]
+# Upstream TTY_DEVICE build (the acuart_tty variant): registers a
+# `tty` character device and redirects stdin/stdout/stderr to it.
+tty-device = []
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = false
