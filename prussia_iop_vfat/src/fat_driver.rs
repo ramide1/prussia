@@ -119,7 +119,7 @@ const EMPTY_CHAIN: FatDirChainRecord = FatDirChainRecord {
 
 /// `fat_cluster2sector` (`fat.h`).
 #[inline(always)]
-fn fat_cluster2sector(part_bpb: &FatBpb, cluster: u32) -> u32 {
+pub(crate) fn fat_cluster2sector(part_bpb: &FatBpb, cluster: u32) -> u32 {
     part_bpb
         .data_start
         .wrapping_add((part_bpb.cluster_size as u32).wrapping_mul(cluster.wrapping_sub(2)))
