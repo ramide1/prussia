@@ -14,6 +14,7 @@
 #![allow(non_upper_case_globals)]
 #![allow(static_mut_refs)]
 
+pub mod ss_init;
 pub mod state;
 pub mod vm;
 pub mod types;

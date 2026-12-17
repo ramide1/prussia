@@ -597,6 +597,8 @@ pub struct State {
     pub _snd_seq_tick_env: SeqTickEnv,
     /// Tick interval.
     pub _snd_seq_interval: i32,
+    /// Global pitch correction.
+    pub gPitchCorrect: i16,
 }
 
 impl State {
@@ -649,6 +651,7 @@ impl State {
             _snd_vmask: 0,
             _snd_seq_tick_env: SeqTickEnv::new(),
             _snd_seq_interval: 0,
+            gPitchCorrect: 0,
         }
     }
 }
