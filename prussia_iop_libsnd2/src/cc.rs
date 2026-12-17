@@ -13,7 +13,7 @@ use crate::vm_api::{
 };
 
 /// `_SsContBankChange` (`cc_0.c`).
-pub unsafe fn _SsContBankChange(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContBankChange(sep_no: i16, seq_no: i16, control_value: u8) {
     let _ = control_value;
     let score_struct = score(sep_no, seq_no);
 
@@ -23,7 +23,7 @@ pub unsafe fn _SsContBankChange(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContDataEntry` (`cc_6.c`).
-pub unsafe fn _SsContDataEntry(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContDataEntry(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
     let m_channel_idx = (*score_struct).m_channel_idx as usize;
     // Upstream leaves these uninitialised when the accessors fail; zero
@@ -97,7 +97,7 @@ pub unsafe fn _SsContDataEntry(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContMainVol` (`cc_7.c`).
-pub unsafe fn _SsContMainVol(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContMainVol(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
     let m_channel_idx = (*score_struct).m_channel_idx as usize;
 
@@ -113,7 +113,7 @@ pub unsafe fn _SsContMainVol(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContPanpot` (`cc_10.c`).
-pub unsafe fn _SsContPanpot(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContPanpot(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
     let m_channel_idx = (*score_struct).m_channel_idx as usize;
 
@@ -129,7 +129,7 @@ pub unsafe fn _SsContPanpot(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContExpression` (`cc_11.c`).
-pub unsafe fn _SsContExpression(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContExpression(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
     let m_channel_idx = (*score_struct).m_channel_idx as usize;
 
@@ -149,7 +149,7 @@ pub unsafe fn _SsContExpression(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContDamper` (`cc_64.c`).
-pub unsafe fn _SsContDamper(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContDamper(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
 
     if control_value >= 0x40 {
@@ -161,7 +161,7 @@ pub unsafe fn _SsContDamper(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContExternal` (`cc_91.c`).
-pub unsafe fn _SsContExternal(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContExternal(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
 
     SsUtSetReverbDepth(control_value as i16, control_value as i16);
@@ -169,7 +169,7 @@ pub unsafe fn _SsContExternal(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContNrpn1` (`cc_98.c`).
-pub unsafe fn _SsContNrpn1(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContNrpn1(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
     let mut m_unk1B = (*score_struct).m_unk1B;
 
@@ -191,7 +191,7 @@ pub unsafe fn _SsContNrpn1(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContNrpn2` (`cc_99.c`).
-pub unsafe fn _SsContNrpn2(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContNrpn2(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
 
     if control_value == 20 {
@@ -229,7 +229,7 @@ pub unsafe fn _SsContNrpn2(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContRpn1` (`cc_100.c`).
-pub unsafe fn _SsContRpn1(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContRpn1(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
 
     (*score_struct).m_unk18 = control_value as i8;
@@ -238,7 +238,7 @@ pub unsafe fn _SsContRpn1(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContRpn2` (`cc_101.c`).
-pub unsafe fn _SsContRpn2(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContRpn2(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
 
     (*score_struct).m_unk19 = control_value as i8;
@@ -247,7 +247,7 @@ pub unsafe fn _SsContRpn2(sep_no: i16, seq_no: i16, control_value: u8) {
 }
 
 /// `_SsContResetAll` (`cc_121.c`).
-pub unsafe fn _SsContResetAll(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsContResetAll(sep_no: i16, seq_no: i16, control_value: u8) {
     let _ = control_value;
     let score_struct = score(sep_no, seq_no);
 

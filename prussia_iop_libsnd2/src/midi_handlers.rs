@@ -11,7 +11,7 @@ use crate::types::{
 };
 
 /// `_SsSetPitchBend` (`midibend.c`).
-pub unsafe fn _SsSetPitchBend(sep_no: i16, seq_no: i16) {
+pub unsafe extern "C" fn _SsSetPitchBend(sep_no: i16, seq_no: i16) {
     let score_struct = score(sep_no, seq_no);
     let midi_byte = *(*score_struct).m_seq_ptr;
 
@@ -26,7 +26,7 @@ pub unsafe fn _SsSetPitchBend(sep_no: i16, seq_no: i16) {
 }
 
 /// `_SsNoteOn` (`midinote.c`).
-pub unsafe fn _SsNoteOn(sep_no: i16, seq_no: i16, note: u8, vollr: u8) {
+pub unsafe extern "C" fn _SsNoteOn(sep_no: i16, seq_no: i16, note: u8, vollr: u8) {
     let score_struct = score(sep_no, seq_no);
     let m_channel_idx = (*score_struct).m_channel_idx as usize;
     let seq_sep = sep_no as i32 | ((seq_no << 8) as u16 as i32);
@@ -51,7 +51,7 @@ pub unsafe fn _SsNoteOn(sep_no: i16, seq_no: i16, note: u8, vollr: u8) {
 }
 
 /// `_SsSetProgramChange` (`midiprog.c`).
-pub unsafe fn _SsSetProgramChange(sep_no: i16, seq_no: i16, prog: u8) {
+pub unsafe extern "C" fn _SsSetProgramChange(sep_no: i16, seq_no: i16, prog: u8) {
     let score_struct = score(sep_no, seq_no);
     let ch = (*score_struct).m_channel_idx as usize;
 
@@ -60,7 +60,7 @@ pub unsafe fn _SsSetProgramChange(sep_no: i16, seq_no: i16, prog: u8) {
 }
 
 /// `_SsGetMetaEvent` (`midimeta.c`): tempo meta event.
-pub unsafe fn _SsGetMetaEvent(sep_no: i16, seq_no: i16, meta_event: u8) {
+pub unsafe extern "C" fn _SsGetMetaEvent(sep_no: i16, seq_no: i16, meta_event: u8) {
     let _ = meta_event;
     let score_struct = score(sep_no, seq_no);
     let v4 = *(*score_struct).m_seq_ptr;
@@ -114,7 +114,7 @@ pub unsafe fn _SsGetMetaEvent(sep_no: i16, seq_no: i16, meta_event: u8) {
 }
 
 /// `_SsSetControlChange` (`midicc.c`).
-pub unsafe fn _SsSetControlChange(sep_no: i16, seq_no: i16, control_value: u8) {
+pub unsafe extern "C" fn _SsSetControlChange(sep_no: i16, seq_no: i16, control_value: u8) {
     let score_struct = score(sep_no, seq_no);
     let control_value_tmp = *(*score_struct).m_seq_ptr;
 

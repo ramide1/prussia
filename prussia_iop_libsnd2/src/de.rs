@@ -59,7 +59,7 @@ unsafe fn adsr_build(
 }
 
 /// `_SsSetNrpnVabAttr0` (`de_0.c`).
-pub unsafe fn _SsSetNrpnVabAttr0(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr0(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -74,7 +74,7 @@ pub unsafe fn _SsSetNrpnVabAttr0(
 }
 
 /// `_SsSetNrpnVabAttr1` (`de_1.c`).
-pub unsafe fn _SsSetNrpnVabAttr1(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr1(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -94,7 +94,7 @@ pub unsafe fn _SsSetNrpnVabAttr1(
 }
 
 /// `_SsSetNrpnVabAttr2` (`de_2.c`).
-pub unsafe fn _SsSetNrpnVabAttr2(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr2(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -109,7 +109,7 @@ pub unsafe fn _SsSetNrpnVabAttr2(
 }
 
 /// `_SsSetNrpnVabAttr3` (`de_3.c`).
-pub unsafe fn _SsSetNrpnVabAttr3(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr3(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -124,7 +124,7 @@ pub unsafe fn _SsSetNrpnVabAttr3(
 }
 
 /// `_SsSetNrpnVabAttr4` (`de_4.c`).
-pub unsafe fn _SsSetNrpnVabAttr4(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr4(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -140,7 +140,7 @@ pub unsafe fn _SsSetNrpnVabAttr4(
 }
 
 /// `_SsSetNrpnVabAttr5` (`de_5.c`).
-pub unsafe fn _SsSetNrpnVabAttr5(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr5(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -156,7 +156,7 @@ pub unsafe fn _SsSetNrpnVabAttr5(
 }
 
 /// `_SsSetNrpnVabAttr6` (`de_6.c`).
-pub unsafe fn _SsSetNrpnVabAttr6(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr6(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -171,7 +171,7 @@ pub unsafe fn _SsSetNrpnVabAttr6(
 }
 
 /// `_SsSetNrpnVabAttr7` (`de_7.c`).
-pub unsafe fn _SsSetNrpnVabAttr7(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr7(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -186,7 +186,7 @@ pub unsafe fn _SsSetNrpnVabAttr7(
 }
 
 /// `_SsSetNrpnVabAttr8` (`de_8.c`).
-pub unsafe fn _SsSetNrpnVabAttr8(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr8(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -202,7 +202,7 @@ pub unsafe fn _SsSetNrpnVabAttr8(
 }
 
 /// `_SsSetNrpnVabAttr9` (`de_9.c`).
-pub unsafe fn _SsSetNrpnVabAttr9(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr9(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -218,7 +218,7 @@ pub unsafe fn _SsSetNrpnVabAttr9(
 }
 
 /// `_SsSetNrpnVabAttr10` (`de_10.c`).
-pub unsafe fn _SsSetNrpnVabAttr10(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr10(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -234,7 +234,7 @@ pub unsafe fn _SsSetNrpnVabAttr10(
 }
 
 /// `_SsSetNrpnVabAttr11` (`de_11.c`).
-pub unsafe fn _SsSetNrpnVabAttr11(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr11(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -250,7 +250,7 @@ pub unsafe fn _SsSetNrpnVabAttr11(
 }
 
 /// `_SsSetNrpnVabAttr12` (`de_12.c`).
-pub unsafe fn _SsSetNrpnVabAttr12(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr12(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -271,7 +271,7 @@ pub unsafe fn _SsSetNrpnVabAttr12(
 }
 
 /// `_SsSetNrpnVabAttr13` (`de_13.c`).
-pub unsafe fn _SsSetNrpnVabAttr13(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr13(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -292,7 +292,7 @@ pub unsafe fn _SsSetNrpnVabAttr13(
 }
 
 /// `_SsSetNrpnVabAttr14` (`de_14.c`).
-pub unsafe fn _SsSetNrpnVabAttr14(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr14(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -313,7 +313,7 @@ pub unsafe fn _SsSetNrpnVabAttr14(
 }
 
 /// `_SsSetNrpnVabAttr15` (`de_15.c`).
-pub unsafe fn _SsSetNrpnVabAttr15(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr15(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -326,7 +326,7 @@ pub unsafe fn _SsSetNrpnVabAttr15(
 }
 
 /// `_SsSetNrpnVabAttr16` (`de_16.c`).
-pub unsafe fn _SsSetNrpnVabAttr16(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr16(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -339,7 +339,7 @@ pub unsafe fn _SsSetNrpnVabAttr16(
 }
 
 /// `_SsSetNrpnVabAttr17` (`de_17.c`).
-pub unsafe fn _SsSetNrpnVabAttr17(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr17(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -352,7 +352,7 @@ pub unsafe fn _SsSetNrpnVabAttr17(
 }
 
 /// `_SsSetNrpnVabAttr18` (`de_18.c`).
-pub unsafe fn _SsSetNrpnVabAttr18(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr18(
     vab_id: i16,
     prog: i16,
     tone: i16,
@@ -365,7 +365,7 @@ pub unsafe fn _SsSetNrpnVabAttr18(
 }
 
 /// `_SsSetNrpnVabAttr19` (`de_19.c`).
-pub unsafe fn _SsSetNrpnVabAttr19(
+pub unsafe extern "C" fn _SsSetNrpnVabAttr19(
     vab_id: i16,
     prog: i16,
     tone: i16,

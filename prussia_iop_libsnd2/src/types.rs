@@ -345,23 +345,23 @@ pub struct SndVoiceStats {
 pub type SsMarkCallbackProc = extern "C" fn(i16, i16, i16);
 
 /// MIDI control-change handler (`void (*)(s16 sep_no, s16 seq_no, u8)`).
-pub type SsControlProc = extern "C" fn(i16, i16, u8);
+pub type SsControlProc = unsafe extern "C" fn(i16, i16, u8);
 
 /// NRPN entry handler (`void (*)(s16 vab_id, s16 prog, s16 tone,
 /// VagAtr, s16 fn_idx, u8)`).
-pub type SsCcentryProc = extern "C" fn(i16, i16, i16, VagAtr, i16, u8);
+pub type SsCcentryProc = unsafe extern "C" fn(i16, i16, i16, VagAtr, i16, u8);
 
 /// `_SsFCALL` (`libsnd2.h`): the MIDI event dispatch table.
 #[repr(C)]
 pub struct SsFCall {
     /// Note-on handler.
-    pub noteon: Option<extern "C" fn(i16, i16, u8, u8)>,
+    pub noteon: Option<unsafe extern "C" fn(i16, i16, u8, u8)>,
     /// Program-change handler.
-    pub programchange: Option<extern "C" fn(i16, i16, u8)>,
+    pub programchange: Option<unsafe extern "C" fn(i16, i16, u8)>,
     /// Pitch-bend handler.
-    pub pitchbend: Option<extern "C" fn(i16, i16)>,
+    pub pitchbend: Option<unsafe extern "C" fn(i16, i16)>,
     /// Meta-event handler.
-    pub metaevent: Option<extern "C" fn(i16, i16, u8)>,
+    pub metaevent: Option<unsafe extern "C" fn(i16, i16, u8)>,
     /// Control-change handlers.
     pub control: [Option<SsControlProc>; CC_MAX],
     /// NRPN entry handlers.
