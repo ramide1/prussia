@@ -49,6 +49,7 @@ fn main() -> ! {
         ("dvrfile", include_bytes!("../../assets/dvrfile-rs.irx").as_slice()),
         ("sdsq", include_bytes!("../../assets/sdsq-rs.irx").as_slice()),
         ("dvrmisc", include_bytes!("../../assets/dvrmisc-rs.irx").as_slice()),
+        ("dvr", include_bytes!("../../assets/dvr-rs.irx").as_slice()),
         ("acmeme", include_bytes!("../../assets/acmeme-rs.irx").as_slice()),
         ("acuart", include_bytes!("../../assets/acuart-rs.irx").as_slice()),
         ("acuart_tty", include_bytes!("../../assets/acuart_tty-rs.irx").as_slice()),
