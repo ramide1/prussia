@@ -1014,6 +1014,12 @@ extern "C" {
     pub fn sceGetFsvRbuf() -> *mut c_void;
     /// `sceCdSC` (cdvdman ordinal 50).
     pub fn sceCdSC(code: i32, param: *mut i32) -> i32;
+    /// `sceCdstm0Cb` (cdvdman ordinal 48).
+    pub fn sceCdstm0Cb(p: Option<CdstmCb>) -> i32;
+    /// `sceCdstm1Cb` (cdvdman ordinal 49).
+    pub fn sceCdstm1Cb(p: Option<CdstmCb>) -> i32;
+    /// `sceCdStStop` (cdvdman ordinal 61).
+    pub fn sceCdStStop() -> i32;
     /// `sceCdApplyNCmd` (cdvdman ordinal 54).
     pub fn sceCdApplyNCmd(cmd_num: u8, in_buff: *const c_void, in_size: u16) -> i32;
     /// `sceCdRead0` (cdvdman ordinal 62).
@@ -1061,6 +1067,9 @@ pub struct CdRMode {
     /// Padding.
     pub pad: u8,
 }
+
+/// Streaming-chunk callback (`sceCdstm0Cb`/`sceCdstm1Cb` argument).
+pub type CdstmCb = extern "C" fn(i32);
 
 /// `sceCdlFILE` (libcdvd-common.h), 32 bytes.
 #[repr(C)]
@@ -1236,6 +1245,18 @@ core::arch::global_asm!(
     "sceCdSC:\n",
     ".word 0x03e00008\n",
     ".word 0x24000032\n",
+    ".globl sceCdstm0Cb\n",
+    "sceCdstm0Cb:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000030\n",
+    ".globl sceCdstm1Cb\n",
+    "sceCdstm1Cb:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000031\n",
+    ".globl sceCdStStop\n",
+    "sceCdStStop:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400003d\n",
     ".globl sceCdApplyNCmd\n",
     "sceCdApplyNCmd:\n",
     ".word 0x03e00008\n",
