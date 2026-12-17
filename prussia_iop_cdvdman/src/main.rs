@@ -304,11 +304,13 @@ struct Inner {
     power_flag: bool,
     mmode: i32,
     spinctl: i32,
+    spinnom: i32,
     sync_timeout: i32,
     stream_timeout: i32,
     clock: CdClock,
     clk_flg: bool,
     minver_10700: bool,
+    minver_20400: bool,
     cd36key: i32,
     ee_rpc_fno: i32,
     dec_state: bool,
@@ -373,6 +375,7 @@ static mut DATA: Inner = Inner {
     power_flag: false,
     mmode: 0,
     spinctl: -1,
+    spinnom: 0,
     sync_timeout: 15000,
     stream_timeout: 5000,
     clock: CdClock {
@@ -387,6 +390,7 @@ static mut DATA: Inner = Inner {
     },
     clk_flg: false,
     minver_10700: false,
+    minver_20400: false,
     cd36key: 0,
     ee_rpc_fno: 0,
     dec_state: false,
@@ -2404,6 +2408,7 @@ fn cdvdman_initcfg() -> i32 {
         }
         let mvored = (m_version[3] as u32) | ((m_version[2] as u32) << 8) | ((m_version[1] as u32) << 16);
         unsafe { (*data()).minver_10700 = mvored >= 0x10700 };
+        unsafe { (*data()).minver_20400 = mvored >= 0x20400 };
         return 1;
     }
     0
@@ -2777,6 +2782,43 @@ extern "C" fn cdrom_unsup_str(_file: *mut IopFile, _name: *const u8) -> i32 {
 extern "C" fn cdrom_unsup_ioctl(_file: *mut IopFile, _cmd: i32, _param: *mut c_void) -> i32 {
     -5
 }
+
+/// `sceCdSpinCtrlIOP` (`cdvdman.c`): store the spindle speed.
+pub extern "C" fn sceCdSpinCtrlIOP(speed: u32) -> i32 {
+    unsafe {
+        (*data()).spinctl = speed as i32;
+    }
+    1
+}
+
+/// `cdrom_ioctl` (`cdvdman.c`, non-OSD cases): `0x10000` sets the
+/// spindle speed through the IOP path; everything else is `-EIO`.
+extern "C" fn cdrom_ioctl_op(_file: *mut IopFile, arg: i32, param: *mut c_void) -> i32 {
+    match arg {
+        0x10000 => {
+            unsafe {
+                (*data()).spinnom = -1;
+            }
+            sceCdSpinCtrlIOP(param as u32);
+            0
+        }
+        _ => -5, // -EIO
+    }
+}
+
+/// `sceCdCancelPOffRdy` (`cdvdman.c`; upstream's `exports.tab` slot 73
+/// is `_retzero`, so this is code parity only).
+#[no_mangle]
+pub extern "C" fn sceCdCancelPOffRdy(status: *mut u32) -> i32 {
+    unsafe {
+        *status = SCE_CD_ER_NO as u32;
+        if (*data()).minver_20400 {
+            set_prev_command(0x1B, core::ptr::null(), 0, status as *mut u8, 1, 1)
+        } else {
+            1
+        }
+    }
+}
 extern "C" fn cdrom_unsup_getstat(
     _file: *mut IopFile,
     _name: *const u8,
@@ -2802,7 +2844,7 @@ static CDROM_OPS: IopDeviceOps = IopDeviceOps {
     read: cdrom_read,
     write: cdrom_unsup_write,
     lseek: cdrom_lseek,
-    ioctl: cdrom_unsup_ioctl,
+    ioctl: cdrom_ioctl_op,
     remove: cdrom_unsup_str,
     mkdir: cdrom_unsup_str,
     rmdir: cdrom_unsup_str,
