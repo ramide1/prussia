@@ -152,3 +152,60 @@ pub unsafe fn SpuSetCommonAttr(attr: *mut SpuCommonAttr) {
         }
     }
 }
+
+/// `SpuSetCommonMasterVolumeAttr` (`s_scmva.c`).
+pub unsafe fn SpuSetCommonMasterVolumeAttr(
+    mvol_left: i16,
+    mvol_right: i16,
+    mvolmode_left: i16,
+    mvolmode_right: i16,
+) {
+    let mut v4 = mvol_left;
+    let mut v5 = mvol_right;
+    let v6 = match mvolmode_left as i32 {
+        SPU_VOICE_LINEARIncN => 0x8000,
+        SPU_VOICE_LINEARIncR => 0x9000,
+        SPU_VOICE_LINEARDecN => 0xA000,
+        SPU_VOICE_LINEARDecR => 0xB000,
+        SPU_VOICE_EXPIncN => 0xC000,
+        SPU_VOICE_EXPIncR => 0xD000,
+        SPU_VOICE_EXPDec => 0xE000,
+        _ => 0,
+    };
+    if v6 != 0 {
+        v4 = 127;
+        if (mvol_left as i32) < 128 {
+            v4 = mvol_left;
+            if mvol_left < 0 {
+                v4 = 0;
+            }
+        }
+    }
+    w_rxx(
+        20 * st()._spu_core + 944,
+        ((v4 as i32 & !0x8000) | v6) as u16,
+    );
+    let v7 = match mvolmode_right as i32 {
+        SPU_VOICE_LINEARIncN => 0x8000,
+        SPU_VOICE_LINEARIncR => 0x9000,
+        SPU_VOICE_LINEARDecN => 0xA000,
+        SPU_VOICE_LINEARDecR => 0xB000,
+        SPU_VOICE_EXPIncN => 0xC000,
+        SPU_VOICE_EXPIncR => 0xD000,
+        SPU_VOICE_EXPDec => 0xE000,
+        _ => 0,
+    };
+    if v7 != 0 {
+        v5 = 127;
+        if (mvol_right as i32) < 128 {
+            v5 = mvol_right;
+            if mvol_right < 0 {
+                v5 = 0;
+            }
+        }
+    }
+    w_rxx(
+        20 * st()._spu_core + 945,
+        ((v5 as i32 & !0x8000) | v7) as u16,
+    );
+}

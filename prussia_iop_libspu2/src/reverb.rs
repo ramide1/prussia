@@ -2,9 +2,9 @@
 
 use prussia_iop_kernel::imports::Kprintf;
 
-use crate::regs::w_rxx;
+use crate::regs::{r_rxx, w_rxx};
 use crate::s_i::SpuGetReverbEndAddr;
-use crate::spu::{_spu_MGFsetRXX2, _spu_t};
+use crate::spu::{_spu_FsetRXX, _spu_MGFsetRXX2, _spu_t};
 use crate::state::{st, Libspu2ReverbParamEntry};
 
 /// `SPU_REV_MODE_ECHO`.
@@ -526,4 +526,200 @@ pub unsafe fn SpuIsReverbWorkAreaReserved(on_off: i32) -> i32 {
             }
         }
     }
+}
+
+/// `SPU_REV_MODE`.
+pub const SPU_REV_MODE: u32 = 1 << 0;
+/// `SPU_REV_DEPTHL`.
+pub const SPU_REV_DEPTHL: u32 = 1 << 1;
+/// `SPU_REV_DEPTHR`.
+pub const SPU_REV_DEPTHR: u32 = 1 << 2;
+/// `SPU_REV_DELAYTIME`.
+pub const SPU_REV_DELAYTIME: u32 = 1 << 3;
+/// `SPU_REV_FEEDBACK`.
+pub const SPU_REV_FEEDBACK: u32 = 1 << 4;
+/// `SPU_REV_MODE_CLEAR_WA`.
+pub const SPU_REV_MODE_CLEAR_WA: i32 = 0x100;
+/// `SPU_ERROR`.
+pub const SPU_ERROR: i32 = -1;
+
+/// `_spu_rev_workareasize[mode]` with the upstream unchecked index
+/// (`mode` is validated only against the upper bound there).
+unsafe fn rev_workareasize(mode: i32) -> i32 {
+    *st()._spu_rev_workareasize.as_ptr().offset(mode as isize)
+}
+
+/// `_spu_rev_param[mode]` with the upstream unchecked index.
+unsafe fn rev_param(mode: i32) -> *const Libspu2ReverbParamEntry {
+    crate::reverb::_spu_rev_param.as_ptr().offset(mode as isize)
+}
+
+/// `SpuSetReverbModeParam` (`s_srmp.c`).
+pub unsafe fn SpuSetReverbModeParam(attr: *mut crate::state::SpuReverbAttr) -> i32 {
+    let mut b_set_spucnt = 0;
+    let mut b_r_mode_in_bounds = 0;
+    let mut b_mode_is_7_to_9_bit0x8 = 0;
+    let mut mask = (*attr).mask;
+    let mut b_mode_is_7_to_9_bit0x10 = 0;
+    let mut entry: Libspu2ReverbParamEntry = core::mem::zeroed();
+    let mut b_clear_reverb_work_area = 0;
+
+    entry.flags = 0;
+    if mask == 0 {
+        mask = 0xFFFF_FFFF;
+    }
+    if (mask & SPU_REV_MODE) != 0 {
+        let mut mode = (*attr).mode;
+        if (mode & SPU_REV_MODE_CLEAR_WA) != 0 {
+            mode &= !SPU_REV_MODE_CLEAR_WA;
+            b_clear_reverb_work_area = 1;
+        }
+        b_r_mode_in_bounds = 1;
+        if mode >= SPU_REV_MODE_MAX {
+            return SPU_ERROR;
+        }
+        st()._spu_rev_attr.mode = mode;
+        st()._spu_rev_offsetaddr =
+            SpuGetReverbEndAddr().wrapping_sub((8 * rev_workareasize(mode) - 2) as u32);
+        let _ = Kprintf(
+            b"_spu_rev_offsetaddr %x\n\0".as_ptr(),
+            st()._spu_rev_offsetaddr,
+        );
+        core::ptr::copy_nonoverlapping(rev_param(mode), &mut entry, 1);
+        match st()._spu_rev_attr.mode {
+            SPU_REV_MODE_ECHO => {
+                st()._spu_rev_attr.feedback = 127;
+                st()._spu_rev_attr.delay = 127;
+            }
+            SPU_REV_MODE_DELAY => {
+                st()._spu_rev_attr.feedback = 0;
+                st()._spu_rev_attr.delay = 127;
+            }
+            _ => {
+                st()._spu_rev_attr.feedback = 0;
+                st()._spu_rev_attr.delay = 0;
+            }
+        }
+    }
+    if ((mask & SPU_REV_DELAYTIME) != 0)
+        && st()._spu_rev_attr.mode <= SPU_REV_MODE_DELAY
+        && st()._spu_rev_attr.mode >= SPU_REV_MODE_ECHO
+    {
+        b_mode_is_7_to_9_bit0x8 = 1;
+        if b_r_mode_in_bounds == 0 {
+            core::ptr::copy_nonoverlapping(rev_param(st()._spu_rev_attr.mode), &mut entry, 1);
+            entry.flags = 0xc011c00;
+        }
+        st()._spu_rev_attr.delay = (*attr).delay;
+        entry.mLSAME = ((((st()._spu_rev_attr.delay & 0xFFFF) << 13) as i16) / 127)
+            .wrapping_sub(entry.dAPF1 as i16) as u16;
+        let delay_converted = st()._spu_rev_attr.delay.wrapping_shl(12) / 127;
+        entry.mRSAME = delay_converted.wrapping_sub(entry.dAPF2 as i32) as u16;
+        entry.dLSAME = (entry.dRSAME as i32).wrapping_add(delay_converted) as u16;
+        entry.mLCOMB1 = (entry.mRCOMB1 as i32).wrapping_add(delay_converted) as u16;
+        entry.mRAPF1 = (entry.mRAPF2 as i32).wrapping_add(delay_converted) as u16;
+        entry.mLAPF1 = (entry.mLAPF2 as i32).wrapping_add(delay_converted) as u16;
+    }
+    if ((mask & SPU_REV_FEEDBACK) != 0)
+        && st()._spu_rev_attr.mode <= SPU_REV_MODE_DELAY
+        && st()._spu_rev_attr.mode >= SPU_REV_MODE_ECHO
+    {
+        b_mode_is_7_to_9_bit0x10 = 1;
+        if b_r_mode_in_bounds == 0 {
+            if b_mode_is_7_to_9_bit0x8 != 0 {
+                entry.flags |= 0x80;
+            } else {
+                core::ptr::copy_nonoverlapping(rev_param(st()._spu_rev_attr.mode), &mut entry, 1);
+                entry.flags = 128;
+            }
+        }
+        st()._spu_rev_attr.feedback = (*attr).feedback;
+        entry.vWALL = (33024i32.wrapping_mul(st()._spu_rev_attr.feedback) / 127) as u16;
+    }
+    if b_r_mode_in_bounds != 0 {
+        let base = 512 * st()._spu_core;
+        b_set_spucnt = ((r_rxx(base + 205) >> 7) & 1) as i32;
+        if b_set_spucnt != 0 {
+            w_rxx(base + 205, r_rxx(base + 205) & !0x80);
+        }
+        let vbase = 20 * st()._spu_core;
+        w_rxx(vbase + 946, 0);
+        w_rxx(vbase + 947, 0);
+        st()._spu_rev_attr.depth.left = 0;
+        st()._spu_rev_attr.depth.right = 0;
+    } else {
+        if (mask & SPU_REV_DEPTHL) != 0 {
+            w_rxx(20 * st()._spu_core + 946, (*attr).depth.left as u16);
+            st()._spu_rev_attr.depth.left = (*attr).depth.left;
+        }
+        if (mask & SPU_REV_DEPTHR) != 0 {
+            w_rxx(20 * st()._spu_core + 947, (*attr).depth.right as u16);
+            st()._spu_rev_attr.depth.right = (*attr).depth.right;
+        }
+    }
+    if b_r_mode_in_bounds != 0 || b_mode_is_7_to_9_bit0x8 != 0 || b_mode_is_7_to_9_bit0x10 != 0 {
+        _spu_setReverbAttr(&entry);
+    }
+    if b_clear_reverb_work_area != 0 {
+        SpuClearReverbWorkArea(st()._spu_rev_attr.mode);
+    }
+    if b_r_mode_in_bounds != 0 {
+        _spu_FsetRXX(368, st()._spu_rev_offsetaddr, 1);
+        if b_set_spucnt != 0 {
+            let base = 512 * st()._spu_core;
+            w_rxx(base + 205, r_rxx(base + 205) | 0x80);
+        }
+    }
+    0
+}
+
+/// `SpuSetReverbModeType` (`s_srmt.c`).
+pub unsafe fn SpuSetReverbModeType(mode: i32) -> i32 {
+    let mut v1 = mode;
+    let mut v2 = 0;
+    if (mode & SPU_REV_MODE_CLEAR_WA) != 0 {
+        v1 = mode & !SPU_REV_MODE_CLEAR_WA;
+        v2 = 1;
+    }
+    if v1 >= SPU_REV_MODE_MAX {
+        return -1;
+    }
+    st()._spu_rev_attr.mode = v1;
+    st()._spu_rev_offsetaddr = SpuGetReverbEndAddr().wrapping_sub((8 * rev_workareasize(v1) - 2) as u32);
+    let mut v7: Libspu2ReverbParamEntry = core::mem::zeroed();
+    core::ptr::copy_nonoverlapping(rev_param(v1), &mut v7, 1);
+    v7.flags = 0;
+    match v1 {
+        SPU_REV_MODE_ECHO => {
+            st()._spu_rev_attr.feedback = 127;
+            st()._spu_rev_attr.delay = 127;
+        }
+        SPU_REV_MODE_DELAY => {
+            st()._spu_rev_attr.feedback = 0;
+            st()._spu_rev_attr.delay = 127;
+        }
+        _ => {
+            st()._spu_rev_attr.feedback = 0;
+            st()._spu_rev_attr.delay = 0;
+        }
+    }
+    let base = 512 * st()._spu_core;
+    let v5 = (r_rxx(base + 205) >> 7) & 1;
+    if v5 != 0 {
+        w_rxx(base + 205, r_rxx(base + 205) & !0x80);
+    }
+    let vbase = 20 * st()._spu_core;
+    w_rxx(vbase + 946, 0);
+    w_rxx(vbase + 947, 0);
+    st()._spu_rev_attr.depth.left = 0;
+    st()._spu_rev_attr.depth.right = 0;
+    _spu_setReverbAttr(&v7);
+    if v2 != 0 {
+        SpuClearReverbWorkArea(v1);
+    }
+    _spu_FsetRXX(368, st()._spu_rev_offsetaddr, 1);
+    if v5 != 0 {
+        w_rxx(base + 205, r_rxx(base + 205) | 0x80);
+    }
+    0
 }
