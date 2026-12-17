@@ -13,19 +13,22 @@
 //! DMA3 programming and both interrupt handlers, the core `sceCd*`
 //! API (init/read/seek/stop/pause/break/standby/tray/clock/RI/RM/MV/
 //! status/diskready/gettoc/search-file/stream) and the `cdrom:`
-//! device over a direct ISO9660 walk are ported. Not ported:
+//! device (FSEXT, with the upstream open/read/cache/lseek ops,
+//! `ioctl2`/`devctl` and the host-side path/file cache of
+//! `g_cdvdman_pathtbl`/`CDIOC_FSCACHE*`) are ported. Not ported:
 //! the `CDVD_VARIANT_XOSD`/`CDVD_VARIANT_OSD` paths (excluded:
 //! no ATAPI recording hardware in the homebrew context),
 //! DVD9 seek-time layer adaptation (`sceCdLsnDualChg` in the
 //! read engine — `sceCdReadDvdDualInfo` detection IS ported,
 //! so dual-layer discs report correctly, but parallel-track
-//! seeks across the layer boundary are not adjusted), the
-//! `iomanX` ioctl2/devctl surface of `cdrom:`
-//! (plain IOMAN ops only, plus the `0x10000` ioctl), the host-side
-//! path/file cache (`g_cdvdman_pathtbl`, `CDIOC_FSCACHE*`; reads go
-//! straight to disc), read-retry accounting and decryption
+//! seeks across the layer boundary are not adjusted),
+//! read-retry accounting and decryption
 //! (`sceCdDecSet` is a no-op in the non-DNAS build upstream too),
 //! and `sceCdReadChain`'s chained DMA (sequential reads).
+//! Upstream's `disc_read` return convention (0 after a clean read,
+//! `size` on error or cache hit) is preserved verbatim, as is the
+//! `has_success` initialization that makes its path-cache lookup
+//! unreachable.
 //! Streaming (`sceCdSt*`) runs internally over Read0 instead of
 //! upstream's separate `cdvdstm` backend module (devctl
 //! `cdrom_stm:`); the `cdvdstm` v1.1 export table is registered
@@ -60,11 +63,13 @@ use prussia_iop_kernel::imports::{
     DisableIntr, EnableIntr, FlushDcache, GetThreadId, PollEventFlag, QueryBootMode, QueryIntrContext,
     ReferEventFlagStatus, RegisterIntrHandler, ReleaseIntrHandler, SetAlarm, CancelAlarm, SetEventFlag,
     GetSystemTime, USec2SysClock, WaitEventFlag, iClearEventFlag, iSetEventFlag, SysClock,
+    AllocSysMemory, FreeSysMemory,
 };
-use prussia_iop_kernel::ioman::{IopDevice, IopDeviceOps, IopFile, IoDirent, IoStat, IOP_DT_FS};
+use prussia_iop_kernel::ioman::{IopDevice, IopDeviceOpsX, IopFile, IoxDirent, IoxStat, IOP_DT_FS, IOP_DT_FSEXT};
 use prussia_iop_rt::imports::{
     dmac_ch_get_chcr, dmac_ch_get_madr, dmac_ch_set_bcr, dmac_ch_set_chcr, dmac_ch_set_madr,
-    dmac_get_dpcr, dmac_set_dpcr, CdClock,
+    dmac_get_dpcr, dmac_set_dpcr, CdClock, iomanX_close, iomanX_ioctl2, iomanX_lseek,
+    iomanX_open, iomanX_read, iomanX_remove, iomanX_write,
 };
 use prussia_iop_kernel::imports::RegisterLibraryEntries;
 use prussia_iop_rt::imports::IrxExportTable;
@@ -88,26 +93,34 @@ pub const SCE_CD_STAT_PAUSE: i32 = 0x0A;
 
 /// Disk type (`SCECdNODISC`).
 pub const SCE_CD_NODISC: i32 = 0x00;
-/// Disk type (`SCECdPSCD`).
-pub const SCE_CD_PSCD: i32 = 0x01;
-/// Disk type (`SCECdPSCDDA`).
-pub const SCE_CD_PSCDDA: i32 = 0x02;
-/// Disk type (`SCECdPS2CD`).
-pub const SCE_CD_PS2CD: i32 = 0x03;
-/// Disk type (`SCECdPS2CDDA`).
-pub const SCE_CD_PS2CDDA: i32 = 0x04;
-/// Disk type (`SCECdPS2DVD`).
-pub const SCE_CD_PS2DVD: i32 = 0x05;
 /// Disk type (`SCECdDETCT`).
-pub const SCE_CD_DETCT: i32 = 0x09;
+pub const SCE_CD_DETCT: i32 = 0x01;
 /// Disk type (`SCECdDETCTCD`).
-pub const SCE_CD_DETCTCD: i32 = 0x0A;
+pub const SCE_CD_DETCTCD: i32 = 0x02;
 /// Disk type (`SCECdDETCTDVDS`).
-pub const SCE_CD_DETCTDVDS: i32 = 0x0B;
+pub const SCE_CD_DETCTDVDS: i32 = 0x03;
 /// Disk type (`SCECdDETCTDVDD`).
-pub const SCE_CD_DETCTDVDD: i32 = 0x0C;
+pub const SCE_CD_DETCTDVDD: i32 = 0x04;
+/// Disk type (`SCECdUNKNOWN`).
+pub const SCE_CD_UNKNOWN: i32 = 0x05;
+/// Disk type (`SCECdPSCD`).
+pub const SCE_CD_PSCD: i32 = 0x10;
+/// Disk type (`SCECdPSCDDA`).
+pub const SCE_CD_PSCDDA: i32 = 0x11;
+/// Disk type (`SCECdPS2CD`).
+pub const SCE_CD_PS2CD: i32 = 0x12;
+/// Disk type (`SCECdPS2CDDA`).
+pub const SCE_CD_PS2CDDA: i32 = 0x13;
+/// Disk type (`SCECdPS2DVD`).
+pub const SCE_CD_PS2DVD: i32 = 0x14;
+/// Disk type (`SCECdDVDVR`).
+pub const SCE_CD_DVDVR: i32 = 0xFC;
 /// Disk type (`SCECdCDDA`).
 pub const SCE_CD_CDDA: i32 = 0xFD;
+/// Disk type (`SCECdDVDV`).
+pub const SCE_CD_DVDV: i32 = 0xFE;
+/// Disk type (`SCECdIllegalMedia`).
+pub const SCE_CD_ILLEGAL_MEDIA: i32 = 0xFF;
 
 /// Error (`SCECdErNO`).
 pub const SCE_CD_ER_NO: i32 = 0x00;
@@ -151,6 +164,35 @@ const WEF_OR: i32 = 1;
 const WEF_CLEAR: i32 = 0x10;
 /// `KE_EVF_COND` (PollEventFlag condition met).
 const KE_EVF_COND: i32 = 0x03;
+
+// iop errno.h values used by the `cdrom:` device.
+const EPERM_: i32 = 1;
+const ENOENT_: i32 = 2;
+const EIO_: i32 = 5;
+const ENOMEM_: i32 = 12;
+const EBUSY_: i32 = 16;
+const ENODEV_: i32 = 19;
+const EINVAL_: i32 = 22;
+const EMFILE_: i32 = 24;
+const ECOMM_: i32 = 70;
+
+// `sceCdRMode` spin controls (`libcdvd-common.h`).
+const SCE_CD_SPIN_STM: i32 = 0;
+const SCE_CD_SPIN_NOM: i32 = 1;
+const SCE_CD_SPIN_X1: i32 = 2;
+const SCE_CD_SPIN_X2: i32 = 3;
+const SCE_CD_SPIN_X4: i32 = 4;
+const SCE_CD_SPIN_X12: i32 = 5;
+const SCE_CD_SPIN_MX: i32 = 20;
+
+// `sys/fcntl.h` open flags.
+const O_RDONLY: i32 = 0x0001;
+const O_RDWR: i32 = 0x0003;
+const O_CREAT: i32 = 0x0200;
+const O_TRUNC: i32 = 0x0400;
+
+/// `PIOCALLOC` (`hdd-ioctl.h`): preallocate space for the cache file.
+const PIOCALLOC: i32 = 0x7001;
 
 /// `sceCdRMode` (`libcdvd-common.h`), 4 bytes.
 #[repr(C)]
@@ -245,35 +287,70 @@ const DMA3_EMPTY: Dma3Param = Dma3Param {
     msectors: 0,
 };
 
-/// One `cdrom:` open-file slot (simplified `cdvdman_fhinfo_t`: no
-/// cluster cache, direct sector reads).
+/// One `cdrom:` open-file slot (`cdvdman_fhinfo_t`, `cdvdman.c`).
 struct FhInfo {
-    in_use: bool,
-    is_dir: bool,
-    lsn: u32,
-    size: u32,
-    pos: u32,
-    dir_index: u32,
-    sect_lsn: u32,
-    sect_valid: bool,
-    sect: [u8; 2048],
+    m_file_lsn: u32,
+    m_read_pos: u32,
+    m_file_size: u32,
+    m_filemode: u32,
+    m_fd_flags: i32,
+    m_fd_layer: i32,
+    m_cache_file_fd: i32,
+    m_fd_rcvbuf: *mut u8,
+    m_fd_rbsize: u32,
+    m_max_cluster: *mut c_void,
+    m_sector_count_total: i32,
+    m_cluster_cur: i32,
 }
 
 impl FhInfo {
     const fn new() -> Self {
         Self {
-            in_use: false,
-            is_dir: false,
-            lsn: 0,
-            size: 0,
-            pos: 0,
-            dir_index: 0,
-            sect_lsn: 0,
-            sect_valid: false,
-            sect: [0; 2048],
+            m_file_lsn: 0,
+            m_read_pos: 0,
+            m_file_size: 0,
+            m_filemode: 0,
+            m_fd_flags: 0,
+            m_fd_layer: 0,
+            m_cache_file_fd: -1,
+            m_fd_rcvbuf: core::ptr::null_mut(),
+            m_fd_rbsize: 0,
+            m_max_cluster: core::ptr::null_mut(),
+            m_sector_count_total: 0,
+            m_cluster_cur: -1,
         }
     }
 }
+
+/// `cdvdman_pathtbl_t` (`cdvdman.c`): one cached path-table block.
+#[derive(Clone, Copy)]
+struct PathtblEntry {
+    m_cache_path_sz: i32,
+    m_lsn: i32,
+    m_nsec: u32,
+    m_layer: i32,
+    m_cache_hit_count: u32,
+}
+
+const PATHTBL_EMPTY: PathtblEntry = PathtblEntry {
+    m_cache_path_sz: 0,
+    m_lsn: 0,
+    m_nsec: 0,
+    m_layer: 0,
+    m_cache_hit_count: 0,
+};
+
+/// Default `g_cdvdman_cache_name` ("host0:").
+const CACHE_NAME_HOST0: [u8; 256] = {
+    let mut n = [0u8; 256];
+    n[0] = b'h';
+    n[1] = b'o';
+    n[2] = b's';
+    n[3] = b't';
+    n[4] = b'0';
+    n[5] = b':';
+    n
+};
 
 /// `cdvdman_dirtbl_entry_t` (`cdvdman.c`).
 #[derive(Clone, Copy)]
@@ -362,11 +439,7 @@ struct Inner {
     scmd_sd_len: u8,
     scmd_rd_len: u8,
     scmd_cmd: u8,
-    fh: [FhInfo; 8],
-    iso_sect: [u8; 2048],
-    iso_sect_lsn: i32,
-    root_extent: u32,
-    root_size: u32,
+    fh: [FhInfo; 16],
     /// Cached system time for DNAS `cdvdman_readID` (upstream
     /// `g_readid_systemtime`); zero until first use.
     readid_time: SysClock,
@@ -383,6 +456,25 @@ struct Inner {
     filetbl: [FiletblEntry; 64],
     chmedia: i32,
     chflags: [i32; 4],
+    /// Host-side path cache (`g_cdvdman_pathtbl` and bookkeeping).
+    pathtbl: *mut PathtblEntry,
+    pathtblsize: u32,
+    cache_count: u32,
+    cache_table: u32,
+    cache_path_size: i32,
+    cache_path_fd: i32,
+    pathtblflag: bool,
+    /// `g_cdvdman_cache_name` (default "host0:") and sector size.
+    cache_name: [u8; 256],
+    cache_sector_count: i32,
+    /// Read-cache bookkeeping (`g_cdvdman_iocache` etc.).
+    iocache: i32,
+    lcn_offset: u32,
+    numbytes_offset: u32,
+    srchspd: i32,
+    trycnt: i32,
+    /// Stream read error (`g_cdvdman_strmerr`).
+    strmerr: i32,
     /// Cached dual-layer state: opo/para (0/1/2), -1 = unchecked.
     dual_opo: i32,
     /// Cached layer-1 LSN from the TOC.
@@ -460,11 +552,15 @@ static mut DATA: Inner = Inner {
         FhInfo::new(),
         FhInfo::new(),
         FhInfo::new(),
+        FhInfo::new(),
+        FhInfo::new(),
+        FhInfo::new(),
+        FhInfo::new(),
+        FhInfo::new(),
+        FhInfo::new(),
+        FhInfo::new(),
+        FhInfo::new(),
     ],
-    iso_sect: [0; 2048],
-    iso_sect_lsn: -1,
-    root_extent: 0,
-    root_size: 0,
     readid_time: SysClock { lo: 0, hi: 0 },
     ptoc: [0; 520],
     fs_cdsec: 0,
@@ -476,6 +572,21 @@ static mut DATA: Inner = Inner {
     filetbl: [FILETBL_EMPTY; 64],
     chmedia: 0,
     chflags: [1, 1, 1, 1],
+    pathtbl: core::ptr::null_mut(),
+    pathtblsize: 0,
+    cache_count: 0,
+    cache_table: 0,
+    cache_path_size: 0,
+    cache_path_fd: -1,
+    pathtblflag: false,
+    cache_name: CACHE_NAME_HOST0,
+    cache_sector_count: 1,
+    iocache: 0,
+    lcn_offset: 0,
+    numbytes_offset: 0,
+    srchspd: 0,
+    trycnt: -1,
+    strmerr: 0,
     dual_opo: -1,
     dual_layer1: 0,
 };
@@ -1533,6 +1644,8 @@ pub extern "C" fn sceCdDecSet(enable_xor: u8, enable_shift: u8, shiftval: u8) ->
 const SCE_CD_ER_CUD: u32 = 0x14;
 /// `SCECdErREADCF` (error setting command).
 const SCE_CD_ER_READCF: u32 = 0xFD;
+/// `SCECdErREADCFR` (read command issue failure).
+const SCE_CD_ER_READCFR: i32 = 0xFE;
 /// `SCECdStatSpin`.
 const SCE_CD_STAT_SPIN: i32 = 2;
 /// ROM ID base (`read_id_from_rom` source at 0xBFBF0000).
@@ -1968,7 +2081,7 @@ pub extern "C" fn sceCdStPause() -> i32 {
     unsafe {
         (*data()).st_paused = true;
     }
-    0
+    1
 }
 
 /// `sceCdStResume`.
@@ -1977,7 +2090,7 @@ pub extern "C" fn sceCdStResume() -> i32 {
     unsafe {
         (*data()).st_paused = false;
     }
-    0
+    1
 }
 
 /// `sceCdStStat`.
@@ -2018,7 +2131,7 @@ pub extern "C" fn sceCdStRead(sectors: u32, buffer: *mut u32, mode: u32, error: 
             (*d).st_lsn = (*d).st_lsn.wrapping_add(sectors);
             *error = 0;
             let _ = mode;
-            return 1;
+            return sectors as i32;
         }
         *error = 1;
     }
@@ -2110,27 +2223,138 @@ pub extern "C" fn sceCdSC(code: i32, param: *mut i32) -> i32 {
 
 // --- disc_read + ISO9660 walk (simplified CD_newmedia/CD_cachefile) ---
 
-/// Read `size` bytes at sector `loc` into `buffer` (2048-byte
-/// sectors); 1 on success. Single-layer only (upstream devolves to
-/// the layer-1 offset for DVD9).
+/// `disc_read` (`cdvdman.c`): sector read with the optional path-table
+/// cache.
+///
+/// Upstream quirks preserved verbatim: `has_success` starts at 1 (so
+/// the cache lookup block is dead unless that changes), and the
+/// function returns `size` on a cache hit or on a read error, 0 after
+/// a clean read. Callers (`CD_newmedia`/`CD_cachefile`) test it
+/// against 1, exactly like upstream.
 #[inline(never)]
-fn disc_read(size: i32, loc: i32, buffer: *mut c_void, _layer: i32) -> i32 {
-    if size <= 0 || loc < 0 {
-        return 0;
+fn disc_read(size: i32, loc: i32, buffer: *mut c_void, layer: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut f = false;
+        let mut rmode = CdRMode {
+            trycount: 16,
+            spindlctrl: 0,
+            datapattern: 0,
+            pad: 0,
+        };
+        if cdvdman_l0check(layer) {
+            (*d).srchspd = 0;
+        }
+        match (*d).srchspd {
+            SCE_CD_SPIN_X1 | SCE_CD_SPIN_X2 | SCE_CD_SPIN_X4 => {
+                rmode.spindlctrl = (*d).srchspd as u8
+            }
+            SCE_CD_SPIN_STM | SCE_CD_SPIN_NOM => rmode.spindlctrl = ((*d).srchspd != 0) as u8,
+            _ => rmode.spindlctrl = SCE_CD_SPIN_NOM as u8,
+        }
+        rmode.datapattern = 0;
+        let mut has_success = true;
+        if !(*d).pathtblflag {
+            has_success = true;
+        }
+        if !has_success {
+            let pathcachecnt = if (*d).cache_count < (*d).pathtblsize {
+                (*d).cache_count
+            } else {
+                (*d).pathtblsize
+            };
+            let mut i = 0u32;
+            while i < pathcachecnt {
+                let e = (*d).pathtbl.add(i as usize);
+                if (*e).m_lsn == loc && (*e).m_nsec == size as u32 && (*e).m_layer == layer {
+                    break;
+                }
+                i += 1;
+            }
+            if i != pathcachecnt {
+                let e = (*d).pathtbl.add(i as usize);
+                if iomanX_lseek((*d).cache_path_fd, (*e).m_cache_path_sz, 0) >= 0 {
+                    iomanX_read((*d).cache_path_fd, buffer, size << 11);
+                    f = true;
+                    (*e).m_cache_hit_count += 1;
+                }
+                has_success = true;
+            }
+            if !has_success {
+                if sceCdRE(loc as u32, size as u32, buffer, &mut rmode) == 0 {
+                    return 0;
+                }
+                sceCdSync(3);
+            }
+        }
+        if !has_success && sceCdGetError() != SCE_CD_ER_NO {
+            let cache_path_sz;
+            if (*d).cache_count >= (*d).pathtblsize {
+                (*d).cache_table += 1;
+                if (*d).cache_table >= (*d).pathtblsize {
+                    (*d).cache_table = 0;
+                }
+                let mut cachetblo1 = (*d).cache_table;
+                let mut cacheblo2 = cachetblo1;
+                let mut i = 0u32;
+                while i < (*d).cache_count {
+                    if cacheblo2 >= (*d).pathtblsize {
+                        cacheblo2 = 0;
+                    }
+                    let a = (*d).pathtbl.add(cacheblo2 as usize);
+                    let b = (*d).pathtbl.add(cachetblo1 as usize);
+                    if (*a).m_nsec >= size as u32 && (*a).m_cache_hit_count < (*b).m_cache_hit_count {
+                        cachetblo1 = cacheblo2;
+                    }
+                    cacheblo2 += 1;
+                    i += 1;
+                }
+                cache_path_sz = (*d).pathtbl.add(cachetblo1 as usize).read().m_cache_path_sz;
+                (*d).cache_table = cachetblo1;
+            } else {
+                cache_path_sz = (*d).cache_path_size;
+                (*d).cache_table = (*d).cache_count;
+                (*d).cache_count += 1;
+            }
+            if iomanX_lseek((*d).cache_path_fd, cache_path_sz, 0) >= 0 {
+                let res = iomanX_write((*d).cache_path_fd, buffer, size << 11);
+                if res == size << 11 {
+                    f = true;
+                    let e = (*d).pathtbl.add((*d).cache_table as usize);
+                    (*e).m_cache_path_sz = cache_path_sz;
+                    (*e).m_lsn = loc;
+                    (*e).m_nsec = size as u32;
+                    (*e).m_layer = layer;
+                    (*e).m_cache_hit_count = 0;
+                    (*d).cache_path_size += if (*d).cache_count < (*d).pathtblsize {
+                        res
+                    } else {
+                        0
+                    };
+                } else {
+                    let e = (*d).pathtbl.add((*d).cache_table as usize);
+                    (*e).m_cache_hit_count = 0;
+                    (*e).m_layer = 0;
+                    (*e).m_nsec = 0;
+                    (*e).m_lsn = 0;
+                }
+            }
+            has_success = true;
+        }
+        if has_success {
+            if f {
+                return size;
+            }
+            if sceCdRE(loc as u32, size as u32, buffer, &mut rmode) == 0 {
+                return 0;
+            }
+            sceCdSync(3);
+            if sceCdGetError() != SCE_CD_ER_NO {
+                return size;
+            }
+        }
+        0
     }
-    let mut mode = CdRMode {
-        trycount: 0,
-        spindlctrl: 1,
-        datapattern: 0,
-        pad: 0,
-    };
-    let sectors = ((size as u32) + 2047) / 2048;
-    if sceCdRead0(loc as u32, sectors, buffer, &mut mode, 0, core::ptr::null_mut()) == 0 {
-        return 0;
-    }
-    sceCdSync(0);
-    sceCdSync(3);
-    1
 }
 
 /// Little-endian 32-bit from a 4-byte buffer (no alignment needs).
@@ -2144,211 +2368,10 @@ fn rd_le32(p: *const u8) -> u32 {
     }
 }
 
-/// Both-endian extent from an ISO9660 dirent (LE half).
-#[inline(always)]
-fn iso_extent(p: *const u8) -> u32 {
-    rd_le32(p)
-}
-/// Both-endian size from an ISO9660 dirent (LE half).
-#[inline(always)]
-fn iso_size(p: *const u8) -> u32 {
-    rd_le32(p)
-}
-
-/// Load the PVD root directory record; 1 on success.
-#[inline(never)]
-fn iso_load_root() -> i32 {
-    unsafe {
-        let d = data();
-        let mut sect = [0u8; 2048];
-        if disc_read(2048, 16, sect.as_mut_ptr() as *mut c_void, 0) == 0 {
-            return 0;
-        }
-        if sect[1] != b'C' || sect[2] != b'D' || sect[3] != b'0' || sect[4] != b'0' || sect[5] != b'1' {
-            return 0;
-        }
-        let root = sect.as_ptr().add(156);
-        (*d).root_extent = iso_extent(root.add(2));
-        (*d).root_size = iso_size(root.add(10));
-    }
-    1
-}
-
-/// One ISO dirent result.
-struct IsoEnt {
-    file: CdlFile,
-    is_dir: bool,
-    extent: u32,
-    size: u32,
-}
-
-/// Fill a `CdlFile` (and extents) from a dirent at `rec`.
-#[inline(never)]
-fn iso_fill(rec: *const u8, out_file: bool, ent: &mut IsoEnt) {
-    unsafe {
-        let name_len = *rec.add(32) as usize;
-        ent.extent = iso_extent(rec.add(2));
-        ent.size = iso_size(rec.add(10));
-        ent.is_dir = *rec.add(25) & 2 != 0;
-        if out_file {
-            ent.file.lsn = ent.extent;
-            ent.file.size = ent.size;
-            let year = (*rec.add(18) as u32) + 1900;
-            ent.file.date = [
-                0,
-                *rec.add(23),
-                *rec.add(22),
-                *rec.add(21),
-                *rec.add(20),
-                *rec.add(19),
-                (year & 0xFF) as u8,
-                (year >> 8) as u8,
-            ];
-            let n = name_len.min(15);
-            core::ptr::copy_nonoverlapping(rec.add(33), ent.file.name.as_mut_ptr(), n);
-            ent.file.name[n] = 0;
-            // strip ";version" and a trailing '.' like upstream naming
-            let mut k = 0usize;
-            while k < n {
-                let c = ent.file.name[k];
-                if c == b';' {
-                    ent.file.name[k] = 0;
-                    break;
-                }
-                k += 1;
-            }
-            let mut k = 0usize;
-            let mut last = 0usize;
-            while k < 16 && ent.file.name[k] != 0 {
-                last = k;
-                k += 1;
-            }
-            if k > 0 && ent.file.name[last] == b'.' {
-                ent.file.name[last] = 0;
-            }
-        }
-    }
-}
-
-/// Find `seg` (NUL-terminated, at most 12 significant chars) in the
-/// directory at (`extent`, `size`); on hit fill `ent`. Name compare
-/// is `strncmp(..., 12)` upstream; we compare the segment bytes
-/// against the dirent name (also stripped of `;ver`).
-#[inline(never)]
-fn iso_find_in_dir(extent: u32, size: u32, seg: *const u8, seg_len: usize, ent: &mut IsoEnt) -> i32 {
-    unsafe {
-        let d = data();
-        let mut offset: u32 = 0;
-        let sect_ptr = (*d).iso_sect.as_mut_ptr();
-        while offset < size {
-            let lsn = extent + offset / 2048;
-            if (*d).iso_sect_lsn != lsn as i32 {
-                if disc_read(2048, lsn as i32, sect_ptr as *mut c_void, 0) == 0 {
-                    return 0;
-                }
-                (*d).iso_sect_lsn = lsn as i32;
-            }
-            let in_sect = (offset % 2048) as usize;
-            let rec = sect_ptr.add(in_sect);
-            let reclen = *rec as u32;
-            if reclen == 0 {
-                offset += 2048 - (offset % 2048);
-                continue;
-            }
-            if reclen < 33 {
-                return 0;
-            }
-            let name_len = *rec.add(32) as usize;
-            if name_len == seg_len {
-                let dname = rec.add(33);
-                let mut same = true;
-                let mut k = 0;
-                while k < seg_len {
-                    if *dname.add(k) != *seg.add(k) {
-                        same = false;
-                        break;
-                    }
-                    k += 1;
-                }
-                if same {
-                    iso_fill(rec, true, ent);
-                    return 1;
-                }
-            }
-            offset += reclen;
-        }
-    }
-    0
-}
-
-/// Resolve a `\`-prefixed path to a file entry (upstream
-/// `CdSearchFileInner`). Depth is capped at 8 like upstream.
-#[inline(never)]
-fn iso_search_file(fp: *mut CdlFile, name: *const u8) -> i32 {
-    unsafe {
-        let d = data();
-        if iso_load_root() == 0 {
-            return 0;
-        }
-        if *name != b'\\' {
-            return 0;
-        }
-        let mut extent = (*d).root_extent;
-        let mut size = (*d).root_size;
-        let mut seg_buf = [0u8; 32];
-        let mut depth = 0;
-        let mut i = 1usize; // skip leading backslash
-        let mut last_seg = [0u8; 32];
-        let mut last_len = 0usize;
-        loop {
-            // collect one segment
-            let mut len = 0usize;
-            while *name.add(i + len) != 0 && *name.add(i + len) != b'\\' {
-                if len < 31 {
-                    seg_buf[len] = *name.add(i + len);
-                }
-                len += 1;
-            }
-            if len == 0 {
-                break;
-            }
-            last_seg[..len.min(32)].copy_from_slice(&seg_buf[..len.min(32)]);
-            last_len = len;
-            depth += 1;
-            if depth > 8 {
-                return 0;
-            }
-            let is_last = *name.add(i + len) == 0;
-            let mut ent = IsoEnt {
-                file: CdlFile::default(),
-                is_dir: false,
-                extent: 0,
-                size: 0,
-            };
-            if iso_find_in_dir(extent, size, seg_buf.as_ptr(), len.min(31), &mut ent) == 0 {
-                return 0;
-            }
-            if is_last {
-                *fp = ent.file;
-                return 1;
-            }
-            if !ent.is_dir {
-                return 0;
-            }
-            extent = ent.extent;
-            size = ent.size;
-            i += len + 1;
-        }
-        let _ = last_seg;
-        let _ = last_len;
-    }
-    0
-}
-
-/// `sceCdSearchFile`.
+/// `sceCdSearchFile` (`cdvdman.c`): layer 0 search.
 #[no_mangle]
 pub extern "C" fn sceCdSearchFile(file: *mut CdlFile, name: *const u8) -> i32 {
-    iso_search_file(file, name)
+    sceCdLayerSearchFile(file, name, 0)
 }
 
 /// `sceCdLayerSearchFile` (`cdvdman.c`): resolve through the path table.
@@ -2597,6 +2620,173 @@ unsafe fn str_neq(a: *const u8, b: *const u8, n: usize) -> bool {
     true
 }
 
+/// `strlen` (`sysclib`).
+unsafe fn c_strlen(p: *const u8) -> usize {
+    let mut n = 0usize;
+    while *p.add(n) != 0 {
+        n += 1;
+    }
+    n
+}
+
+/// `strcpy` (`sysclib`).
+unsafe fn c_strcpy(dst: *mut u8, src: *const u8) -> *mut u8 {
+    let mut i = 0usize;
+    loop {
+        let c = *src.add(i);
+        *dst.add(i) = c;
+        if c == 0 {
+            return dst;
+        }
+        i += 1;
+    }
+}
+
+/// `strcat` (`sysclib`).
+unsafe fn c_strcat(dst: *mut u8, src: *const u8) {
+    c_strcpy(dst.add(c_strlen(dst)), src);
+}
+
+/// `strncpy` (`sysclib`).
+unsafe fn c_strncpy(dst: *mut u8, src: *const u8, n: usize) {
+    let mut i = 0usize;
+    while i < n {
+        let c = *src.add(i);
+        *dst.add(i) = c;
+        if c == 0 {
+            return;
+        }
+        i += 1;
+    }
+}
+
+/// `strcmp` (`sysclib`).
+unsafe fn c_strcmp(a: *const u8, b: *const u8) -> i32 {
+    let mut i = 0usize;
+    loop {
+        let ca = *a.add(i);
+        let cb = *b.add(i);
+        if ca != cb || ca == 0 {
+            return ca as i32 - cb as i32;
+        }
+        i += 1;
+    }
+}
+
+/// `strncmp` (`sysclib`).
+unsafe fn c_strncmp(a: *const u8, b: *const u8, n: usize) -> i32 {
+    let mut i = 0usize;
+    while i < n {
+        let ca = *a.add(i);
+        let cb = *b.add(i);
+        if ca != cb || ca == 0 {
+            return ca as i32 - cb as i32;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// `strtol` (`sysclib`), base 0/10/16/8.
+unsafe fn c_strtol(mut p: *const u8, base_in: i32) -> i32 {
+    while *p == b' ' || *p == b'\t' {
+        p = p.add(1);
+    }
+    let mut neg = false;
+    if *p == b'-' {
+        neg = true;
+        p = p.add(1);
+    } else if *p == b'+' {
+        p = p.add(1);
+    }
+    let mut base = base_in;
+    if base == 0 {
+        if *p == b'0' {
+            if *p.add(1) == b'x' || *p.add(1) == b'X' {
+                base = 16;
+                p = p.add(2);
+            } else {
+                base = 8;
+            }
+        } else {
+            base = 10;
+        }
+    }
+    let mut v: i32 = 0;
+    loop {
+        let c = *p;
+        let d = if c.is_ascii_digit() {
+            (c - b'0') as i32
+        } else if c.is_ascii_uppercase() {
+            (c - b'A') as i32 + 10
+        } else if c.is_ascii_lowercase() {
+            (c - b'a') as i32 + 10
+        } else {
+            break;
+        };
+        if d >= base {
+            break;
+        }
+        v = v.wrapping_mul(base).wrapping_add(d);
+        p = p.add(1);
+    }
+    if neg {
+        -v
+    } else {
+        v
+    }
+}
+
+/// Append an `i32` as decimal text at `p`, returning the new end.
+unsafe fn push_i32(p: *mut u8, mut v: i32) -> *mut u8 {
+    let mut tmp = [0u8; 12];
+    let mut n = 0usize;
+    let neg = v < 0;
+    let mut u = if neg { (v as u32).wrapping_neg() } else { v as u32 };
+    loop {
+        tmp[n] = b'0' + (u % 10) as u8;
+        n += 1;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    let mut out = p;
+    if neg {
+        *out = b'-';
+        out = out.add(1);
+    }
+    while n > 0 {
+        n -= 1;
+        *out = tmp[n];
+        out = out.add(1);
+    }
+    let _ = &mut v;
+    *out = 0;
+    out
+}
+
+/// `sprintf(cache_filename, "%sCache_%d_%d_%d_%d", prefix, a, b, c, e)`.
+unsafe fn cache_filename(out: *mut u8, prefix: *const u8, vals: [i32; 4]) {
+    let mut p = c_strcpy(out, prefix);
+    let suffix = b"Cache_";
+    let mut i = 0usize;
+    while suffix[i] != 0 {
+        *p = suffix[i];
+        p = p.add(1);
+        i += 1;
+    }
+    let mut k = 0usize;
+    while k < 4 {
+        p = push_i32(p, vals[k]);
+        if k != 3 {
+            *p = b'_';
+            p = p.add(1);
+        }
+        k += 1;
+    }
+}
+
 /// `cdvdman_cmpname` (`cdvdman.c`).
 fn cdvdman_cmpname(p: *const u8, q: *const u8) -> i32 {
     unsafe { (!str_neq(p, q, 12)) as i32 }
@@ -2675,6 +2865,73 @@ fn cdvdman_mediactl(code: i32) -> i32 {
     }
 }
 
+/// `cdvdman_devready` (`cdvdman.c`): wait up to ~1 s for the drive.
+fn cdvdman_devready() -> i32 {
+    unsafe {
+        let d = data();
+        let mut i = 0;
+        while i < 100 {
+            if sceCdStatus() & SCE_CD_STAT_SHELL_OPEN != 0 {
+                (*d).iocache = 0;
+                return -EIO_;
+            }
+            if sceCdDiskReady(8) & 0xC0 == 0x40 && (*d).read2_flag == 0 && (*d).ee_rpc_fno == 0 {
+                return 1;
+            }
+            v_delay(10000);
+            i += 1;
+        }
+        -EBUSY_
+    }
+}
+
+/// `cdvdman_l0check` (`cdvdman.c`): layer-0 read with dual-layer
+/// emulation or a PTP/OTP disc. Our port has no `m_dual_layer_emulation`
+/// flag; `dual_opo` carries `m_opo_or_para` (-1 unknown, 0 parallel,
+/// 1 PTP, 2 OTP).
+fn cdvdman_l0check(layer: i32) -> bool {
+    unsafe { layer == 0 && ((*data()).dual_opo == 1 || (*data()).dual_opo == 2) }
+}
+
+/// `cdvdman_iormode` (`cdvdman.c`): fill a read mode from a file mode.
+fn cdvdman_iormode(rmode: &mut CdRMode, fmode: i32, layer: i32) {
+    unsafe {
+        let d = data();
+        rmode.datapattern = 0; // SCECdSecS2048
+        rmode.trycount = if (*d).trycnt == -1 {
+            16
+        } else {
+            (*d).trycnt as u8
+        };
+        if cdvdman_l0check(layer) {
+            if (*d).spinnom == -1 {
+                rmode.spindlctrl = if fmode == SCE_CD_SPIN_X1 || fmode == SCE_CD_SPIN_MX {
+                    fmode as u8
+                } else {
+                    SCE_CD_SPIN_STM as u8
+                };
+                return;
+            }
+            if fmode != SCE_CD_SPIN_X1 && fmode != SCE_CD_SPIN_MX {
+                rmode.spindlctrl = SCE_CD_SPIN_STM as u8;
+                return;
+            }
+            rmode.spindlctrl = (*d).spinnom as u8;
+        } else if (*d).spinnom == -1 {
+            rmode.spindlctrl = match fmode {
+                SCE_CD_SPIN_STM => SCE_CD_SPIN_STM,
+                SCE_CD_SPIN_NOM => SCE_CD_SPIN_NOM,
+                SCE_CD_SPIN_X1 => SCE_CD_SPIN_X1,
+                SCE_CD_SPIN_X2 => SCE_CD_SPIN_X2,
+                SCE_CD_SPIN_X4 => SCE_CD_SPIN_X4,
+                SCE_CD_SPIN_X12 => SCE_CD_SPIN_X12,
+                SCE_CD_SPIN_MX => SCE_CD_SPIN_MX,
+                _ => SCE_CD_SPIN_NOM,
+            } as u8;
+        }
+    }
+}
+
 /// `CD_newmedia` (`cdvdman.c`): load the ISO9660 path table.
 ///
 /// Deviation: the path-table cache reset (`g_cdvdman_pathtbl` and the
@@ -2685,11 +2942,10 @@ fn CD_newmedia(arg: i32) -> i32 {
         let d = data();
         let disk_type = sceCdGetDiskType();
 
-        (*d).fs_layer = arg;
         match disk_type {
-            SCE_CD_PSCD | SCE_CD_PSCDDA | SCE_CD_PS2CD | SCE_CD_PS2CDDA | SCE_CD_PS2DVD => {}
+            SCE_CD_PSCD | SCE_CD_PSCDDA | SCE_CD_PS2CD | SCE_CD_PS2CDDA | SCE_CD_PS2DVD
+            | SCE_CD_DVDVR | SCE_CD_DVDV | SCE_CD_ILLEGAL_MEDIA => {}
             _ => {
-                
                 return 0;
             }
         }
@@ -2710,11 +2966,25 @@ fn CD_newmedia(arg: i32) -> i32 {
             arg,
         ) != 1
         {
-            
             return 0;
         }
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        let mut i = 0u32;
+        while i < (*d).pathtblsize {
+            let e = (*d).pathtbl.add(i as usize);
+            (*e).m_cache_hit_count = 0;
+            (*e).m_layer = 0;
+            (*e).m_nsec = 0;
+            (*e).m_lsn = 0;
+            (*e).m_cache_path_sz = 0;
+            i += 1;
+        }
+        (*d).cache_count = 0;
+        (*d).cache_table = 0;
+        (*d).cache_path_size = 0;
+        CpuResumeIntr(state);
         if !str_neq((*d).fs_rbuf.as_ptr().add(1), b"CD001".as_ptr(), 5) {
-            
             return 0;
         }
         let ptsector: u32 = match disk_type {
@@ -2730,7 +3000,6 @@ fn CD_newmedia(arg: i32) -> i32 {
             arg,
         ) != 1
         {
-            
             return 0;
         }
         let mut i = 0usize;
@@ -2762,6 +3031,12 @@ fn CD_cachefile(dsec: i32, layer: i32) -> i32 {
         let d = data();
         if dsec == (*d).fs_cdsec {
             return 1;
+        }
+        // Unofficial: bounds check (upstream indexes g_cdvdman_dirtbl
+        // with dsec - 1 unchecked).
+        if dsec < 1 || dsec as usize > (*d).dirtbl.len() {
+            (*d).fs_cdsec = 0;
+            return 0;
         }
         let loc = (*d).dirtbl[(dsec - 1) as usize].m_extent
             + if layer != 0 { (*d).fs_base2 as i32 } else { 0 };
@@ -2800,7 +3075,12 @@ fn CD_cachefile(dsec: i32, layer: i32) -> i32 {
                     (*ent).m_file_struct.name[2] = 0;
                 }
                 _ => {
-                    let name_len = *dirent.add(32) as usize;
+                    // Unofficial: clamp to the 16-byte name (upstream
+                    // copies name_len bytes unchecked).
+                    let mut name_len = *dirent.add(32) as usize;
+                    if name_len > 15 {
+                        name_len = 15;
+                    }
                     core::ptr::copy_nonoverlapping(dirent.add(33), (*ent).m_file_struct.name.as_mut_ptr(), name_len);
                     (*ent).m_file_struct.name[name_len] = 0;
                 }
@@ -2814,6 +3094,47 @@ fn CD_cachefile(dsec: i32, layer: i32) -> i32 {
             (*d).filetbl[i].m_file_struct.name[0] = 0;
         }
         1
+    }
+}
+
+/// `sceCdSearchDir` (`cdvdman.c`).
+fn sceCdSearchDir(dirname: *mut u8, layer: i32) -> i32 {
+    unsafe {
+        let mut fp = CdlFile::default();
+        if sceCdLayerSearchFile(&mut fp, dirname, layer) != 0 {
+            (*data()).fs_cdsec
+        } else {
+            SCE_CD_ER_READCFR
+        }
+    }
+}
+
+/// `sceCdReadDir` (`cdvdman.c`): directory entry `index` of the directory
+/// starting at sector `dsec`.
+fn sceCdReadDir(fp: *mut CdlFile, dsec: i32, index: i32, layer: i32) -> i32 {
+    unsafe {
+        let d = data();
+        if (*d).fs_cdsec != dsec || (*d).fs_layer != layer {
+            if (*d).fs_layer != layer {
+                if CD_newmedia(layer) == 0 {
+                    return -ENOENT_;
+                }
+                (*d).fs_cache = 1;
+            }
+            if CD_cachefile(dsec, layer) == 0 {
+                return -ENOENT_;
+            }
+        }
+        // Unofficial: bounds check (upstream indexes the table directly).
+        if index < 0 || index >= (*d).filetbl.len() as i32 {
+            return 0;
+        }
+        let ent = (*d).filetbl.as_ptr().add(index as usize);
+        if (*ent).m_file_struct.name[0] != 0 {
+            *fp = (*ent).m_file_struct;
+            return 1;
+        }
+        0
     }
 }
 
@@ -2845,7 +3166,9 @@ fn CdSearchFileInner(fp: *mut FiletblEntry, name: *const u8, layer: i32) -> i32 
         let mut i: i32 = 0;
         while i < 8 && *name.offset(i as isize) != 0 {
             j = 0;
-            while *name.offset(i as isize + j as isize) != b'\\' {
+            // Unofficial: cap the segment at name_buf's size (upstream
+            // copies until a backslash with no bound).
+            while j < 31 && *name.offset(i as isize + j as isize) != b'\\' {
                 name_buf[j] = *name.offset(i as isize + j as isize);
                 j += 1;
             }
@@ -2892,306 +3215,493 @@ fn CdSearchFileInner(fp: *mut FiletblEntry, name: *const u8, layer: i32) -> i32 
     }
 }
 
-/// NUL-terminated C string as `&str` (ASCII data only).
-unsafe fn cstr(p: *const u8) -> &'static str {
-    let mut n = 0usize;
-    while *p.add(n) != 0 {
-        n += 1;
-    }
-    core::str::from_utf8_unchecked(core::slice::from_raw_parts(p, n))
-}
+// --- `cdrom:` device (upstream cdrom_* ops over the path-table cache) ---
 
-// --- `cdrom:` device (upstream cdrom_* ops, direct ISO walk) ---
+/// `FIO_S_IFDIR`.
+const FIO_S_IFDIR_C: u32 = 0x1000;
+/// `FIO_S_IFREG`.
+const FIO_S_IFREG_C: u32 = 0x2000;
+/// `FIO_S_IRUSR`.
+const FIO_S_IRUSR_C: u32 = 0x0100;
+/// `FIO_S_IXUSR`.
+const FIO_S_IXUSR_C: u32 = 0x0040;
+/// `FIO_S_IRGRP`.
+const FIO_S_IRGRP_C: u32 = 0x0020;
+/// `FIO_S_IXGRP`.
+const FIO_S_IXGRP_C: u32 = 0x0008;
+/// `FIO_S_IROTH`.
+const FIO_S_IROTH_C: u32 = 0x0004;
+/// `FIO_S_IXOTH`.
+const FIO_S_IXOTH_C: u32 = 0x0001;
 
-/// `FIO_S_IFDIR`/`FIO_S_IFREG` mode bits with rwx owner/group/other.
-const FIO_S_IFDIR_M: u32 = 0x1000;
-/// regular file bit.
-const FIO_S_IFREG_M: u32 = 0x2000;
+/// `STMNBLK` (`libcdvd-common.h`): non-blocking stream mode.
+const STMNBLK: u32 = 0;
 
-/// Fill an `IoStat` from a `CdlFile`.
+// `cdvd-ioctl.h` ioctl2/devctl commands.
+const CIOCSTREAMPAUSE: i32 = 0x630D;
+const CIOCSTREAMRESUME: i32 = 0x630E;
+const CIOCSTREAMSTAT: i32 = 0x630F;
+const CDIOC_READCLOCK: i32 = 0x430C;
+const CDIOC_GETDISKTYP: i32 = 0x431F;
+const CDIOC_GETERROR: i32 = 0x4320;
+const CDIOC_TRAYREQ: i32 = 0x4321;
+const CDIOC_STATUS: i32 = 0x4322;
+const CDIOC_POWEROFF: i32 = 0x4323;
+const CDIOC_MMODE: i32 = 0x4324;
+const CDIOC_DISKRDY: i32 = 0x4325;
+const CDIOC_STREAMINIT: i32 = 0x4327;
+const CDIOC_BREAK: i32 = 0x4328;
+const CDIOC_SPINNOM: i32 = 0x4380;
+const CDIOC_SPINSTM: i32 = 0x4381;
+const CDIOC_TRYCNT: i32 = 0x4382;
+const CDIOC_STANDBY: i32 = 0x4384;
+const CDIOC_STOP: i32 = 0x4385;
+const CDIOC_PAUSE: i32 = 0x4386;
+const CDIOC_GETTOC: i32 = 0x4387;
+const CDIOC_SETTIMEOUT: i32 = 0x4388;
+const CDIOC_READDVDDUALINFO: i32 = 0x4389;
+const CDIOC_INIT: i32 = 0x438A;
+const CDIOC_FSCACHEINIT: i32 = 0x4395;
+const CDIOC_FSCACHEDELETE: i32 = 0x4397;
+
+/// `cdvdman_fillstat` (`cdvdman.c`).
 #[inline(never)]
-fn fill_stat(file: &CdlFile, is_dir: bool, stat: *mut IoStat) {
+fn cdvdman_fillstat(buf: *mut IoxStat, fp: *const FiletblEntry) {
     unsafe {
-        let s = &mut *stat;
-        s.mode = if is_dir {
-            FIO_S_IFDIR_M | 0x01FF
-        } else {
-            FIO_S_IFREG_M | 0x01FF
-        };
+        let s = &mut *buf;
+        let e = &*fp;
         s.attr = 0;
-        s.size = file.size;
+        s.private_5 = 0;
+        s.private_4 = 0;
+        s.private_3 = 0;
+        s.private_2 = 0;
+        s.private_1 = 0;
+        s.private_0 = 0;
         s.hisize = 0;
-        s.ctime = [0; 8];
-        s.atime = [0; 8];
-        s.mtime = file.date;
+        let mut i = 0usize;
+        while i < s.mtime.len() {
+            s.mtime[i] = e.m_file_struct.date[i];
+            s.atime[i] = e.m_file_struct.date[i];
+            s.ctime[i] = e.m_file_struct.date[i];
+            i += 1;
+        }
+        s.size = e.m_file_struct.size;
+        s.mode = if e.m_flags & 2 != 0 {
+            FIO_S_IFDIR_C | FIO_S_IXUSR_C | FIO_S_IXGRP_C | FIO_S_IXOTH_C
+        } else {
+            FIO_S_IFREG_C
+        } | (FIO_S_IRUSR_C | FIO_S_IRGRP_C | FIO_S_IROTH_C);
     }
 }
 
-/// Normalize an EE path for the ISO walk (prepend backslash).
+/// File-handle slot for `f->privdata` (upstream indexes directly).
 #[inline(never)]
-fn normalize_path(name: *const u8, out: *mut u8, out_cap: usize) -> usize {
+fn fh_at(file: *mut IopFile) -> *mut FhInfo {
     unsafe {
-        let mut src = name;
-        let mut len = 0usize;
-        if *src != b'\\' {
-            *out.add(len) = b'\\';
-            len += 1;
-        }
-        while *src != 0 && len < out_cap - 1 {
-            *out.add(len) = *src;
-            src = src.add(1);
-            len += 1;
-        }
-        *out.add(len) = 0;
-        len
-    }
-}
-
-#[inline(never)]
-fn fh_slot(file: *mut IopFile) -> *mut FhInfo {
-    unsafe {
-        let idx = ((*file).privdata as usize).wrapping_sub(1);
-        if idx >= 8 {
+        let idx = (*file).privdata as usize;
+        let d = data();
+        if idx >= (*d).fh.len() {
             return core::ptr::null_mut();
         }
-        (*data()).fh.as_mut_ptr().add(idx)
+        (*d).fh.as_mut_ptr().add(idx)
     }
 }
 
-#[inline(never)]
-fn fh_alloc(fh: &mut FhInfo, file: &CdlFile, is_dir: bool) -> i32 {
-    fh.in_use = true;
-    fh.is_dir = is_dir;
-    fh.lsn = file.lsn;
-    fh.size = file.size;
-    fh.pos = 0;
-    fh.dir_index = 0;
-    fh.sect_lsn = 0;
-    fh.sect_valid = false;
-    0
-}
-
-extern "C" fn cdrom_open(file: *mut IopFile, name: *const u8, _mode: i32) -> i32 {
+/// `cdrom_open` (`cdvdman.c`).
+extern "C" fn cdrom_open(file: *mut IopFile, name: *const u8, mode: i32, _arg4: i32) -> i32 {
     unsafe {
-        let mut path = [0u8; 256];
-        normalize_path(name, path.as_mut_ptr(), 256);
-        let mut cf = CdlFile::default();
-        if iso_search_file(&mut cf, path.as_ptr()) == 0 {
-            return -2; // ENOENT
-        }
         let d = data();
+        let mut efbits: u32 = 0;
+        v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let mut fds1 = 0usize;
+        let mut emptyfdfound = false;
+        let mut streamfdfound = false;
         let mut i = 0usize;
-        while i < 8 {
-            let fh = (*d).fh.as_mut_ptr().add(i);
-            if !(*fh).in_use {
-                let ent_is_dir = false;
-                if fh_alloc(&mut *fh, &cf, ent_is_dir) == 0 {
-                    (*file).privdata = (i + 1) as *mut c_void;
-                    return 0;
-                }
+        while i < (*d).fh.len() {
+            let fh = (*d).fh.as_ptr().add(i);
+            if (*fh).m_fd_flags == 0 && !emptyfdfound {
+                fds1 = i;
+                emptyfdfound = true;
+            }
+            if (*fh).m_fd_flags & 8 != 0 {
+                streamfdfound = true;
             }
             i += 1;
         }
-    }
-    -24 // ENFILE
-}
-
-extern "C" fn cdrom_close(file: *mut IopFile) -> i32 {
-    unsafe {
-        let fh = fh_slot(file);
-        if !fh.is_null() {
-            (*fh).in_use = false;
-            (*file).privdata = core::ptr::null_mut();
+        if !emptyfdfound || streamfdfound {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -EMFILE_;
         }
-    }
-    0
-}
-
-extern "C" fn cdrom_read(file: *mut IopFile, ptr: *mut u8, size: i32) -> i32 {
-    unsafe {
-        let fh = fh_slot(file);
-        if fh.is_null() || size < 0 {
-            return -1;
-        }
-        let mut total = 0i32;
-        let mut remain = size;
-        while remain > 0 && (*fh).pos < (*fh).size {
-            let sect_off = (*fh).pos % 2048;
-            let sect_lsn = (*fh).lsn + (*fh).pos / 2048;
-            if !(*fh).sect_valid || (*fh).sect_lsn != sect_lsn {
-                if disc_read(2048, sect_lsn as i32, (*fh).sect.as_mut_ptr() as *mut c_void, 0) == 0 {
-                    break;
-                }
-                (*fh).sect_lsn = sect_lsn;
-                (*fh).sect_valid = true;
+        (*file).privdata = fds1 as *mut c_void;
+        let fh = (*d).fh.as_mut_ptr().add(fds1);
+        // 256-byte buffers where upstream uses 128: same strncpy limit,
+        // but the ";1" append cannot run off the object (it can upstream).
+        let mut filename = [0u8; 256];
+        c_strncpy(filename.as_mut_ptr(), name, 128);
+        cdvdman_cdfname(filename.as_mut_ptr());
+        (*d).srchspd = if mode & 0x40000000 == 0 && !cdvdman_l0check((*file).unit) {
+            if (*d).spinnom == -1 {
+                (mode as u16) as i32
+            } else {
+                ((*d).spinnom != SCE_CD_SPIN_STM) as i32
             }
-            let mut n = (2048 - sect_off).min(remain as u32) as usize;
-            let left = ((*fh).size - (*fh).pos) as usize;
-            if n > left {
-                n = left;
-            }
-            core::ptr::copy_nonoverlapping(
-                (*fh).sect.as_ptr().add(sect_off as usize),
-                ptr.add(total as usize),
-                n,
-            );
-            (*fh).pos += n as u32;
-            total += n as i32;
-            remain -= n as i32;
-        }
-        total
-    }
-}
-
-extern "C" fn cdrom_lseek(file: *mut IopFile, offset: i32, mode: i32) -> i32 {
-    unsafe {
-        let fh = fh_slot(file);
-        if fh.is_null() {
-            return -1;
-        }
-        let new_pos: i32 = match mode {
-            0 => offset,
-            1 => (*fh).pos as i32 + offset,
-            2 => (*fh).size as i32 + offset,
-            _ => return -1,
+        } else {
+            0
         };
-        if new_pos < 0 {
-            return -1;
+        let mut devready_tmp: i32 = 0;
+        let mut fp = CdlFile::default();
+        if (*file).unit as u32 >= 2 {
+            devready_tmp = -ENOENT_;
+        } else if c_strncmp(name, b"sce_cdvd_lsn\0".as_ptr(), 12) == 0 {
+            c_strncpy(filename.as_mut_ptr(), name, 128);
+            // Unofficial: avoid out-of-bounds access (upstream comment).
+            i = 12;
+            while i < 128 - 5 && filename[i] != 0 && filename[i] != b'_' {
+                i += 1;
+            }
+            if filename[i] == 0 || i >= 128 - 5 {
+                devready_tmp = -ENOENT_;
+            } else {
+                fp.size = c_strtol(filename.as_ptr().add(i + 5), 10) as u32;
+                filename[i] = 0;
+                fp.lsn = c_strtol(filename.as_ptr().add(12), 10) as u32;
+                if (*file).unit != 0 {
+                    let mut on_dual: i32 = 0;
+                    let mut layer1: u32 = 0;
+                    if cdvdman_devready() < 0
+                        || sceCdReadDvdDualInfo(&mut on_dual, &mut layer1) == 0
+                    {
+                        devready_tmp = -ENOENT_;
+                    } else {
+                        fp.lsn = fp.lsn.wrapping_add(layer1);
+                    }
+                }
+            }
+        } else {
+            devready_tmp = cdvdman_devready();
+            if devready_tmp < 0 {
+                v_set_event((*d).fio_fsv_evfid, 1);
+                return devready_tmp;
+            }
+            if sceCdLayerSearchFile(&mut fp, filename.as_ptr(), (*file).unit) == 0 {
+                devready_tmp = -ENOENT_;
+            }
         }
-        (*fh).pos = new_pos as u32;
-        new_pos
-    }
-}
-
-extern "C" fn cdrom_dopen(file: *mut IopFile, path: *const u8) -> i32 {
-    unsafe {
-        let mut np = [0u8; 256];
-        normalize_path(path, np.as_mut_ptr(), 256);
-        let mut cf = CdlFile::default();
-        let mut found = iso_search_file(&mut cf, np.as_ptr());
-        if found == 0 {
-            // opening the root itself ("\" or "cdrom:/")
-            if np[1] == 0 || np[1] == b'.' {
-                if iso_load_root() != 0 {
-                    let d = data();
-                    cf.lsn = (*d).root_extent;
-                    cf.size = (*d).root_size;
-                    found = 1;
+        if devready_tmp < 0 {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return devready_tmp;
+        }
+        (*fh).m_fd_flags = 1;
+        (*d).srchspd = 0;
+        if mode & 0x40000000 != 0 {
+            let mut rmode = CdRMode::default();
+            rmode.datapattern = 0; // SCECdSecS2048
+            rmode.spindlctrl = SCE_CD_SPIN_STM as u8;
+            rmode.trycount = if (*d).trycnt != -1 { (*d).trycnt as u8 } else { 0 };
+            if sceCdStStart(fp.lsn, &mut rmode) == 0 {
+                (*fh).m_fd_flags = 0;
+                v_set_event((*d).fio_fsv_evfid, 1);
+                return -ENOENT_;
+            }
+            (*d).strmerr = 0;
+            (*fh).m_fd_flags |= 8;
+        }
+        (*fh).m_file_lsn = fp.lsn;
+        (*fh).m_read_pos = 0;
+        (*fh).m_filemode = (mode & !0x40000000) as u32;
+        (*fh).m_file_size = fp.size;
+        (*fh).m_fd_layer = (*file).unit;
+        if mode & 0x50000000 == 0x10000000 {
+            devready_tmp = -ENODEV_;
+            if (*d).cache_path_fd != -1 {
+                devready_tmp = cdvd_odcinit(fh, true, fds1 as i32);
+                if devready_tmp >= 0 {
+                    (*fh).m_fd_flags |= 4;
                 }
             }
         }
-        if found == 0 {
-            return -2;
+        if devready_tmp < 0 {
+            (*fh).m_fd_flags = 0;
+            (*fh).m_fd_layer = 0;
+            (*fh).m_filemode = 0;
+            (*fh).m_read_pos = 0;
+            (*fh).m_file_size = 0;
+            (*fh).m_file_lsn = 0;
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return devready_tmp;
         }
-        let d = data();
-        let mut i = 0usize;
-        while i < 8 {
-            let fh = (*d).fh.as_mut_ptr().add(i);
-            if !(*fh).in_use {
-                (*fh).in_use = true;
-                (*fh).is_dir = true;
-                (*fh).lsn = cf.lsn;
-                (*fh).size = cf.size;
-                (*fh).pos = 0;
-                (*fh).dir_index = 0;
-                (*fh).sect_valid = false;
-                (*file).privdata = (i + 1) as *mut c_void;
-                return 0;
-            }
-            i += 1;
-        }
-    }
-    -24
-}
-
-extern "C" fn cdrom_dread(file: *mut IopFile, buf: *mut IoDirent) -> i32 {
-    unsafe {
-        let fh = fh_slot(file);
-        if fh.is_null() || !(*fh).is_dir {
-            return -1;
-        }
-        let d = data();
-        // iterate raw dirents from the open directory extent
-        let mut offset = (*fh).pos;
-        let sect_ptr = (*d).iso_sect.as_mut_ptr();
-        loop {
-            if offset >= (*fh).size {
-                return -1;
-            }
-            let lsn = (*fh).lsn + offset / 2048;
-            if (*d).iso_sect_lsn != lsn as i32 {
-                if disc_read(2048, lsn as i32, sect_ptr as *mut c_void, 0) == 0 {
-                    return -1;
-                }
-                (*d).iso_sect_lsn = lsn as i32;
-            }
-            let in_sect = (offset % 2048) as usize;
-            let rec = sect_ptr.add(in_sect);
-            let reclen = *rec as u32;
-            if reclen == 0 {
-                offset += 2048 - (offset % 2048);
-                continue;
-            }
-            if reclen < 33 {
-                return -1;
-            }
-            let mut ent = IsoEnt {
-                file: CdlFile::default(),
-                is_dir: false,
-                extent: 0,
-                size: 0,
-            };
-            iso_fill(rec, true, &mut ent);
-            (*fh).pos = offset + reclen;
-            // skip "." and ".."
-            if ent.file.name[0] == b'.' && (ent.file.name[1] == 0 || ent.file.name[1] == b'.') {
-                offset = (*fh).pos;
-                continue;
-            }
-            let de = &mut *buf;
-            fill_stat(&ent.file, ent.is_dir, core::ptr::addr_of_mut!(de.stat));
-            let mut k = 0usize;
-            while k < 255 && ent.file.name[k] != 0 {
-                de.name[k] = ent.file.name[k];
-                k += 1;
-            }
-            de.name[k] = 0;
-            de.privdata = core::ptr::null_mut();
-            return 0;
-        }
-    }
-}
-
-extern "C" fn cdrom_getstat(_file: *mut IopFile, name: *const u8, stat: *mut IoStat) -> i32 {
-    unsafe {
-        let mut np = [0u8; 256];
-        normalize_path(name, np.as_mut_ptr(), 256);
-        let mut cf = CdlFile::default();
-        if iso_search_file(&mut cf, np.as_ptr()) == 0 {
-            return -2;
-        }
-        fill_stat(&cf, false, stat);
+        (*file).mode = O_RDONLY;
+        v_set_event((*d).fio_fsv_evfid, 1);
         0
     }
 }
 
-/// IOMAN ops that a read-only optical device cannot service.
-extern "C" fn cdrom_unsup(_file: *mut IopFile) -> i32 {
-    -5 // EIO
-}
-extern "C" fn cdrom_unsup_str(_file: *mut IopFile, _name: *const u8) -> i32 {
-    -5
-}
-extern "C" fn cdrom_unsup_ioctl(_file: *mut IopFile, _cmd: i32, _param: *mut c_void) -> i32 {
-    -5
+/// `cdrom_close` (`cdvdman.c`).
+extern "C" fn cdrom_close(file: *mut IopFile) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let fh = fh_at(file);
+        if fh.is_null() {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -EIO_;
+        }
+        if (*fh).m_fd_flags & 8 != 0 {
+            (*d).strmerr = 0;
+            if sceCdStStop() == 0 {
+                v_set_event((*d).fio_fsv_evfid, 1);
+                return -EIO_;
+            }
+        }
+        if (*fh).m_fd_flags & 0xC == 4 && cdvd_odcinit(fh, false, (*file).privdata as i32) < 0 {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -EIO_;
+        }
+        (*fh).m_file_lsn = 0;
+        (*fh).m_file_size = 0;
+        (*fh).m_read_pos = 0;
+        (*fh).m_fd_flags = 0;
+        (*fh).m_fd_layer = 0;
+        (*fh).m_filemode = 1;
+        (*file).mode = 0;
+        v_set_event((*d).fio_fsv_evfid, 1);
+        0
+    }
 }
 
-/// `sceCdSpinCtrlIOP` (`cdvdman.c`): store the spindle speed.
-pub extern "C" fn sceCdSpinCtrlIOP(speed: u32) -> i32 {
+/// `cdrom_internal_read` (`cdvdman.c`): unbuffered sector read.
+extern "C" fn cdrom_internal_read(file: *mut IopFile, addr: *mut u8, mut nbytes: i32) -> i32 {
     unsafe {
-        (*data()).spinctl = speed as i32;
+        let d = data();
+        let mut sectors: u32 = 1;
+        let op_result = cdvdman_devready();
+        if op_result < 0 {
+            (*d).iocache = 0;
+            return op_result;
+        }
+        let fh = fh_at(file);
+        if fh.is_null() {
+            return -EINVAL_;
+        }
+        let mut rmode = CdRMode::default();
+        cdvdman_iormode(&mut rmode, (*fh).m_filemode as i32, (*file).unit);
+        if nbytes < 0 {
+            return -EINVAL_;
+        }
+        if nbytes as u32 > (*fh).m_file_size.wrapping_sub((*fh).m_read_pos) {
+            nbytes = (*fh).m_file_size.wrapping_sub((*fh).m_read_pos) as i32;
+        }
+        let filesize_bsr_11 = ((*fh).m_file_size >> 11)
+            + ((*fh).m_file_size & 0x7FF != 0) as u32
+            + (*fh).m_file_lsn;
+        let mut buf: *mut c_void = core::ptr::null_mut();
+        let mut i: i32 = 0;
+        let mut nbytes_segment: i32;
+        while i < nbytes {
+            let nbytes_cur = nbytes - i;
+            if (*d).spinctl != -1 {
+                rmode.spindlctrl = (*d).spinctl as u8;
+                (*fh).m_filemode = match (*d).spinctl {
+                    SCE_CD_SPIN_STM => 0,
+                    SCE_CD_SPIN_NOM => 1,
+                    SCE_CD_SPIN_X1 => 2,
+                    SCE_CD_SPIN_X2 => 3,
+                    SCE_CD_SPIN_X4 => 4,
+                    SCE_CD_SPIN_X12 => 5,
+                    _ => 1,
+                } as u32;
+            }
+            let mut pos_sub_2048: i32 = 0;
+            let mut lbn = (*fh).m_file_lsn + ((*fh).m_read_pos.wrapping_add(i as u32) >> 11);
+            let lbn_tmp = lbn;
+            let pos_extra = ((*fh).m_read_pos.wrapping_add(i as u32) & 0x7FF) as i32;
+            if nbytes_cur <= 0x4000 {
+                nbytes_segment = nbytes_cur;
+                let nbytes_div_2048 = (nbytes_cur / 0x800) + ((nbytes_cur & 0x7FF != 0) as i32);
+                sectors = (nbytes_div_2048 + ((pos_extra != 0) as i32)) as u32;
+            } else {
+                nbytes_segment = 0x4000;
+                if !buf.is_null()
+                    && (*fh).m_read_pos.wrapping_add(i as u32) & 0x7FF != 0
+                    && (*d).iocache != 0
+                {
+                    lbn += 1;
+                    pos_sub_2048 = 0x800 - pos_extra;
+                    core::ptr::copy_nonoverlapping(
+                        fsvrbuf_ptr().add(0x800 * (sectors as usize - 1) + pos_extra as usize),
+                        addr.add(i as usize),
+                        (0x800 - pos_extra) as usize,
+                    );
+                    (*d).iocache = 0;
+                    sectors = 8;
+                } else {
+                    sectors = 8 + (((*fh).m_read_pos.wrapping_add(i as u32) & 0x7FF != 0) as u32);
+                }
+            }
+            buf = fsvrbuf_ptr() as *mut c_void;
+            if sectors > filesize_bsr_11.wrapping_sub(lbn) {
+                sectors = filesize_bsr_11.wrapping_sub(lbn);
+            }
+            if (*d).iocache != 0
+                && lbn >= (*d).lcn_offset
+                && (*d).lcn_offset.wrapping_add((*d).numbytes_offset) >= lbn.wrapping_add(sectors)
+            {
+                core::ptr::copy_nonoverlapping(
+                    (buf as *const u8)
+                        .add(0x800 * lbn.wrapping_sub((*d).lcn_offset) as usize + pos_extra as usize),
+                    addr.add(i as usize),
+                    nbytes_segment as usize,
+                );
+            } else if (addr.add(i as usize) as usize & 3) != 0
+                || pos_extra != 0
+                || nbytes_segment != 0x4000
+            {
+                let mut sec: u32 = if sectors >= 8 { sectors } else { 8 };
+                if sec > filesize_bsr_11.wrapping_sub(lbn) {
+                    sec = filesize_bsr_11.wrapping_sub(lbn);
+                }
+                let sectors_count: u32 = if sec >= 9 { sec - 8 } else { 0 };
+                if sectors_count != 0 {
+                    while sceCdRE(lbn, sectors_count, buf, &mut rmode) == 0 {
+                        if sceCdStatus() & SCE_CD_STAT_SHELL_OPEN != 0 {
+                            (*d).iocache = 0;
+                            (*d).spinctl = -1;
+                            return -EIO_;
+                        }
+                        v_delay(10000);
+                    }
+                    sceCdSync(0);
+                    if sceCdGetError() != SCE_CD_ER_NO {
+                        (*d).iocache = 0;
+                        break;
+                    }
+                }
+                while sceCdRE(
+                    lbn.wrapping_add(sectors_count),
+                    sec.wrapping_sub(sectors_count),
+                    (buf as *mut u8).add(0x800 * sectors_count as usize) as *mut c_void,
+                    &mut rmode,
+                ) == 0
+                {
+                    if sceCdStatus() & SCE_CD_STAT_SHELL_OPEN != 0 {
+                        (*d).iocache = 0;
+                        (*d).spinctl = -1;
+                        return -EIO_;
+                    }
+                    v_delay(10000);
+                }
+                sceCdSync(0);
+                if sceCdGetError() != SCE_CD_ER_NO {
+                    (*d).iocache = 0;
+                    break;
+                }
+                (*d).lcn_offset = lbn_tmp;
+                (*d).numbytes_offset = sec;
+                (*d).iocache = 1;
+                core::ptr::copy_nonoverlapping(
+                    fsvrbuf_ptr().add(if pos_sub_2048 == 0 { pos_extra as usize } else { 0 }),
+                    addr.add((pos_sub_2048 + i) as usize),
+                    (nbytes_segment - pos_sub_2048) as usize,
+                );
+            } else {
+                while sceCdRE(lbn, sectors, addr.add(i as usize) as *mut c_void, &mut rmode) == 0 {
+                    if sceCdStatus() & SCE_CD_STAT_SHELL_OPEN != 0 {
+                        (*d).iocache = 0;
+                        (*d).spinctl = -1;
+                        return -EIO_;
+                    }
+                    v_delay(10000);
+                }
+                sceCdSync(0);
+                let last_err = sceCdGetError();
+                (*d).iocache = 0;
+                if last_err != SCE_CD_ER_NO {
+                    break;
+                }
+            }
+            if nbytes_segment <= 0 {
+                (*d).spinctl = -1;
+                return nbytes_segment;
+            }
+            i += nbytes_segment;
+        }
+        (*fh).m_read_pos = (*fh).m_read_pos.wrapping_add(i as u32);
+        (*d).spinctl = -1;
+        i
     }
-    1
+}
+
+/// `cdrom_stream_read` (`cdvdman.c`).
+extern "C" fn cdrom_stream_read(file: *mut IopFile, bbuf: *mut u8, nbytes: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let fh = fh_at(file);
+        if fh.is_null() {
+            return -EIO_;
+        }
+        (*d).strmerr = 0;
+        let mut rmode = CdRMode::default();
+        cdvdman_iormode(&mut rmode, (*fh).m_filemode as i32, (*file).unit);
+        rmode.spindlctrl = SCE_CD_SPIN_STM as u8;
+        rmode.trycount = 0;
+        let _ = rmode;
+        let mut err: u32 = (*d).strmerr as u32;
+        let buf = sceCdStRead((nbytes >> 11) as u32, bbuf as *mut u32, STMNBLK, &mut err);
+        (*d).strmerr = err as i32;
+        (*fh).m_read_pos = (*fh).m_read_pos.wrapping_add((buf as u32) << 11);
+        buf << 11
+    }
+}
+
+/// `cdrom_read` (`cdvdman.c`): dispatch stream / direct / cache reads.
+extern "C" fn cdrom_read(file: *mut IopFile, buf: *mut u8, nbytes: i32) -> i32 {
+    unsafe {
+        let d = data();
+        if nbytes < 0 {
+            return -EINVAL_;
+        }
+        let mut efbits: u32 = 0;
+        v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let fh = fh_at(file);
+        if fh.is_null() {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -EIO_;
+        }
+        if cdvdman_mediactl(2) != 0 {
+            (*d).iocache = 0;
+            cdvdman_invcaches();
+        }
+        let mut rc;
+        if (*fh).m_fd_flags & 8 != 0 {
+            rc = cdrom_stream_read(file, buf, nbytes);
+        } else if (*fh).m_fd_flags & 4 == 0 {
+            rc = cdrom_internal_read(file, buf, nbytes);
+        } else {
+            rc = cdrom_internal_cache_read(file, nbytes);
+            if rc != 0 {
+                if rc != -EBUSY_ {
+                    if rc != 1 {
+                        (*fh).m_fd_flags &= !4;
+                        rc = -EIO_;
+                        cdvd_odcinit(fh, false, (*file).privdata as i32);
+                    } else {
+                        rc = cdvdfile_cache_fill_read(file, buf as *mut c_void, nbytes);
+                    }
+                }
+            } else {
+                rc = cdvdfile_cache_read(file, buf as *mut c_void, nbytes);
+            }
+            if rc == -EBUSY_ || rc == -ECOMM_ {
+                cdvdman_cache_invalidate(fh, (*file).privdata as i32);
+            }
+            if rc < 0 {
+                rc = cdrom_internal_read(file, buf, nbytes);
+            }
+        }
+        v_set_event((*d).fio_fsv_evfid, 1);
+        rc
+    }
 }
 
 /// `cdrom_ioctl` (`cdvdman.c`, non-OSD cases): `0x10000` sets the
@@ -3205,8 +3715,940 @@ extern "C" fn cdrom_ioctl_op(_file: *mut IopFile, arg: i32, param: *mut c_void) 
             sceCdSpinCtrlIOP(param as u32);
             0
         }
-        _ => -5, // -EIO
+        _ => -EIO_,
     }
+}
+
+/// `cdrom_ioctl2` (`cdvdman.c`): stream pause/resume/stat.
+extern "C" fn cdrom_ioctl2(
+    file: *mut IopFile,
+    request: i32,
+    _argp: *mut c_void,
+    _arglen: u32,
+    _bufp: *mut c_void,
+    _buflen: u32,
+) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let fh = fh_at(file);
+        let mut retval = -EIO_;
+        if !fh.is_null() && (*fh).m_fd_flags & 8 != 0 {
+            match request {
+                CIOCSTREAMPAUSE => {
+                    if sceCdStPause() != 0 {
+                        retval = 0;
+                    }
+                }
+                CIOCSTREAMRESUME => {
+                    if sceCdStResume() != 0 {
+                        retval = 0;
+                    }
+                }
+                CIOCSTREAMSTAT => retval = sceCdStStat(),
+                _ => {}
+            }
+        }
+        v_set_event((*d).fio_fsv_evfid, 1);
+        retval
+    }
+}
+
+/// `cdrom_devctl` (`cdvdman.c`, non-OSD/DNAS cases + FSCACHE).
+extern "C" fn cdrom_devctl(
+    _file: *mut IopFile,
+    _name: *const u8,
+    cmd: i32,
+    argp: *mut c_void,
+    arglen: u32,
+    bufp: *mut c_void,
+    _buflen: u32,
+) -> i32 {
+    unsafe {
+        let d = data();
+        let mut retval2: i32 = 0;
+        let mut efbits: u32 = 0;
+        let mut scres_unused: i32 = 0;
+        if cmd != CDIOC_BREAK {
+            v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        }
+        match cmd {
+            CDIOC_READCLOCK => {
+                let mut i = 0;
+                while i < 3 && retval2 == 0 {
+                    v_wait_event((*d).scmd_evfid, 1, WEF_AND, &mut efbits);
+                    retval2 = sceCdReadClock(bufp as *mut CdClock);
+                    i += 1;
+                }
+                retval2 = if retval2 != 1 { -EIO_ } else { 0 };
+            }
+            CDIOC_GETDISKTYP => {
+                *(bufp as *mut u32) = sceCdGetDiskType() as u32;
+            }
+            CDIOC_GETERROR => {
+                let e = if (*d).strmerr != 0 {
+                    (*d).strmerr
+                } else {
+                    sceCdGetError()
+                };
+                *(bufp as *mut u32) = e as u32;
+            }
+            CDIOC_TRAYREQ => {
+                retval2 = if sceCdTrayReq(*(argp as *const u32) as i32, bufp as *mut u32) != 1 {
+                    -EIO_
+                } else {
+                    0
+                };
+            }
+            CDIOC_STATUS => {
+                *(bufp as *mut u32) = sceCdStatus() as u32;
+            }
+            CDIOC_POWEROFF => {
+                let mut i = 0;
+                while i < 3 && retval2 == 0 {
+                    v_wait_event((*d).scmd_evfid, 1, WEF_AND, &mut efbits);
+                    retval2 = sceCdPowerOff(bufp as *mut u32);
+                    i += 1;
+                }
+                retval2 = if retval2 != 1 { -EIO_ } else { 0 };
+            }
+            CDIOC_MMODE => {
+                sceCdMmode(*(argp as *const u32) as i32);
+            }
+            CDIOC_DISKRDY => {
+                *(bufp as *mut u32) = sceCdDiskReady(*(argp as *const u32) as i32) as u32;
+            }
+            CDIOC_STREAMINIT => {
+                let a = *(argp as *const u32);
+                let b = *((argp as *const u32).add(1));
+                let c = *((argp as *const u32).add(2)) as *mut c_void;
+                retval2 = if sceCdStInit(a, b, c) == 0 { -EIO_ } else { 0 };
+            }
+            CDIOC_BREAK => {
+                retval2 = if sceCdBreak() == 0 { -EIO_ } else { 0 };
+                sceCdSync(4);
+            }
+            CDIOC_SPINNOM => {
+                (*d).spinnom = SCE_CD_SPIN_NOM;
+            }
+            CDIOC_SPINSTM => {
+                (*d).spinnom = SCE_CD_SPIN_STM;
+            }
+            CDIOC_TRYCNT => {
+                (*d).trycnt = *(argp as *const u8) as i32;
+            }
+            0x4383 => {
+                retval2 = if sceCdSeek(*(argp as *const u32)) != 1 { -EIO_ } else { 0 };
+                sceCdSync(6);
+            }
+            CDIOC_STANDBY => {
+                retval2 = if sceCdStandby() != 1 { -EIO_ } else { 0 };
+                sceCdSync(4);
+            }
+            CDIOC_STOP => {
+                retval2 = if sceCdStop() != 1 { -EIO_ } else { 0 };
+                sceCdSync(4);
+            }
+            CDIOC_PAUSE => {
+                retval2 = if sceCdPause() != 1 { -EIO_ } else { 0 };
+                sceCdSync(6);
+            }
+            CDIOC_GETTOC => match sceCdGetDiskType() {
+                SCE_CD_PSCD | SCE_CD_PSCDDA | SCE_CD_PS2CD | SCE_CD_PS2CDDA => {
+                    retval2 = if sceCdGetToc(bufp as *mut u8) != 1 { -EIO_ } else { 0 };
+                }
+                _ => {}
+            },
+            CDIOC_SETTIMEOUT => {
+                retval2 = if sceCdSetTimeout(1, *(argp as *const u32) as i32) != 1 {
+                    -EIO_
+                } else {
+                    0
+                };
+            }
+            CDIOC_READDVDDUALINFO => {
+                let mut on_dual_tmp: i32 = 0;
+                retval2 = if sceCdReadDvdDualInfo(&mut on_dual_tmp, bufp as *mut u32) == 0 {
+                    -EIO_
+                } else {
+                    0
+                };
+            }
+            CDIOC_INIT => {
+                sceCdInit(*(argp as *const u32) as i32);
+                retval2 = 0;
+            }
+            0x438C => {
+                (*d).spinnom = SCE_CD_SPIN_X1;
+            }
+            0x438D => {
+                (*d).spinnom = SCE_CD_SPIN_X2;
+            }
+            0x438E => {
+                (*d).spinnom = SCE_CD_SPIN_X4;
+            }
+            0x438F => {
+                (*d).spinnom = SCE_CD_SPIN_X12;
+            }
+            0x4390 => {
+                (*d).spinnom = SCE_CD_SPIN_MX;
+            }
+            0x4391 => {
+                *(bufp as *mut u32) = sceCdSC(0xFFFF_FFF5u32 as i32, &mut scres_unused) as u32;
+            }
+            0x4392 => {
+                retval2 = if sceCdApplySCmd(
+                    *(argp as *const u8),
+                    (argp as *const u8).add(4) as *const c_void,
+                    arglen.wrapping_sub(4) as u16,
+                    bufp,
+                ) != 1
+                {
+                    -EIO_
+                } else {
+                    0
+                };
+            }
+            CDIOC_FSCACHEINIT => {
+                retval2 = -EBUSY_;
+                if (*d).cache_path_fd == -1 {
+                    retval2 = -EINVAL_;
+                    let sc_tmp_2 = argp as *mut u8;
+                    let mut i: u32 = 0;
+                    while i < arglen && *sc_tmp_2.add(i as usize) != 0 && *sc_tmp_2.add(i as usize) != b',' {
+                        (*d).cache_name[i as usize] = *sc_tmp_2.add(i as usize);
+                        i += 1;
+                    }
+                    let sc_tmp_3 = i;
+                    if i <= arglen {
+                        i += 1;
+                        while i < arglen && *sc_tmp_2.add(i as usize) != 0 && *sc_tmp_2.add(i as usize) != b',' {
+                            i += 1;
+                        }
+                    }
+                    if i <= arglen {
+                        *sc_tmp_2.add(i as usize) = 0;
+                        (*d).cache_sector_count = c_strtol((argp as *const u8).add(sc_tmp_3 as usize), 10);
+                        retval2 = path_tbl_init(
+                            c_strtol(sc_tmp_2.add(i as usize + 1), 10) as u32,
+                            (*d).cache_name.as_mut_ptr(),
+                            true,
+                        );
+                    }
+                }
+            }
+            CDIOC_FSCACHEDELETE => {
+                let mut i = 0usize;
+                while i < (*d).fh.len() && (*d).fh[i].m_fd_flags & 4 == 0 {
+                    i += 1;
+                }
+                retval2 = if i == (*d).fh.len() {
+                    path_tbl_init(0, core::ptr::null_mut(), false)
+                } else {
+                    -EBUSY_
+                };
+            }
+            _ => {
+                retval2 = -EIO_;
+            }
+        }
+        if cmd != CDIOC_BREAK {
+            v_set_event((*d).fio_fsv_evfid, 1);
+        }
+        retval2
+    }
+}
+
+/// `cdrom_lseek` (`cdvdman.c`).
+extern "C" fn cdrom_lseek(file: *mut IopFile, offset: i32, pos: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut retval = -EPERM_;
+        let mut efbits: u32 = 0;
+        v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let fh = fh_at(file);
+        if fh.is_null() {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -EIO_;
+        }
+        match pos {
+            0 => retval = offset,
+            1 => retval = (*fh).m_read_pos as i32 + offset,
+            2 => retval = (*fh).m_file_size as i32 - offset,
+            _ => {}
+        }
+        if retval > (*fh).m_file_size as i32 {
+            retval = (*fh).m_file_size as i32;
+        }
+        (*fh).m_read_pos = retval as u32;
+        if (*fh).m_fd_flags & 8 != 0 {
+            if sceCdStSeekF((*fh).m_file_lsn + (retval as u32) / 0x800) == 0 {
+                retval = -EIO_;
+            }
+        }
+        v_set_event((*d).fio_fsv_evfid, 1);
+        retval
+    }
+}
+
+/// `cdrom_dopen` (`cdvdman.c`).
+extern "C" fn cdrom_dopen(file: *mut IopFile, dirname: *const u8) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let mut i = 0usize;
+        while i < (*d).fh.len() && (*d).fh[i].m_fd_flags != 0 {
+            i += 1;
+        }
+        if i == (*d).fh.len() {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -EMFILE_;
+        }
+        (*file).privdata = i as *mut c_void;
+        let devready = cdvdman_devready();
+        if devready < 0 {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return devready;
+        }
+        let mut path_name = [0u8; 256];
+        c_strncpy(path_name.as_mut_ptr(), dirname, 128);
+        if c_strcmp(path_name.as_ptr(), b".\0".as_ptr()) == 0 {
+            c_strcpy(path_name.as_mut_ptr(), b"\\.\0".as_ptr());
+        }
+        let mut path_name_ind = c_strlen(path_name.as_ptr());
+        path_name_ind -= if path_name_ind >= 2 { 2 } else { 0 };
+        if c_strcmp(path_name.as_ptr().add(path_name_ind), b"\\.\0".as_ptr()) != 0 {
+            c_strcat(path_name.as_mut_ptr(), b"\\.\0".as_ptr());
+        }
+        if (*file).unit as u32 >= 2 {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -ENOENT_;
+        }
+        (*d).fh[i].m_file_lsn = 0;
+        (*d).srchspd = 0;
+        let file_lsn_tmp = sceCdSearchDir(path_name.as_mut_ptr(), (*file).unit);
+        if file_lsn_tmp < 0 {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -ENOENT_;
+        }
+        (*d).fh[i].m_file_lsn = file_lsn_tmp as u32;
+        (*d).fh[i].m_read_pos = 0;
+        (*d).fh[i].m_filemode = 0;
+        (*d).fh[i].m_fd_flags = 1;
+        (*d).fh[i].m_fd_layer = (*file).unit;
+        v_set_event((*d).fio_fsv_evfid, 1);
+        0
+    }
+}
+
+/// `cdrom_getstat` (`cdvdman.c`).
+extern "C" fn cdrom_getstat(file: *mut IopFile, name: *const u8, stat: *mut IoxStat) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let devready = cdvdman_devready();
+        if devready < 0 {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return devready;
+        }
+        let mut filename = [0u8; 256];
+        c_strncpy(filename.as_mut_ptr(), name, 128);
+        if c_strcmp(filename.as_ptr(), b".\0".as_ptr()) == 0 {
+            c_strcpy(filename.as_mut_ptr(), b"\\.\0".as_ptr());
+        }
+        if c_strcmp(filename.as_ptr(), b"\\\0".as_ptr()) == 0 {
+            c_strcpy(filename.as_mut_ptr(), b"\\.\0".as_ptr());
+        }
+        if c_strlen(filename.as_ptr()) == 0 {
+            c_strcpy(filename.as_mut_ptr(), b"\\.\0".as_ptr());
+        }
+        (*d).srchspd = 0;
+        let mut fp = FiletblEntry {
+            m_file_struct: CdlFile::default(),
+            m_flags: 0,
+        };
+        if sceCdLayerSearchFile(&mut fp.m_file_struct, filename.as_ptr(), (*file).unit) == 0
+            && !(cdvdman_cdfname(filename.as_mut_ptr()) != 0
+                && sceCdLayerSearchFile(&mut fp.m_file_struct, filename.as_ptr(), (*file).unit) != 0)
+        {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -ENOENT_;
+        }
+        cdvdman_fillstat(stat, &fp);
+        v_set_event((*d).fio_fsv_evfid, 1);
+        1
+    }
+}
+
+/// `cdrom_dread` (`cdvdman.c`).
+extern "C" fn cdrom_dread(file: *mut IopFile, buf: *mut IoxDirent) -> i32 {
+    unsafe {
+        let d = data();
+        let mut fp = FiletblEntry {
+            m_file_struct: CdlFile::default(),
+            m_flags: 0,
+        };
+        let mut efbits: u32 = 0;
+        v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let mut devready = cdvdman_devready();
+        if devready < 0 {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return devready;
+        }
+        let fh = fh_at(file);
+        if fh.is_null() {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -EIO_;
+        }
+        (*d).srchspd = 0;
+        devready = sceCdReadDir(&mut fp.m_file_struct, (*fh).m_file_lsn as i32, (*fh).m_read_pos as i32, (*fh).m_fd_layer);
+        if devready < 0 {
+            v_set_event((*d).fio_fsv_evfid, 1);
+            return -ENOENT_;
+        }
+        if devready != 0 {
+            (*fh).m_read_pos = (*fh).m_read_pos.wrapping_add(1);
+            devready = c_strlen(fp.m_file_struct.name.as_ptr()) as i32;
+        }
+        c_strncpy((*buf).name.as_mut_ptr(), fp.m_file_struct.name.as_ptr(), (*buf).name.len());
+        cdvdman_fillstat(&mut (*buf).stat, &fp);
+        v_set_event((*d).fio_fsv_evfid, 1);
+        devready
+    }
+}
+
+/// `cdvd_odcinit` (`cdvdman.c`): open/close the per-file cluster cache.
+fn cdvd_odcinit(fh: *mut FhInfo, open_or_close: bool, id: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut cache_name_buf = [0u8; 512];
+        cache_filename(
+            cache_name_buf.as_mut_ptr(),
+            (*d).cache_name.as_ptr(),
+            [(*fh).m_fd_layer, (*fh).m_file_lsn as i32, (*fh).m_file_size as i32, id],
+        );
+        let mut cache_remove_result: i32 = 0;
+        let mut cache_result: i32 = 0;
+        let mut cache_file_fd_new: i32 = 0;
+        let mut file_size_bsr_3: u32 = 0;
+        let mut file_size_bsr_17: u32 = 0;
+        let mut ioctl_arg: u32 = 0;
+        (*d).iocache = 0;
+        if open_or_close {
+            let mut state: i32 = 0;
+            CpuSuspendIntr(&mut state);
+            (*fh).m_fd_rbsize = if (*d).cache_sector_count != 0 {
+                ((*d).cache_sector_count as u32) << 11
+            } else {
+                0x800
+            };
+            (*fh).m_fd_rcvbuf = AllocSysMemory(1, (*fh).m_fd_rbsize as i32, core::ptr::null_mut()) as *mut u8;
+            if (*fh).m_fd_rcvbuf.is_null() {
+                CpuResumeIntr(state);
+                return -ENOMEM_;
+            }
+            CpuResumeIntr(state);
+            (*fh).m_cache_file_fd = -1;
+            cache_result = iomanX_open(cache_name_buf.as_ptr(), O_TRUNC | O_CREAT | O_RDWR, 0x1FF);
+            cache_file_fd_new = cache_result;
+            if cache_result >= 0 {
+                let file_size_sectors = ((*fh).m_file_size >> 11)
+                    + (((*fh).m_file_size & 0x7FF != 0) as u32);
+                file_size_bsr_3 = (file_size_sectors >> 3) + ((file_size_sectors & 7 != 0) as u32);
+                let file_size_bsr_6 = (file_size_bsr_3 >> 3) + ((file_size_bsr_3 & 7 != 0) as u32);
+                file_size_bsr_17 = (file_size_bsr_6 >> 11) + ((file_size_bsr_6 & 0x7FF != 0) as u32);
+                ioctl_arg = (file_size_bsr_17 + file_size_sectors + 8) << 11;
+                let mut i = 0u32;
+                while i < (*fh).m_fd_rbsize {
+                    *(*fh).m_fd_rcvbuf.add(i as usize) = 0;
+                    i += 1;
+                }
+                if c_strncmp(cache_name_buf.as_ptr(), b"pfs\0".as_ptr(), 3) == 0 {
+                    cache_result = iomanX_ioctl2(
+                        cache_file_fd_new,
+                        PIOCALLOC,
+                        &mut ioctl_arg as *mut u32 as *mut c_void,
+                        4,
+                        core::ptr::null_mut(),
+                        0,
+                    );
+                }
+            }
+            if cache_result >= 0 {
+                cache_result = iomanX_lseek(cache_file_fd_new, 0, 0);
+            }
+            if cache_result >= 0 {
+                if (*d).cache_sector_count == 0 {
+                    panic!();
+                }
+                let mut i = 0i32;
+                while i < ((*d).cache_sector_count << 11) {
+                    *fsvrbuf_ptr().add(i as usize) = 0;
+                    i += 1;
+                }
+                let mut i = 0i32;
+                while i < (((ioctl_arg >> 11) / (*d).cache_sector_count as u32) as i32) {
+                    cache_result = iomanX_write(
+                        cache_file_fd_new,
+                        fsvrbuf_ptr() as *const c_void,
+                        (*d).cache_sector_count << 11,
+                    );
+                    if cache_result != ((*d).cache_sector_count << 11) {
+                        if cache_result >= 0 {
+                            cache_result = -EIO_;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            if cache_result >= 0 {
+                let mut i = (ioctl_arg >> 11)
+                    - (*d).cache_sector_count as u32
+                        * ((ioctl_arg >> 11) / (*d).cache_sector_count as u32);
+                while i > 0 {
+                    cache_result = iomanX_write(cache_file_fd_new, (*fh).m_fd_rcvbuf as *const c_void, 0x800);
+                    if cache_result != 0x800 {
+                        if cache_result >= 0 {
+                            cache_result = -EIO_;
+                        }
+                        break;
+                    }
+                    i -= 1;
+                }
+            }
+        }
+        if !open_or_close || cache_result < 0 {
+            if (*fh).m_cache_file_fd != -1 {
+                cache_remove_result = iomanX_close((*fh).m_cache_file_fd);
+                if cache_remove_result >= 0 {
+                    if c_strncmp(cache_name_buf.as_ptr(), b"pfs\0".as_ptr(), 3) == 0 {
+                        cache_remove_result = iomanX_remove(cache_name_buf.as_ptr());
+                    } else if c_strncmp(cache_name_buf.as_ptr(), b"host\0".as_ptr(), 4) == 0 {
+                        cache_remove_result = 0;
+                        iomanX_remove(cache_name_buf.as_ptr());
+                    }
+                }
+            }
+            (*fh).m_cache_file_fd = -1;
+            (*fh).m_max_cluster = core::ptr::null_mut();
+            (*fh).m_cluster_cur = -1;
+            (*fh).m_sector_count_total = 0;
+            let mut state: i32 = 0;
+            CpuSuspendIntr(&mut state);
+            FreeSysMemory((*fh).m_fd_rcvbuf as *mut c_void);
+            CpuResumeIntr(state);
+            (*fh).m_fd_rcvbuf = core::ptr::null_mut();
+            if !open_or_close {
+                return cache_remove_result;
+            }
+            return cache_result;
+        }
+        (*fh).m_sector_count_total = (file_size_bsr_17 << 11) as i32;
+        (*fh).m_cache_file_fd = cache_file_fd_new;
+        (*fh).m_max_cluster = file_size_bsr_3 as *mut c_void;
+        (*fh).m_cluster_cur = -1;
+        0
+    }
+}
+
+/// `cdvdman_cache_invalidate` (`cdvdman.c`).
+fn cdvdman_cache_invalidate(fh: *mut FhInfo, index: i32) -> i32 {
+    unsafe {
+        if (*fh).m_cluster_cur == -1 {
+            return 0;
+        }
+        (*fh).m_cluster_cur = -1;
+        let mut i = 0u32;
+        while i < (*fh).m_fd_rbsize {
+            *(*fh).m_fd_rcvbuf.add(i as usize) = 0;
+            i += 1;
+        }
+        let mut fileio_res = iomanX_lseek((*fh).m_cache_file_fd, 0, 0);
+        if fileio_res >= 0 {
+            let mut i = 0u32;
+            while i < ((*fh).m_sector_count_total as u32 >> 11) {
+                fileio_res = iomanX_write(
+                    (*fh).m_cache_file_fd,
+                    (*fh).m_fd_rcvbuf as *const c_void,
+                    0x800,
+                );
+                if fileio_res < 0 {
+                    break;
+                }
+                i += 1;
+            }
+        }
+        if fileio_res >= 0 {
+            return fileio_res;
+        }
+        (*fh).m_fd_flags &= !4;
+        cdvd_odcinit(fh, false, index);
+        fileio_res
+    }
+}
+
+/// `cdvdman_invcaches` (`cdvdman.c`).
+fn cdvdman_invcaches() -> i32 {
+    unsafe {
+        let d = data();
+        let mut i = 0usize;
+        while i < (*d).fh.len() {
+            if (*d).fh[i].m_fd_flags & 4 != 0 {
+                cdvdman_cache_invalidate((*d).fh.as_mut_ptr().add(i), i as i32);
+            }
+            i += 1;
+        }
+        0
+    }
+}
+
+/// `cdrom_internal_cache_read` (`cdvdman.c`): are `nbytes` worth of
+/// clusters already cached?
+fn cdrom_internal_cache_read(file: *mut IopFile, nbytes: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let fh = fh_at(file);
+        if fh.is_null() {
+            return -EINVAL_;
+        }
+        if cdvdman_devready() < 0 {
+            (*d).iocache = 0;
+            return -EBUSY_;
+        }
+        if (*fh).m_cluster_cur == -1 {
+            if ((8 * (*fh).m_fd_rbsize) as usize) < (*fh).m_max_cluster as usize {
+                (*fh).m_cluster_cur = (((*fh).m_read_pos >> 14) & !0x7) as i32;
+                if iomanX_lseek((*fh).m_cache_file_fd, (*fh).m_cluster_cur >> 3, 0) < 0
+                    || iomanX_read(
+                        (*fh).m_cache_file_fd,
+                        (*fh).m_fd_rcvbuf as *mut c_void,
+                        (*fh).m_fd_rbsize as i32,
+                    ) < 0
+                {
+                    (*fh).m_cluster_cur = -1;
+                    return -EIO_;
+                }
+            } else {
+                (*fh).m_cluster_cur = -2;
+            }
+        }
+        let readpos_plus_nbytes: i16 = ((*fh).m_read_pos.wrapping_add(nbytes as u32)) as i16;
+        let rpn_i = readpos_plus_nbytes as i32;
+        let readpos_plus_nbytes_bsr_14 =
+            (rpn_i >> 14) - (if rpn_i & 0x3FFF == 0 { 1 } else { 0 });
+        let readpos_plus_nbytes_bsr_14 = readpos_plus_nbytes_bsr_14 as u32;
+        let readpos_bsr_14 = ((*fh).m_read_pos >> 14) as i32;
+        let mut cluster_cur = (*fh).m_cluster_cur;
+        if cluster_cur < 0 {
+            cluster_cur = 0;
+        } else if (readpos_bsr_14 as u32) < (cluster_cur as u32)
+            || readpos_plus_nbytes_bsr_14
+                >= (cluster_cur as u32).wrapping_add(8 * (*fh).m_fd_rbsize)
+        {
+            if iomanX_lseek((*fh).m_cache_file_fd, cluster_cur >> 3, 0) < 0 {
+                (*fh).m_cluster_cur = -1;
+                return -EIO_;
+            }
+            let cluster_write_tmp2 = if (*fh).m_max_cluster as u32
+                >= (*fh).m_cluster_cur.wrapping_add(8 * (*fh).m_fd_rbsize as i32) as u32
+            {
+                (*fh).m_fd_rbsize
+            } else {
+                ((*fh).m_max_cluster as u32)
+                    .wrapping_sub((*fh).m_cluster_cur as u32)
+                    .wrapping_add(7)
+                    >> 3
+            };
+            if iomanX_write(
+                (*fh).m_cache_file_fd,
+                (*fh).m_fd_rcvbuf as *const c_void,
+                cluster_write_tmp2 as i32,
+            ) != cluster_write_tmp2 as i32
+            {
+                (*fh).m_cluster_cur = -1;
+                return -EIO_;
+            }
+            let mut readpos_band = (readpos_bsr_14 & !0x7) as u32;
+            (*fh).m_cluster_cur = readpos_band as i32;
+            readpos_band += if readpos_bsr_14 < 0 { 7 } else { 0 };
+            let read_len = if ((*fh).m_max_cluster as u32)
+                < ((*fh).m_cluster_cur as u32).wrapping_add(8 * (*fh).m_fd_rbsize)
+            {
+                ((*fh).m_max_cluster as u32)
+                    .wrapping_sub((*fh).m_cluster_cur as u32)
+                    .wrapping_add(7)
+                    >> 3
+            } else {
+                (*fh).m_fd_rbsize
+            };
+            if iomanX_lseek((*fh).m_cache_file_fd, (readpos_band >> 3) as i32, 0) < 0
+                || iomanX_read(
+                    (*fh).m_cache_file_fd,
+                    (*fh).m_fd_rcvbuf as *mut c_void,
+                    read_len as i32,
+                ) < 0
+            {
+                (*fh).m_cluster_cur = -1;
+                return -EIO_;
+            }
+            cluster_cur = (*fh).m_cluster_cur;
+        }
+        let mut i: u32 = readpos_bsr_14 as u32;
+        while i <= readpos_plus_nbytes_bsr_14 {
+            let bit_idx = i.wrapping_sub(cluster_cur as u32);
+            let byte = *(*fh).m_fd_rcvbuf.add((bit_idx >> 3) as usize) as i32;
+            if (byte >> (bit_idx & 7)) & 1 == 0 {
+                break;
+            }
+            i += 1;
+        }
+        (i <= readpos_plus_nbytes_bsr_14) as i32
+    }
+}
+
+/// `cdrom_internal_write_cache` (`cdvdman.c`): fill missing clusters
+/// of the cache file from disc.
+fn cdrom_internal_write_cache(file: *mut IopFile, mut nbytes: u32) -> i32 {
+    unsafe {
+        let d = data();
+        (*d).iocache = 0;
+        if cdvdman_devready() < 0 {
+            return -EBUSY_;
+        }
+        let fh = fh_at(file);
+        if fh.is_null() {
+            return -EIO_;
+        }
+        if nbytes > (*fh).m_file_size.wrapping_sub((*fh).m_read_pos) {
+            nbytes = (*fh).m_file_size.wrapping_sub((*fh).m_read_pos);
+        }
+        if nbytes == 0 {
+            return 0;
+        }
+        let cur = ((*fh).m_read_pos.wrapping_add(nbytes) >> 14)
+            - ((*fh).m_read_pos.wrapping_add(nbytes) & 0x3FFF == 0) as u32;
+        let rst = (*fh).m_read_pos >> 14;
+        let cluster_cur = if (*fh).m_cluster_cur >= 0 {
+            (*fh).m_cluster_cur
+        } else {
+            0
+        };
+        let mut rmode = CdRMode::default();
+        cdvdman_iormode(&mut rmode, (*fh).m_filemode as i32, (*file).unit);
+        let mut write_ret: i32 = 0;
+        let mut i = rst;
+        while i <= cur {
+            let bit_idx = i.wrapping_sub(cluster_cur as u32);
+            let byte = *(*fh).m_fd_rcvbuf.add((bit_idx >> 3) as usize) as i32;
+            if (byte >> (bit_idx & 7)) & 1 == 0 {
+                let mut tray_open = false;
+                while sceCdRE(
+                    (*fh).m_file_lsn.wrapping_add(8 * i),
+                    8,
+                    fsvrbuf_ptr() as *mut c_void,
+                    &mut rmode,
+                ) == 0
+                {
+                    if sceCdStatus() & SCE_CD_STAT_SHELL_OPEN != 0 {
+                        (*d).iocache = 0;
+                        tray_open = true;
+                        break;
+                    }
+                    v_delay(10000);
+                }
+                sceCdSync(0);
+                let last_err = sceCdGetError();
+                if last_err != SCE_CD_ER_NO || tray_open {
+                    return -ECOMM_;
+                }
+                let lseek_result = iomanX_lseek(
+                    (*fh).m_cache_file_fd,
+                    (i * 0x4000).wrapping_add((*fh).m_sector_count_total as u32) as i32,
+                    0,
+                );
+                if lseek_result < 0 {
+                    return lseek_result;
+                }
+                write_ret = iomanX_write(
+                    (*fh).m_cache_file_fd,
+                    fsvrbuf_ptr() as *const c_void,
+                    0x4000,
+                );
+                if write_ret != 0x4000 {
+                    if write_ret >= 0 {
+                        return -EIO_;
+                    }
+                    break;
+                }
+                *(*fh).m_fd_rcvbuf.add((bit_idx >> 3) as usize) |= 1 << (bit_idx & 7);
+            }
+            i += 1;
+        }
+        write_ret
+    }
+}
+
+/// `cdvdfile_cache_read` (`cdvdman.c`).
+fn cdvdfile_cache_read(file: *mut IopFile, buf: *mut c_void, nbyte: i32) -> i32 {
+    unsafe {
+        if nbyte < 0 {
+            return -EINVAL_;
+        }
+        let fh = fh_at(file);
+        if fh.is_null() {
+            return -EIO_;
+        }
+        let nbyte_tmp = if (nbyte as u32) > (*fh).m_file_size.wrapping_sub((*fh).m_read_pos) {
+            (*fh).m_file_size.wrapping_sub((*fh).m_read_pos) as i32
+        } else {
+            nbyte
+        };
+        let mut fd_result = 0;
+        if nbyte_tmp > 0 {
+            fd_result = iomanX_lseek(
+                (*fh).m_cache_file_fd,
+                (*fh).m_read_pos.wrapping_add((*fh).m_sector_count_total as u32) as i32,
+                0,
+            );
+            if fd_result >= 0 {
+                fd_result = iomanX_read((*fh).m_cache_file_fd, buf, nbyte_tmp);
+                if fd_result >= 0 {
+                    (*fh).m_read_pos = (*fh).m_read_pos.wrapping_add(fd_result as u32);
+                }
+            }
+        }
+        fd_result
+    }
+}
+
+/// `cdvdfile_cache_fill_read` (`cdvdman.c`).
+fn cdvdfile_cache_fill_read(file: *mut IopFile, buf: *mut c_void, nbytes: i32) -> i32 {
+    let mut op_result = cdvdman_devready();
+    if op_result >= 0 {
+        op_result = cdrom_internal_write_cache(file, nbytes as u32);
+    } else {
+        unsafe {
+            (*data()).iocache = 0;
+        }
+    }
+    if op_result >= 0 {
+        op_result = cdvdfile_cache_read(file, buf, nbytes);
+    }
+    op_result
+}
+
+/// `path_tbl_init` (`cdvdman.c`): create/destroy the path-table cache.
+fn path_tbl_init(blocks: u32, fname: *mut u8, action: bool) -> i32 {
+    unsafe {
+        let d = data();
+        let mut num: i32 = 0;
+        let mut v: i32 = 0;
+        let mut cachedir = [0u8; 512];
+        if action {
+            let mut state: i32 = 0;
+            CpuSuspendIntr(&mut state);
+            (*d).pathtbl = AllocSysMemory(
+                1,
+                (core::mem::size_of::<PathtblEntry>() as i32) * blocks as i32,
+                core::ptr::null_mut(),
+            ) as *mut PathtblEntry;
+            if (*d).pathtbl.is_null() {
+                CpuResumeIntr(state);
+                (*d).pathtblflag = false;
+                return -ENOMEM_;
+            }
+            CpuResumeIntr(state);
+            c_strcpy(cachedir.as_mut_ptr(), fname);
+            c_strcat(cachedir.as_mut_ptr(), b"Cache_Path\0".as_ptr());
+            v = iomanX_open(cachedir.as_ptr(), O_TRUNC | O_CREAT | O_RDWR, 0x1FF);
+            if v >= 0 {
+                (*d).cache_path_fd = v;
+                if c_strncmp(cachedir.as_ptr(), b"pfs\0".as_ptr(), 3) == 0 {
+                    let mut blocksbs: u32 = blocks << 11;
+                    iomanX_ioctl2(
+                        (*d).cache_path_fd,
+                        PIOCALLOC,
+                        &mut blocksbs as *mut u32 as *mut c_void,
+                        core::mem::size_of::<u32>() as u32,
+                        core::ptr::null_mut(),
+                        0,
+                    );
+                }
+                let mut i = 0u32;
+                while i < blocks {
+                    v = iomanX_write(
+                        (*d).cache_path_fd,
+                        (*d).fs_rbuf.as_ptr() as *const c_void,
+                        (*d).fs_rbuf.len() as i32,
+                    );
+                    if v < 0 {
+                        break;
+                    }
+                    i += 1;
+                }
+                if v >= 0 {
+                    let mut state: i32 = 0;
+                    CpuSuspendIntr(&mut state);
+                    (*d).pathtblsize = blocks;
+                    let mut i = 0u32;
+                    while i < blocks {
+                        let e = (*d).pathtbl.add(i as usize);
+                        (*e).m_cache_hit_count = 0;
+                        (*e).m_layer = 0;
+                        (*e).m_nsec = 0;
+                        (*e).m_lsn = 0;
+                        (*e).m_cache_path_sz = 0;
+                        i += 1;
+                    }
+                    (*d).cache_path_size = 0;
+                    (*d).cache_count = 0;
+                    (*d).cache_table = 0;
+                    (*d).pathtblflag = true;
+                    CpuResumeIntr(state);
+                    return 0;
+                }
+            }
+        }
+        if (*d).cache_path_fd != -1 {
+            num = iomanX_close((*d).cache_path_fd);
+            if num >= 0 {
+                if c_strncmp(cachedir.as_ptr(), b"pfs\0".as_ptr(), 3) == 0 {
+                    num = iomanX_remove(cachedir.as_ptr());
+                } else if c_strncmp(cachedir.as_ptr(), b"host\0".as_ptr(), 4) == 0 {
+                    num = 0;
+                    iomanX_remove(cachedir.as_ptr());
+                }
+            }
+        }
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        (*d).cache_path_fd = -1;
+        (*d).cache_count = 0;
+        (*d).cache_table = 0;
+        (*d).cache_path_size = 0;
+        (*d).pathtblflag = false;
+        (*d).pathtblsize = 0;
+        FreeSysMemory((*d).pathtbl as *mut c_void);
+        (*d).pathtbl = core::ptr::null_mut();
+        CpuResumeIntr(state);
+        if action {
+            v
+        } else {
+            num
+        }
+    }
+}
+
+/// `sceCdSpinCtrlIOP` (`cdvdman.c`): store the spindle speed.
+pub extern "C" fn sceCdSpinCtrlIOP(speed: u32) -> i32 {
+    unsafe {
+        (*data()).spinctl = speed as i32;
+    }
+    1
 }
 
 /// `sceCdCancelPOffRdy` (`cdvdman.c`; upstream's `exports.tab` slot 73
@@ -3222,45 +4664,62 @@ pub extern "C" fn sceCdCancelPOffRdy(status: *mut u32) -> i32 {
         }
     }
 }
-extern "C" fn cdrom_unsup_getstat(
+
+// Non-device stubs for the extended ops table (upstream IOMANX_RETURN_VALUE).
+extern "C" fn cdrom_unsup_format(
     _file: *mut IopFile,
-    _name: *const u8,
-    _stat: *mut IoStat,
+    _dev: *const u8,
+    _blockdev: *const u8,
+    _arg: *mut c_void,
+    _arglen: i32,
 ) -> i32 {
-    -5
+    -EIO_
+}
+extern "C" fn cdrom_unsup_str(_file: *mut IopFile, _name: *const u8) -> i32 {
+    -EIO_
+}
+extern "C" fn cdrom_unsup_mkdir(_file: *mut IopFile, _path: *const u8, _mode: i32) -> i32 {
+    -EIO_
 }
 extern "C" fn cdrom_unsup_chstat(
     _file: *mut IopFile,
     _name: *const u8,
-    _stat: *mut IoStat,
+    _stat: *mut IoxStat,
     _mask: u32,
 ) -> i32 {
-    -5
+    -EIO_
 }
-
-static CDROM_OPS: IopDeviceOps = IopDeviceOps {
-    init: cdrom_init_op,
-    deinit: cdrom_deinit_op,
-    format: cdrom_unsup,
-    open: cdrom_open,
-    close: cdrom_close,
-    read: cdrom_read,
-    write: cdrom_unsup_write,
-    lseek: cdrom_lseek,
-    ioctl: cdrom_ioctl_op,
-    remove: cdrom_unsup_str,
-    mkdir: cdrom_unsup_str,
-    rmdir: cdrom_unsup_str,
-    dopen: cdrom_dopen,
-    dclose: cdrom_close,
-    dread: cdrom_dread,
-    getstat: cdrom_getstat,
-    chstat: cdrom_unsup_chstat,
-};
-
+extern "C" fn cdrom_unsup_str_str(_file: *mut IopFile, _a: *const u8, _b: *const u8) -> i32 {
+    -EIO_
+}
+extern "C" fn cdrom_unsup_sync(_file: *mut IopFile, _dev: *const u8, _flag: i32) -> i32 {
+    -EIO_
+}
+extern "C" fn cdrom_unsup_mount(
+    _file: *mut IopFile,
+    _fs: *const u8,
+    _dev: *const u8,
+    _flag: i32,
+    _arg: *mut c_void,
+    _arglen: i32,
+) -> i32 {
+    -EIO_
+}
+extern "C" fn cdrom_unsup_lseek64(_file: *mut IopFile, _off: i64, _whence: i32) -> i64 {
+    -EIO_ as i64
+}
+extern "C" fn cdrom_unsup_readlink(
+    _file: *mut IopFile,
+    _path: *const u8,
+    _buf: *mut u8,
+    _buflen: u32,
+) -> i32 {
+    -EIO_
+}
 extern "C" fn cdrom_unsup_write(_file: *mut IopFile, _ptr: *const u8, _size: i32) -> i32 {
-    -5
+    -EIO_
 }
+
 extern "C" fn cdrom_init_op(_dev: *mut IopDevice) -> i32 {
     0
 }
@@ -3268,12 +4727,44 @@ extern "C" fn cdrom_deinit_op(_dev: *mut IopDevice) -> i32 {
     0
 }
 
+static CDROM_OPS: IopDeviceOpsX = IopDeviceOpsX {
+    init: cdrom_init_op,
+    deinit: cdrom_deinit_op,
+    format: cdrom_unsup_format,
+    open: cdrom_open,
+    close: cdrom_close,
+    read: cdrom_read,
+    write: cdrom_unsup_write,
+    lseek: cdrom_lseek,
+    ioctl: cdrom_ioctl_op,
+    remove: cdrom_unsup_str,
+    mkdir: cdrom_unsup_mkdir,
+    rmdir: cdrom_unsup_str,
+    dopen: cdrom_dopen,
+    dclose: cdrom_close,
+    dread: cdrom_dread,
+    getstat: cdrom_getstat,
+    chstat: cdrom_unsup_chstat,
+    rename: cdrom_unsup_str_str,
+    chdir: cdrom_unsup_str,
+    sync: cdrom_unsup_sync,
+    mount: cdrom_unsup_mount,
+    umount: cdrom_unsup_str,
+    lseek64: cdrom_unsup_lseek64,
+    devctl: cdrom_devctl,
+    symlink: cdrom_unsup_str_str,
+    readlink: cdrom_unsup_readlink,
+    ioctl2: cdrom_ioctl2,
+};
+
 static mut CDROM_DEV: IopDevice = IopDevice {
     name: b"cdrom\0".as_ptr(),
-    device_type: IOP_DT_FS,
+    device_type: IOP_DT_FSEXT | IOP_DT_FS,
     version: 1,
     desc: b"CD-ROM \0".as_ptr(),
-    ops: core::ptr::addr_of!(CDROM_OPS),
+    // Extended table behind the plain ops pointer: iomanX reads all
+    // 27 slots because IOP_DT_FSEXT is set (see IopDeviceOpsX).
+    ops: core::ptr::addr_of!(CDROM_OPS) as *const prussia_iop_kernel::ioman::IopDeviceOps,
 };
 
 /// Upstream `cdrom_init` (eventflags + istruct reset), run from
@@ -3296,6 +4787,8 @@ fn cdrom_driver_init() {
         (*d).tray_is_open = false;
         (*d).ee_rpc_fno = 0;
         (*d).spinctl = -1;
+        (*d).spinnom = -1;
+        (*d).trycnt = -1;
         (*d).intr_evfid = create_ef(2); // EA_MULTI
         (*d).scmd_evfid = create_ef(2);
         (*d).ncmd_evfid = create_ef(2);
@@ -3311,7 +4804,7 @@ fn cdrom_driver_init() {
         let mut unused: i32 = 0;
         sceCdSC(0xFFFF_FFF3u32 as i32, &mut unused);
         let mut i = 0usize;
-        while i < 8 {
+        while i < (*d).fh.len() {
             (*d).fh.as_mut_ptr().add(i).write(FhInfo::new());
             i += 1;
         }
