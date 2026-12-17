@@ -24,7 +24,7 @@ pub extern "C" fn _SsTrapIntrProcIOP(userdata: *mut c_void) -> i32 {
 
 /// Alarm-shaped trampoline (the C code casts `_SsTrapIntrProcIOP` to the
 /// alarm callback type).
-extern "C" fn alarm_cb(userdata: *mut c_void) -> u32 {
+pub(crate) extern "C" fn alarm_cb(userdata: *mut c_void) -> u32 {
     _SsTrapIntrProcIOP(userdata) as u32
 }
 

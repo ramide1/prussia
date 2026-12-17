@@ -14,6 +14,7 @@
 #![allow(non_upper_case_globals)]
 #![allow(static_mut_refs)]
 
+pub mod api;
 pub mod auto;
 pub mod cc;
 pub mod ccadsr;
