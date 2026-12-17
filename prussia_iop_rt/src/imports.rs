@@ -988,8 +988,12 @@ extern "C" {
     pub fn sceCdIntToPos(i: u32, p: *mut CdlLocCd) -> *mut CdlLocCd;
     /// `sceCdRI` (cdvdman ordinal 22).
     pub fn sceCdRI(buffer: *mut u8, status: *mut u32) -> i32;
+    /// `sceCdWI` (cdvdman ordinal 23).
+    pub fn sceCdWI(buffer: *mut u8, status: *mut u32) -> i32;
     /// `sceCdReadClock` (cdvdman ordinal 24).
     pub fn sceCdReadClock(clock: *mut CdClock) -> i32;
+    /// `sceCdWriteClock` (cdvdman ordinal 25).
+    pub fn sceCdWriteClock(clock: *mut CdClock) -> i32;
     /// `sceCdStatus` (cdvdman ordinal 28).
     pub fn sceCdStatus() -> i32;
     /// `sceCdApplySCmd` (cdvdman ordinal 29).
@@ -1180,10 +1184,18 @@ core::arch::global_asm!(
     "sceCdRI:\n",
     ".word 0x03e00008\n",
     ".word 0x24000016\n",
+    ".globl sceCdWI\n",
+    "sceCdWI:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000017\n",
     ".globl sceCdReadClock\n",
     "sceCdReadClock:\n",
     ".word 0x03e00008\n",
     ".word 0x24000018\n",
+    ".globl sceCdWriteClock\n",
+    "sceCdWriteClock:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000019\n",
     ".globl sceCdStatus\n",
     "sceCdStatus:\n",
     ".word 0x03e00008\n",
