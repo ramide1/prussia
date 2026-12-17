@@ -105,13 +105,13 @@ pub unsafe fn spu_do_set_DmaCoreIndex(dma_core_index: i32) -> i32 {
 
     st().g_DmaCoreIndex = dma_core_index;
     if dma_core_index != 0 {
-        _SpuDataCallback(_spu_FiAutoDMA);
+        _SpuDataCallback(Some(_spu_FiAutoDMA));
         v1 = _spu_FiDMA;
     } else {
-        _SpuDataCallback(_spu_FiDMA);
+        _SpuDataCallback(Some(_spu_FiDMA));
         v1 = _spu_FiAutoDMA;
     }
-    crate::s_dcb::_SpuAutoDMACallback(v1);
+    crate::s_dcb::_SpuAutoDMACallback(Some(v1));
     st().g_DmaCoreIndex
 }
 
@@ -450,7 +450,7 @@ pub unsafe fn _spu_MGFsetRXX2(offset: i32, value: i32) {
 
 /// `_spu_FsetRXX` (`spu.c`).
 pub unsafe fn _spu_FsetRXX(l: i32, addr: u32, flag: i32) {
-    let base = 512 * st()._spu_core + l;
+    let base = 512i32.wrapping_mul(st()._spu_core).wrapping_add(l);
 
     if flag != 0 {
         w_rxx(base, (addr >> 17) as u16);
@@ -505,6 +505,20 @@ pub fn _spu_Fw1ts() {
 
     let mut i = 0;
     while i < 60 {
+        v1 = v1.wrapping_mul(13);
+        v1 = core::hint::black_box(v1);
+        i += 1;
+    }
+}
+
+/// The identical `_spu_wait_*` busy loop repeated after register
+/// writes in the `s_sv*` setters (two iterations of `v1 *= 13` with an
+/// optimisation barrier, upstream keeps them unrolled-off).
+pub fn _spu_wait() {
+    let mut v1: i32 = 1;
+
+    let mut i = 0;
+    while i < 2 {
         v1 = v1.wrapping_mul(13);
         v1 = core::hint::black_box(v1);
         i += 1;

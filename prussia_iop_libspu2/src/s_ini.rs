@@ -68,8 +68,8 @@ pub unsafe fn SpuStart() {
 
     st()._spu_isCalled = 1;
     let _ = CpuDisableIntr();
-    _SpuDataCallback(_spu_FiDMA);
-    _SpuAutoDMACallback(_spu_FiAutoDMA);
+    _SpuDataCallback(Some(_spu_FiDMA));
+    _SpuAutoDMACallback(Some(_spu_FiAutoDMA));
     st().gDMADeliverEvent = 0;
     let _ = CpuEnableIntr();
     let _ = EnableIntr(IOP_IRQ_DMA_SPU);

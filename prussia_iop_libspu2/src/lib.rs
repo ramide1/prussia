@@ -21,6 +21,13 @@
 //! - `s_stc` - transfer/auto-DMA callback accessors (`s_stc.c`).
 //! - `s_w0` - `SpuWrite0` (`s_w0.c`).
 //! - `st` - the streaming engine (`st.c`).
+//! - `note` - note/pitch conversion (`s_n2p.c`).
+//! - `voice_get`/`voice_set`/`voice_set_any` - the `s_g*`/`s_s*`
+//!   register wrappers.
+//! - `misc` - `SpuRead`/`SpuWrite`/`SpuQuit`/SPDIF setup and the other
+//!   standalone entry points (`s_r.c`, `s_w.c`, `s_wp.c`, `s_q.c`,
+//!   `s_do.c`, `s_rdd.c`, `s_se.c`, `s_sm.c`, `s_ih.c`, `s_it.c`,
+//!   `s_itc.c`).
 //!
 //! Pending: the remaining `s_*` register wrappers and the memory
 //! allocation helpers.
@@ -28,8 +35,12 @@
 #![no_std]
 #![allow(non_snake_case)]
 #![allow(unpredictable_function_pointer_comparisons)]
+#![allow(non_upper_case_globals)]
 
 pub mod config;
+pub mod consts;
+pub mod misc;
+pub mod note;
 pub mod regs;
 pub mod s_cb;
 pub mod s_dcb;
@@ -46,3 +57,6 @@ pub mod s_w0;
 pub mod spu;
 pub mod st;
 pub mod state;
+pub mod voice_get;
+pub mod voice_set;
+pub mod voice_set_any;
