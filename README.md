@@ -333,11 +333,12 @@ What remains is hardware-gated:
   `rom0:ROMVER` read; writes/flushes work).
 - **Remaining IOP ports** (all runtime-blocked on today's test setup —
   slim SCPH-70012, no Ethernet cable, no DEV9 modem, no internal HDD,
-  no AN986 adapter): `cdvdstm`, `xatapi`, `sdhd`.
-  Everything else, `vmcman`, `xfromman`, `libsnd2` and `rspu2drv`
-  included, is ported at least at load level (xfromman runtime needs
-  X-Flash hardware absent on the test console; `rspu2drv` is load-tested
-  on PCSX2). `netfs`, `smbman`
+  no AN986 adapter): `xatapi`; `cdvdstm` is ported but not yet linked as
+  an IRX (srxfixup IRX1 rejects 23 out-of-order HI16/LO16 pairs).
+  Everything else, `vmcman`, `xfromman`, `libsnd2`, `sdhd` and
+  `rspu2drv` included, is ported at least at load level (xfromman
+  runtime needs X-Flash hardware absent on the test console;
+  `libsnd2`/`sdhd`/`rspu2drv` are load-tested on PCSX2). `netfs`, `smbman`
   and `spduart` are ported at load level; their runtime paths need a
   LAN cable / DEV9 modem respectively.
   Runtime verification of already-ported drivers (USB classes,
