@@ -16,6 +16,7 @@
 
 pub mod midi;
 pub mod seq;
+pub mod snd;
 pub mod ss_init;
 pub mod state;
 pub mod vm;
