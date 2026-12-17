@@ -82,6 +82,7 @@ pub struct FatDriver {
 
 /// Directory iteration state (`fat_dir_list`).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FatDirList {
     pub direntry_cluster: u32,
     pub direntry_index: i32,
@@ -89,6 +90,7 @@ pub struct FatDirList {
 
 /// Seek cache record (`fat_dir_chain_record`).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FatDirChainRecord {
     pub cluster: u32,
     pub index: u32,
@@ -96,6 +98,7 @@ pub struct FatDirChainRecord {
 
 /// A decoded directory entry / open file (`fat_dir`).
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct FatDir {
     pub attr: u8,
     pub name: [u8; FAT_MAX_NAME],
@@ -112,10 +115,6 @@ pub struct FatDir {
     pub chain: [FatDirChainRecord; DIR_CHAIN_SIZE],
 }
 
-const EMPTY_CHAIN: FatDirChainRecord = FatDirChainRecord {
-    cluster: 0,
-    index: 0,
-};
 
 /// `fat_cluster2sector` (`fat.h`).
 #[inline(always)]
@@ -836,7 +835,7 @@ unsafe fn fat_get_direntry_start_cluster(
     dir.sname[0] = 0;
     dir.name[0] = 0;
 
-    let mut ret = fat_get_direntry_sector_data(fatd, start_cluster, &mut start_sector, &mut dir_sector);
+    let ret = fat_get_direntry_sector_data(fatd, start_cluster, &mut start_sector, &mut dir_sector);
     if ret < 0 {
         return ret;
     }
@@ -1034,7 +1033,7 @@ pub unsafe fn fat_read_file(
 
         let mut i = cluster_skip;
         while i < chain_size as u32 && size > 0 {
-            let mut start_sector = fat_cluster2sector(
+            let start_sector = fat_cluster2sector(
                 &(*fatd).part_bpb,
                 *core::ptr::addr_of!((*fatd).cbuf[0]).add(i as usize),
             );

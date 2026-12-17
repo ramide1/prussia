@@ -14,8 +14,11 @@
 //!   directory-space management and file writes (`fat_write.c`).
 //! - `part_driver` - MBR parsing and partition mounting
 //!   (`part_driver.c`).
+//! - `fs_driver` - the iomanX filesystem device (`fs_driver.c`,
+//!   IEEE1394_disk flavour: `devctl`/`ioctl2` are `EIO` stubs and the
+//!   device name is supplied by the consumer).
 //!
-//! Still pending: `fs_driver` (`fs_driver.c`). The upstream
+//! Every upstream vfat source file is now ported. The upstream
 //! `BUILDING_USBHDFSD`-specific
 //! compile-time flavour is out of scope (Prussia ports `usbmass_bd`
 //! instead; see `prussia_iop_usbhdfsd`), as is the
@@ -23,11 +26,11 @@
 //! their flavour's block size to [`scache::scache_init`].
 
 #![no_std]
-#![feature(asm_experimental_arch)]
 
 pub mod common;
 pub mod fat;
 pub mod fat_driver;
 pub mod fat_write;
+pub mod fs_driver;
 pub mod part_driver;
 pub mod scache;

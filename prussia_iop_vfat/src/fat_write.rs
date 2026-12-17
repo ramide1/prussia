@@ -34,8 +34,8 @@ const EISDIR: i32 = 21;
 const EINVAL: i32 = 22;
 const ENOSPC: i32 = 28;
 const EMLINK: i32 = 31;
-const ENAMETOOLONG: i32 = 36;
-const ENOTEMPTY: i32 = 39;
+const ENAMETOOLONG: i32 = 91;
+const ENOTEMPTY: i32 = 90;
 const ENOTDIR: i32 = 20;
 
 const DATE_CREATE: i32 = 1;
