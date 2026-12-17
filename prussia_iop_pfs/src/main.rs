@@ -23,14 +23,16 @@
 //!   serialization with checksum and write-back, data-segment
 //!   extension and `fileTransfer`-style zone writes;
 //! - inode creation/removal and directory mutation: `open` with
-//!   O_CREAT/O_EXCL/O_TRUNC, `remove`, `mkdir`, `rmdir` (dentry
-//!   insert/merge/remove in the parent, "." / ".." for new dirs,
-//!   zone free on delete). Metadata is written straight to disc
-//!   (no journal record of these writes) and SEGI creation is not
-//!   ported yet (`-ENOSPC` once the 114 SEGD entries are full).
+//!   O_CREAT/O_EXCL/O_TRUNC, `remove`, `mkdir`, `rmdir`, `rename`
+//!   (dentry move with the ".." fixup and the move-into-itself check),
+//!   `chstat` and `symlink` (dentry insert/merge/remove in the parent,
+//!   "." / ".." for new dirs, zone free on delete). Metadata is
+//!   written straight to disc (no journal record of these writes) and
+//!   SEGI creation is not ported yet (`-ENOSPC` once the 114 SEGD
+//!   entries are full).
 //! Deviations from upstream (documented, no silent change):
-//! rename/format/chstat/symlink, attr add/delete and the
-//! alloc/free ioctls are still rejected; journal replay at mount is
+//! format, attr add/delete and the alloc/free ioctls are still
+//! rejected; journal replay at mount is
 //! done (upstream `pfsJournalRestore`: magic/checksum validated,
 //! logged blocks replayed and the journal reset) and
 //! `PDIOC_CLRFSCKSTAT` rewrites the superblock fsck word; the
@@ -185,6 +187,13 @@ const ENOSPC: i32 = 28;
 const ENOTEMPTY: i32 = 90;
 /// PFS file attribute: closed bit (`PFS_FIO_ATTR_CLOSED`).
 const FIO_ATTR_CLOSED: u16 = 0x0080;
+// `chstat` mask bits (`iox_stat.h`).
+const FIO_CST_MODE: u32 = 0x0001;
+const FIO_CST_ATTR: u32 = 0x0002;
+const FIO_CST_SIZE: u32 = 0x0004;
+const FIO_CST_CT: u32 = 0x0008;
+const FIO_CST_AT: u32 = 0x0010;
+const FIO_CST_MT: u32 = 0x0020;
 /// O_RDWR.
 const O_RDWR: i32 = 0x0003;
 
@@ -946,6 +955,35 @@ fn resolve_path(mnt: *mut Mount, path: *const u8) -> Result<(Inode, BlockInfo), 
     }
 }
 
+/// Resolve `path` without following a symlink in the final component
+/// (upstream `pfsInodeGetFile`, used by getstat/chdir/readlink/chstat/
+/// remove/rename). Simple paths keep the full resolver's behaviour.
+#[inline(never)]
+fn resolve_path_nf(mnt: *mut Mount, path: *const u8) -> Result<(Inode, BlockInfo), i32> {
+    unsafe {
+        let mut len = 0usize;
+        let mut p = path;
+        while *p != 0 {
+            len += 1;
+            p = p.add(1);
+        }
+        let simple = len == 0
+            || (len == 1 && (*path == b'/' || *path == b'.'))
+            || (len == 2 && *path == b'.' && *path.add(1) == b'.');
+        if simple {
+            return resolve_path(mnt, path);
+        }
+        let (parent, parent_bi, name, nlen) = split_parent(mnt, path)?;
+        let (bi, ino) = lookup_in_dir(
+            mnt,
+            &parent,
+            parent_bi,
+            core::slice::from_raw_parts(name.as_ptr(), nlen),
+        )?;
+        Ok((ino, bi))
+    }
+}
+
 /// `fioStatFiller` transliteration.
 #[inline(never)]
 fn fill_stat(ino: &Inode, stat: *mut IoxStat) {
@@ -1087,6 +1125,12 @@ fn write_inode(mnt: *mut Mount, bi: BlockInfo, ino: &Inode) -> Result<(), i32> {
         wd32(buf.add(996), ino.number_data);
         wd32(buf.add(1000), ino.number_segdesg);
         wd32(buf.add(1004), ino.subpart);
+        if ino.mode & S_IFMT == S_IFLNK {
+            // target string lives at data[1] (meta offset 48)
+            let n = core::cmp::min(ino.link_len, 255);
+            core::ptr::copy_nonoverlapping(ino.link.as_ptr(), buf.add(48), n);
+            *buf.add(48 + n) = 0;
+        }
         let mut sum: u32 = 0;
         let mut k = 1usize;
         while k < 256 {
@@ -2326,7 +2370,7 @@ extern "C" fn pfs_getstat(file: *mut IopFile, name: *const u8, stat: *mut IoxSta
             return -ENODEV;
         }
         fs_lock();
-        let r = resolve_path(mnt, name);
+        let r = resolve_path_nf(mnt, name);
         let out = match r {
             Ok((ino, _bi)) => {
                 fill_stat(&ino, stat);
@@ -2346,7 +2390,7 @@ extern "C" fn pfs_chdir(file: *mut IopFile, name: *const u8) -> i32 {
             return -ENODEV;
         }
         fs_lock();
-        let r = resolve_path(mnt, name);
+        let r = resolve_path_nf(mnt, name);
         let out = match r {
             Ok((ino, bi)) => {
                 if ino.mode & S_IFMT == S_IFDIR {
@@ -2375,7 +2419,7 @@ extern "C" fn pfs_readlink(
             return -ENODEV;
         }
         fs_lock();
-        let r = resolve_path(mnt, path);
+        let r = resolve_path_nf(mnt, path);
         let out = match r {
             Ok((ino, _bi)) => {
                 if ino.mode & S_IFMT == S_IFLNK {
@@ -2579,6 +2623,275 @@ extern "C" fn pfs_ioctl2(
     }
 }
 
+// --- rename / chstat / symlink ---
+
+/// Is any open slot using the inode at `bi`? (upstream `clink->nused`
+/// reference counts).
+#[inline(never)]
+fn inode_slot_busy(bi: BlockInfo) -> bool {
+    unsafe {
+        let d = inner();
+        let mut i = 0usize;
+        while i < MAX_OPEN {
+            let sl = (*d).slots.as_ptr().add(i);
+            if (*sl).used && (*sl).inode_bi.number == bi.number && (*sl).inode_bi.subpart == bi.subpart {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+}
+
+/// Parent blockinfo from a directory's ".." dentry.
+#[inline(never)]
+fn dir_parent(mnt: *mut Mount, bi: BlockInfo) -> Result<BlockInfo, i32> {
+    unsafe {
+        let ino = read_inode(mnt, bi, SEGD_MAGIC)?;
+        let mut hdr = [0u8; 8];
+        if stream_read(mnt, &ino, 12, hdr.as_mut_ptr(), 8)? != 8 {
+            return Err(EIO);
+        }
+        Ok(BlockInfo {
+            number: rd32(hdr.as_ptr()),
+            subpart: hdr[4] as u16,
+            count: 1,
+        })
+    }
+}
+
+/// Is `target` an ancestor of `start` (or `start` itself)? Used to refuse
+/// moving a directory into itself during rename.
+#[inline(never)]
+fn is_ancestor(mnt: *mut Mount, start: BlockInfo, target: BlockInfo) -> bool {
+    unsafe {
+        let mut bi = start;
+        let mut guard = 0u32;
+        loop {
+            if bi.number == target.number && bi.subpart == target.subpart {
+                return true;
+            }
+            if bi.number == (*mnt).root.number && bi.subpart == (*mnt).root.subpart {
+                return false;
+            }
+            bi = match dir_parent(mnt, bi) {
+                Ok(v) => v,
+                Err(_) => return false,
+            };
+            guard += 1;
+            if guard > 1000 {
+                return false;
+            }
+        }
+    }
+}
+
+/// `pfsFioRename` (`pfs_fio.c`).
+#[inline(never)]
+fn rename_impl(mnt: *mut Mount, old: *const u8, new_: *const u8) -> i32 {
+    unsafe {
+        let (mut pold, pold_bi, mut n1, l1) = match split_parent(mnt, old) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let (iold, iold_bi) = match resolve_path_nf(mnt, old) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let (mut pnew, pnew_bi, mut n2, l2) = match split_parent(mnt, new_) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let inew = resolve_path_nf(mnt, new_).ok();
+        let f = iold.mode & S_IFMT == S_IFDIR;
+        let same = pold_bi.number == pnew_bi.number && pold_bi.subpart == pnew_bi.subpart;
+        if let Some((inew_ino, inew_bi)) = inew {
+            if f {
+                if inew_ino.mode & S_IFMT != S_IFDIR {
+                    return -ENOTDIR;
+                }
+                match dir_is_empty(mnt, &inew_ino) {
+                    Err(e) => return e,
+                    Ok(false) => return -ENOTEMPTY,
+                    Ok(true) => {}
+                }
+            } else if inew_ino.mode & S_IFMT == S_IFDIR {
+                return -EISDIR;
+            }
+            if inew_bi.number == iold_bi.number && inew_bi.subpart == iold_bi.subpart {
+                return 0;
+            }
+            if inode_slot_busy(inew_bi) {
+                return -EBUSY;
+            }
+        }
+        if f && !same && is_ancestor(mnt, pnew_bi, iold_bi) {
+            return -EINVAL;
+        }
+        if !access_ok(&pold, 3) || !access_ok(&pnew, 3) {
+            return -EACCES;
+        }
+        if inew.is_some() {
+            if let Err(e) = dir_remove_entry(mnt, &mut pnew, pnew_bi, n2.as_ptr(), l2) {
+                return e;
+            }
+        }
+        if let Err(e) = dir_remove_entry(mnt, &mut pold, pold_bi, n1.as_ptr(), l1) {
+            return e;
+        }
+        if let Err(e) = dir_add_entry(mnt, &mut pnew, pnew_bi, n2.as_ptr(), l2, iold_bi, iold.mode) {
+            return e;
+        }
+        if f && !same {
+            let mut patch = [0u8; 5];
+            wd32(patch.as_mut_ptr(), pnew_bi.number);
+            patch[4] = pnew_bi.subpart as u8;
+            if let Err(e) = write_data(mnt, &iold, 12, patch.as_ptr(), 5) {
+                return e;
+            }
+        }
+        if let Some((inew_ino, inew_bi)) = inew {
+            if let Err(e) = delete_inode(mnt, &inew_ino, inew_bi) {
+                return e;
+            }
+        }
+        let _ = &mut n1;
+        let _ = &mut n2;
+        0
+    }
+}
+
+extern "C" fn pfs_rename(file: *mut IopFile, old: *const u8, new_: *const u8) -> i32 {
+    unsafe {
+        let mnt = mount_at((*file).unit);
+        if mnt.is_null() {
+            return -ENODEV;
+        }
+        if (*mnt).flags & MOUNT_RDONLY != 0 {
+            return -EROFS;
+        }
+        fs_lock();
+        let rv = rename_impl(mnt, old, new_);
+        fs_unlock();
+        rv
+    }
+}
+
+/// `pfsFioChstat` (`pfs_fio.c`).
+extern "C" fn pfs_chstat(file: *mut IopFile, name: *const u8, stat: *mut IoxStat, mask: u32) -> i32 {
+    unsafe {
+        let mnt = mount_at((*file).unit);
+        if mnt.is_null() {
+            return -ENODEV;
+        }
+        if (*mnt).flags & MOUNT_RDONLY != 0 {
+            return -EROFS;
+        }
+        fs_lock();
+        let mut rv = 0;
+        match resolve_path_nf(mnt, name) {
+            Err(e) => rv = e,
+            Ok((mut ino, bi)) => {
+                if !access_ok(&ino, 2) {
+                    rv = -EACCES;
+                } else {
+                    let st = &*stat;
+                    if mask & FIO_CST_MODE != 0 && ino.mode & S_IFMT != S_IFLNK {
+                        ino.mode = (ino.mode & S_IFMT) | (st.mode as u16 & 0xFFF);
+                    }
+                    if mask & FIO_CST_ATTR != 0 {
+                        ino.attr = (ino.attr & 0xA0) | (st.attr as u16 & 0xFF5F);
+                    }
+                    if mask & FIO_CST_SIZE != 0 {
+                        rv = -EACCES;
+                    }
+                    if mask & FIO_CST_CT != 0 {
+                        ino.ctime = st.ctime;
+                    }
+                    if mask & FIO_CST_AT != 0 {
+                        ino.atime = st.atime;
+                    }
+                    if mask & FIO_CST_MT != 0 {
+                        ino.mtime = st.mtime;
+                    }
+                    if rv == 0 {
+                        if let Err(e) = write_inode(mnt, bi, &ino) {
+                            rv = e;
+                        }
+                    }
+                }
+            }
+        }
+        fs_unlock();
+        rv
+    }
+}
+
+/// `pfsFioSymlink` (`pfs_fio.c`): create a symlink whose target is
+/// stored like upstream in `data[1]`.
+extern "C" fn pfs_symlink(file: *mut IopFile, old: *const u8, new_: *const u8) -> i32 {
+    unsafe {
+        if old.is_null() || new_.is_null() {
+            return -ENOENT;
+        }
+        let mnt = mount_at((*file).unit);
+        if mnt.is_null() {
+            return -ENODEV;
+        }
+        if (*mnt).flags & MOUNT_RDONLY != 0 {
+            return -EROFS;
+        }
+        fs_lock();
+        let mut rv = 0;
+        match resolve_path_nf(mnt, new_) {
+            Ok(_) => rv = -EEXIST,
+            Err(e) if e != ENOENT => rv = e,
+            Err(_) => match split_parent(mnt, new_) {
+                Err(e) => rv = e,
+                Ok((mut parent, parent_bi, mut fname, nlen)) => {
+                    let smode = S_IFLNK | 0x1FF;
+                    match inode_create(mnt, &parent, smode, 0xFFFF, 0xFFFF) {
+                        Err(e) => rv = e,
+                        Ok((mut child, child_bi)) => {
+                            let mut tl = 0usize;
+                            while tl < 255 && *old.add(tl) != 0 {
+                                child.link[tl] = *old.add(tl);
+                                tl += 1;
+                            }
+                            child.link[tl] = 0;
+                            child.link_len = tl;
+                            let w = write_inode(mnt, child_bi, &child);
+                            match w {
+                                Err(e) => {
+                                    let _ = delete_inode(mnt, &child, child_bi);
+                                    rv = e;
+                                }
+                                Ok(()) => match dir_add_entry(
+                                    mnt,
+                                    &mut parent,
+                                    parent_bi,
+                                    fname.as_mut_ptr(),
+                                    nlen,
+                                    child_bi,
+                                    smode,
+                                ) {
+                                    Err(e) => {
+                                        let _ = delete_inode(mnt, &child, child_bi);
+                                        rv = e;
+                                    }
+                                    Ok(()) => rv = 0,
+                                },
+                            }
+                        }
+                    }
+                }
+            },
+        }
+        fs_unlock();
+        rv
+    }
+}
+
 // --- iomanX wrappers / stubs ---
 
 extern "C" fn pfs_ret0_dev(_dev: *mut IopDevice) -> i32 {
@@ -2631,7 +2944,7 @@ fn remove_common(file: *mut IopFile, path: *const u8, is_dir: bool) -> i32 {
             return -EROFS;
         }
         fs_lock();
-        let out = match resolve_path(mnt, path) {
+        let out = match resolve_path_nf(mnt, path) {
             Err(e) => e,
             Ok((ino, bi)) => {
                 let mut rv = 0;
@@ -2716,7 +3029,7 @@ extern "C" fn pfs_mkdir(file: *mut IopFile, path: *const u8, mode: i32) -> i32 {
         }
         fs_lock();
         let mut rv = 0;
-        match resolve_path(mnt, path) {
+        match resolve_path_nf(mnt, path) {
             Ok(_) => rv = -EEXIST,
             Err(e) if e != ENOENT => rv = e,
             Err(_) => match split_parent(mnt, path) {
@@ -2754,13 +3067,6 @@ extern "C" fn pfs_mkdir(file: *mut IopFile, path: *const u8, mode: i32) -> i32 {
         rv
     }
 }
-extern "C" fn pfs_eacces_rename(
-    _file: *mut IopFile,
-    _old: *const u8,
-    _new: *const u8,
-) -> i32 {
-    -EACCES
-}
 extern "C" fn pfs_format_x(
     _file: *mut IopFile,
     _dev: *const u8,
@@ -2773,21 +3079,6 @@ extern "C" fn pfs_format_x(
 extern "C" fn pfs_sync(_file: *mut IopFile, _dev: *const u8, _flag: i32) -> i32 {
     // nothing to flush in the read-only port
     0
-}
-extern "C" fn pfs_chstat_x(
-    _file: *mut IopFile,
-    _name: *const u8,
-    _stat: *mut IoxStat,
-    _mask: u32,
-) -> i32 {
-    -EACCES
-}
-extern "C" fn pfs_symlink_x(
-    _file: *mut IopFile,
-    _old: *const u8,
-    _new: *const u8,
-) -> i32 {
-    -EACCES
 }
 
 static PFS_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
@@ -2807,15 +3098,15 @@ static PFS_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
     dclose: pfs_close,
     dread: pfs_dread,
     getstat: pfs_getstat,
-    chstat: pfs_chstat_x,
-    rename: pfs_eacces_rename,
+    chstat: pfs_chstat,
+    rename: pfs_rename,
     chdir: pfs_chdir,
     sync: pfs_sync,
     mount: pfs_mount,
     umount: pfs_umount,
     lseek64: pfs_lseek64,
     devctl: pfs_devctl,
-    symlink: pfs_symlink_x,
+    symlink: pfs_symlink,
     readlink: pfs_readlink,
     ioctl2: pfs_ioctl2,
 };
