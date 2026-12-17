@@ -14,7 +14,9 @@
 #![allow(non_upper_case_globals)]
 #![allow(static_mut_refs)]
 
+pub mod auto;
 pub mod midi;
+pub mod pb;
 pub mod pitch;
 pub mod seq;
 pub mod snd;
