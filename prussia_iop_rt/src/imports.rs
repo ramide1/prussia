@@ -4590,3 +4590,29 @@ core::arch::global_asm!(
     ".globl acSramWrite\nacSramWrite:\n.word 0x03e00008\n.word 0x24000009\n",
     ".word 0, 0\n",
 );
+
+// ---- s147mdev (System 147 multi-device manager) import table ----------
+
+#[cfg(feature = "s147mdev-imports")]
+extern "C" {
+    /// `s147mdev_4_addfs` (s147mdev ordinal 4): register a device.
+    pub fn s147mdev_4_addfs(drv: *mut core::ffi::c_void, unit10: i32) -> i32;
+    /// `s147mdev_5_delfs` (5).
+    pub fn s147mdev_5_delfs(unit10: i32) -> i32;
+}
+
+#[cfg(feature = "s147mdev-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_s147mdev\n",
+    "_imp_s147mdev:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"s147mdev\\0\"\n",
+    ".globl s147mdev_4_addfs\ns147mdev_4_addfs:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl s147mdev_5_delfs\ns147mdev_5_delfs:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".word 0, 0\n",
+);
