@@ -44,6 +44,7 @@ pub mod consts;
 pub mod misc;
 pub mod note;
 pub mod regs;
+pub mod reverb;
 pub mod s_cb;
 pub mod s_dcb;
 pub mod s_f;

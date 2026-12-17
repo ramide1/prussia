@@ -202,6 +202,78 @@ pub struct SpuCommonAttr {
     pub ext: SpuExtAttr,
 }
 
+/// `libspu2_reverb_param_entry_t` (`libspu2_internal.h`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Libspu2ReverbParamEntry {
+    /// `flags`.
+    pub flags: u32,
+    /// `dAPF1`.
+    pub dAPF1: u16,
+    /// `dAPF2`.
+    pub dAPF2: u16,
+    /// `vIIR`.
+    pub vIIR: u16,
+    /// `vCOMB1`.
+    pub vCOMB1: u16,
+    /// `vCOMB2`.
+    pub vCOMB2: u16,
+    /// `vCOMB3`.
+    pub vCOMB3: u16,
+    /// `vCOMB4`.
+    pub vCOMB4: u16,
+    /// `vWALL`.
+    pub vWALL: u16,
+    /// `vAPF1`.
+    pub vAPF1: u16,
+    /// `vAPF2`.
+    pub vAPF2: u16,
+    /// `mLSAME`.
+    pub mLSAME: u16,
+    /// `mRSAME`.
+    pub mRSAME: u16,
+    /// `mLCOMB1`.
+    pub mLCOMB1: u16,
+    /// `mRCOMB1`.
+    pub mRCOMB1: u16,
+    /// `mLCOMB2`.
+    pub mLCOMB2: u16,
+    /// `mRCOMB2`.
+    pub mRCOMB2: u16,
+    /// `dLSAME`.
+    pub dLSAME: u16,
+    /// `dRSAME`.
+    pub dRSAME: u16,
+    /// `mLDIFF`.
+    pub mLDIFF: u16,
+    /// `mRDIFF`.
+    pub mRDIFF: u16,
+    /// `mLCOMB3`.
+    pub mLCOMB3: u16,
+    /// `mRCOMB3`.
+    pub mRCOMB3: u16,
+    /// `mLCOMB4`.
+    pub mLCOMB4: u16,
+    /// `mRCOMB4`.
+    pub mRCOMB4: u16,
+    /// `dLDIFF`.
+    pub dLDIFF: u16,
+    /// `dRDIFF`.
+    pub dRDIFF: u16,
+    /// `mLAPF1`.
+    pub mLAPF1: u16,
+    /// `mRAPF1`.
+    pub mRAPF1: u16,
+    /// `mLAPF2`.
+    pub mLAPF2: u16,
+    /// `mRAPF2`.
+    pub mRAPF2: u16,
+    /// `vLIN`.
+    pub vLIN: u16,
+    /// `vRIN`.
+    pub vRIN: u16,
+}
+
 /// `libspu2_malloc_t` (`libspu2_internal.h`).
 #[repr(C)]
 pub struct Libspu2Malloc {
