@@ -119,6 +119,9 @@ s147mdev-imports = []
 # The s147nand import table (System 147 NAND flash filesystem) for
 # consumers such as romwrite.
 s147nand-imports = []
+# The accdvd import table (arcade CD/DVD control core) for consumers
+# such as accdvde.
+accdvd-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

@@ -4717,3 +4717,136 @@ core::arch::global_asm!(
     ".globl s147nand_30_bytes2pagesnoeccround\ns147nand_30_bytes2pagesnoeccround:\n.word 0x03e00008\n.word 0x2400001e\n",
     ".word 0, 0\n",
 );
+
+// ---- accdvd (arcade CD/DVD control core) import table -----------------
+
+#[cfg(feature = "accdvd-imports")]
+extern "C" {
+    /// `cdc_module_restart` (accdvd ordinal 41).
+    pub fn cdc_module_restart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `cdc_module_start` (42).
+    pub fn cdc_module_start(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `cdc_module_status` (43).
+    pub fn cdc_module_status() -> i32;
+    /// `cdc_module_stop` (44).
+    pub fn cdc_module_stop() -> i32;
+    /// `cdc_geterrno` (45).
+    pub fn cdc_geterrno() -> i32;
+    /// `cdc_getfno` (46).
+    pub fn cdc_getfno() -> i32;
+    /// `cdc_seterrno` (47).
+    pub fn cdc_seterrno(ret: i32) -> i32;
+    /// `cdc_xfer` (48).
+    pub fn cdc_xfer(
+        dst: *mut core::ffi::c_void,
+        src: *mut core::ffi::c_void,
+        len: i32,
+        dir: i32,
+    ) -> i32;
+    /// `cdc_error` (49).
+    pub fn cdc_error() -> i32;
+    /// `cdc_lookup` (50).
+    pub fn cdc_lookup(
+        fp: *mut core::ffi::c_void,
+        name: *const u8,
+        namlen: i32,
+        xfer: *mut core::ffi::c_void,
+    ) -> i32;
+    /// `cdc_medium` (51).
+    pub fn cdc_medium() -> i32;
+    /// `cdc_readtoc` (52).
+    pub fn cdc_readtoc(toc: *mut u8, xfer: *mut core::ffi::c_void) -> i32;
+    /// `cdc_ready` (53).
+    pub fn cdc_ready(nonblocking: i32) -> i32;
+    /// `cdc_sync` (54).
+    pub fn cdc_sync(nonblocking: i32) -> i32;
+    /// `cdc_pause` (55).
+    pub fn cdc_pause(done: *mut core::ffi::c_void) -> i32;
+    /// `cdc_standby` (56).
+    pub fn cdc_standby(done: *mut core::ffi::c_void) -> i32;
+    /// `cdc_stat` (57).
+    pub fn cdc_stat() -> i32;
+    /// `cdc_stop` (58).
+    pub fn cdc_stop(done: *mut core::ffi::c_void) -> i32;
+    /// `cdc_tray` (59).
+    pub fn cdc_tray(mode: i32, traycnt: *mut u32) -> i32;
+    /// `cdc_seek` (60).
+    pub fn cdc_seek(lsn: u32, done: *mut core::ffi::c_void) -> i32;
+    /// `cdc_read` (61).
+    pub fn cdc_read(
+        lsn: u32,
+        buf: *mut core::ffi::c_void,
+        sectors: i32,
+        mode: *const CdRMode,
+        xfer: *mut core::ffi::c_void,
+        done: *mut core::ffi::c_void,
+    ) -> i32;
+    /// `cdc_getpos` (62).
+    pub fn cdc_getpos() -> i32;
+    /// `cdc_inits` (63).
+    pub fn cdc_inits(buf: *mut core::ffi::c_void, size: u32, bsize: u32) -> i32;
+    /// `cdc_seeks` (64).
+    pub fn cdc_seeks(lsn: u32) -> i32;
+    /// `cdc_reads` (65).
+    pub fn cdc_reads(
+        buf: *mut core::ffi::c_void,
+        sectors: i32,
+        mode: i32,
+        errp: *mut i32,
+        xfer: *mut core::ffi::c_void,
+    ) -> i32;
+    /// `cdc_starts` (66).
+    pub fn cdc_starts(lsn: u32, mode: *const CdRMode) -> i32;
+    /// `cdc_stats` (67).
+    pub fn cdc_stats() -> i32;
+    /// `cdc_stops` (68).
+    pub fn cdc_stops() -> i32;
+    /// `cdc_pauses` (69).
+    pub fn cdc_pauses() -> i32;
+    /// `cdc_resumes` (70).
+    pub fn cdc_resumes() -> i32;
+}
+
+#[cfg(feature = "accdvd-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_accdvd\n",
+    "_imp_accdvd:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"accdvd\\0\\0\"\n",
+    ".globl cdc_module_restart\ncdc_module_restart:\n.word 0x03e00008\n.word 0x24000029\n",
+    ".globl cdc_module_start\ncdc_module_start:\n.word 0x03e00008\n.word 0x2400002a\n",
+    ".globl cdc_module_status\ncdc_module_status:\n.word 0x03e00008\n.word 0x2400002b\n",
+    ".globl cdc_module_stop\ncdc_module_stop:\n.word 0x03e00008\n.word 0x2400002c\n",
+    ".globl cdc_geterrno\ncdc_geterrno:\n.word 0x03e00008\n.word 0x2400002d\n",
+    ".globl cdc_getfno\ncdc_getfno:\n.word 0x03e00008\n.word 0x2400002e\n",
+    ".globl cdc_seterrno\ncdc_seterrno:\n.word 0x03e00008\n.word 0x2400002f\n",
+    ".globl cdc_xfer\ncdc_xfer:\n.word 0x03e00008\n.word 0x24000030\n",
+    ".globl cdc_error\ncdc_error:\n.word 0x03e00008\n.word 0x24000031\n",
+    ".globl cdc_lookup\ncdc_lookup:\n.word 0x03e00008\n.word 0x24000032\n",
+    ".globl cdc_medium\ncdc_medium:\n.word 0x03e00008\n.word 0x24000033\n",
+    ".globl cdc_readtoc\ncdc_readtoc:\n.word 0x03e00008\n.word 0x24000034\n",
+    ".globl cdc_ready\ncdc_ready:\n.word 0x03e00008\n.word 0x24000035\n",
+    ".globl cdc_sync\ncdc_sync:\n.word 0x03e00008\n.word 0x24000036\n",
+    ".globl cdc_pause\ncdc_pause:\n.word 0x03e00008\n.word 0x24000037\n",
+    ".globl cdc_standby\ncdc_standby:\n.word 0x03e00008\n.word 0x24000038\n",
+    ".globl cdc_stat\ncdc_stat:\n.word 0x03e00008\n.word 0x24000039\n",
+    ".globl cdc_stop\ncdc_stop:\n.word 0x03e00008\n.word 0x2400003a\n",
+    ".globl cdc_tray\ncdc_tray:\n.word 0x03e00008\n.word 0x2400003b\n",
+    ".globl cdc_seek\ncdc_seek:\n.word 0x03e00008\n.word 0x2400003c\n",
+    ".globl cdc_read\ncdc_read:\n.word 0x03e00008\n.word 0x2400003d\n",
+    ".globl cdc_getpos\ncdc_getpos:\n.word 0x03e00008\n.word 0x2400003e\n",
+    ".globl cdc_inits\ncdc_inits:\n.word 0x03e00008\n.word 0x2400003f\n",
+    ".globl cdc_seeks\ncdc_seeks:\n.word 0x03e00008\n.word 0x24000040\n",
+    ".globl cdc_reads\ncdc_reads:\n.word 0x03e00008\n.word 0x24000041\n",
+    ".globl cdc_starts\ncdc_starts:\n.word 0x03e00008\n.word 0x24000042\n",
+    ".globl cdc_stats\ncdc_stats:\n.word 0x03e00008\n.word 0x24000043\n",
+    ".globl cdc_stops\ncdc_stops:\n.word 0x03e00008\n.word 0x24000044\n",
+    ".globl cdc_pauses\ncdc_pauses:\n.word 0x03e00008\n.word 0x24000045\n",
+    ".globl cdc_resumes\ncdc_resumes:\n.word 0x03e00008\n.word 0x24000046\n",
+    ".word 0, 0\n",
+);

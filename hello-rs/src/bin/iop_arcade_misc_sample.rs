@@ -41,6 +41,7 @@ fn main() -> ! {
         ("acatad", include_bytes!("../../assets/acatad-rs.irx").as_slice()),
         ("acflash", include_bytes!("../../assets/acflash-rs.irx").as_slice()),
         ("accdvd", include_bytes!("../../assets/accdvd-rs.irx").as_slice()),
+        ("accdvde", include_bytes!("../../assets/accdvde-rs.irx").as_slice()),
         ("acmeme", include_bytes!("../../assets/acmeme-rs.irx").as_slice()),
         ("acuart", include_bytes!("../../assets/acuart-rs.irx").as_slice()),
         ("acuart_tty", include_bytes!("../../assets/acuart_tty-rs.irx").as_slice()),
