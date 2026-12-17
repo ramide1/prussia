@@ -6,6 +6,7 @@
 //!
 //! - `regs` - SPU2 register access helpers.
 //! - `config` - the IOP configuration register tables (`config.c`).
+//! - `s_sfr` - `SpuStopFreeRun` (`s_sfr.c`).
 //!
 //! Pending: the rest of the library (`spu.c`, `st.c` and the `s_*`
 //! register wrappers).
@@ -14,3 +15,4 @@
 
 pub mod config;
 pub mod regs;
+pub mod s_sfr;
