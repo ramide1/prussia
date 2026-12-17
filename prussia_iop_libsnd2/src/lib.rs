@@ -1,0 +1,19 @@
+//! libsnd2 (ps2sdk `iop/sound/libsnd2` port): PS2 sound library with
+//! VAB handling, the SPU voice manager and the MIDI-style sequencer
+//! (`Ss*`) API used by `rspu2drv`.
+//!
+//! Transliterated from the upstream C (AFL 2.0, ps2dev).
+//!
+//! Port status: work in progress. The crate currently carries the type
+//! and state foundation (`types`, `state`); the functional modules
+//! (`seqinit`, `ssinit`, the `Ss*` API and the `src/vm` voice manager)
+//! are ported incrementally.
+
+#![no_std]
+#![allow(non_snake_case)]
+#![allow(non_upper_case_globals)]
+#![allow(static_mut_refs)]
+
+pub mod state;
+pub mod vm;
+pub mod types;
