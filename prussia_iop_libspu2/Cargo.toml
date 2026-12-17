@@ -8,6 +8,9 @@ edition = "2018"
 description = "Rust IOP libspu2 (SPU2 sound library: voices, ADSR, reverb, transfers, streaming, ps2sdk iop/sound/libspu2 port)"
 license = "MIT OR Apache-2.0"
 
+[dependencies]
+prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+
 [profile.dev]
 panic = "abort"
 

@@ -4,7 +4,7 @@
 use crate::regs::{and16, r16, w16};
 
 /// `SpuStopFreeRun`.
-pub unsafe fn spu_stop_free_run() {
+pub unsafe fn SpuStopFreeRun() {
     w16(0xBF90_01A8, 0);
     w16(0xBF90_01AA, 10240);
     // Fixed out-of-bounds dummy array access upstream: constant setting.
