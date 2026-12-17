@@ -24,7 +24,7 @@
 //! - `open` (existing partitions only, read flags), sequential
 //!   `read`/`lseek` mirroring upstream's `fioDataTransfer`
 //!   (4 MiB-ish first-chunk window — bulk cross-sub access goes
-//!   through `HIOCTRANSFER` ioctl2, also implemented read-only);
+//!   through `HIOCTRANSFER` ioctl2, in both directions);
 //! - `devctl` HDIOC_TOTALSECTOR/MAXSECTOR/STATUS/FORMATVER/
 //!   FREESECTOR/FLUSH/IDLE*; `ioctl2` HIOCGETSIZE/HIOCNSUB/
 //!   HIOCTRANSFER/HIOCFLUSH.
@@ -283,6 +283,17 @@ fn bd_read_sectors(bd: *mut BlockDevice, lba: u64, buf: *mut u8, count: u16) -> 
     }
 }
 
+#[cfg(feature = "bdm")]
+#[inline(never)]
+fn bd_write_sectors(bd: *mut BlockDevice, lba: u64, buf: *const u8, count: u16) -> i32 {
+    unsafe {
+        match (*bd).write {
+            Some(f) => f(bd, lba, buf as *const c_void, count),
+            None => -1,
+        }
+    }
+}
+
 /// Sector read for a volume: vhdd file backend when the
 /// `iomanx` flavor mounted an image (`fd >= 0`), BDM
 /// otherwise (upstream `blkIoDmaTransfer` split).
@@ -323,6 +334,55 @@ fn vol_read_sectors(v: *const Vol, lba: u64, buf: *mut u8, count: u16) -> i32 {
         #[cfg(all(feature = "bdm", not(feature = "atad")))]
         {
             bd_read_sectors((*v).bd, lba, buf, count)
+        }
+    }
+    #[cfg(not(any(feature = "atad", feature = "bdm")))]
+    unsafe {
+        let _ = v;
+        let _ = lba;
+        let _ = buf;
+        let _ = count;
+        -1
+    }
+}
+
+/// Sector write for a volume (mirror of [`vol_read_sectors`]).
+#[inline(never)]
+fn vol_write_sectors(v: *const Vol, lba: u64, buf: *const u8, count: u16) -> i32 {
+    #[cfg(feature = "iomanx")]
+    unsafe {
+        let fd = (*v).fd;
+        if fd >= 0 {
+            use prussia_iop_rt::imports::{iomanX_lseek64, iomanX_write};
+            if iomanX_lseek64(fd, (lba as i64) << 9, 0) < 0 {
+                return -1;
+            }
+            let mut done = 0usize;
+            let total = count as usize * 512;
+            while done < total {
+                let r = iomanX_write(fd, buf.add(done) as *const c_void, (total - done) as i32);
+                if r <= 0 {
+                    return -1;
+                }
+                done += r as usize;
+            }
+            return count as i32;
+        }
+    }
+    #[cfg(any(feature = "atad", feature = "bdm"))]
+    unsafe {
+        #[cfg(feature = "atad")]
+        {
+            // dir 1 = write (see sceAtaDmaTransfer).
+            let n = sceAtaDmaTransfer((*v).unit, buf as *mut c_void, lba as u32, count as u32, 1);
+            if n != 0 {
+                return -1;
+            }
+            return count as i32;
+        }
+        #[cfg(all(feature = "bdm", not(feature = "atad")))]
+        {
+            bd_write_sectors((*v).bd, lba, buf, count)
         }
     }
     #[cfg(not(any(feature = "atad", feature = "bdm")))]
@@ -1212,9 +1272,6 @@ extern "C" fn apa_ioctl2(
                 if sub != 0 && sector < 2 {
                     return -EINVAL;
                 }
-                if mode != 0 {
-                    return -EPERM; // Phase A: read-only
-                }
                 let base = (*slot).parts_start[sub as usize] as u64;
                 let plen = (*slot).parts_len[sub as usize] as u64;
                 if sector as u64 + size as u64 > plen {
@@ -1227,7 +1284,11 @@ extern "C" fn apa_ioctl2(
                 let mut done: u32 = 0;
                 while done < size {
                     let chunk = core::cmp::min(size - done, 0xFFFF) as u16;
-                    let r = vol_read_sectors(vol, base + sector as u64 + done as u64, buffer.add(done as usize * 512), chunk);
+                    let r = if mode == 0 {
+                        vol_read_sectors(vol, base + sector as u64 + done as u64, buffer.add(done as usize * 512), chunk)
+                    } else {
+                        vol_write_sectors(vol, base + sector as u64 + done as u64, buffer.add(done as usize * 512), chunk)
+                    };
                     if r != chunk as i32 {
                         return -EIO;
                     }

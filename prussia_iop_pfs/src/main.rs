@@ -22,15 +22,15 @@
 //! Deviations from upstream (documented, no silent change):
 //! every mutating operation (`write`, create/trunc/append
 //! opens, remove/mkdir/rmdir/rename/format, attr add/delete,
-//! alloc/free ioctls, PDIOC_CLRFSCKSTAT) is rejected
-//! (`-EACCES`, or `-EROFS` on read-only mounts for write
-//! opens); journal restore at mount is skipped (a dirty
-//! journal's contents may be stale; the mount is read-only
-//! either way); the superblock fsck write-error stat does not
-//! block mounting; slot counts are 2 mounts / 8 files
-//! (upstream defaults are 1/2, raised here like OPL builds);
-//! the `bhdd` block-device flavor is unsupported
-//! (`-ENXIO` at mount, like an unknown device).
+//! alloc/free ioctls) is rejected (`-EACCES`, or `-EROFS` on
+//! read-only mounts for write opens); journal replay at mount is
+//! done (upstream `pfsJournalRestore`: magic/checksum validated,
+//! logged blocks replayed and the journal reset) and
+//! `PDIOC_CLRFSCKSTAT` rewrites the superblock fsck word; the
+//! superblock fsck write-error stat does not block mounting; slot
+//! counts are 2 mounts / 8 files (upstream defaults are 1/2,
+//! raised here like OPL builds); the `bhdd` block-device flavor is
+//! unsupported (`-ENXIO` at mount, like an unknown device).
 //!
 //! Flavors (upstream Makefile defines):
 //! - default: upstream `ps2fs.irx`;
@@ -82,6 +82,10 @@ const SUPER_MAGIC: u32 = 0x5046_5300;
 const FORMAT_VERSION: u32 = 3;
 /// `PFS_SEGD_MAGIC`.
 const SEGD_MAGIC: u32 = 0x5345_4744;
+/// `PFS_JOUNRNAL_MAGIC` ("PFSL").
+const JOURNAL_MAGIC: u32 = 0x5046_534C;
+/// `PFS_FSCK_STAT_ERRORS_FIXED`.
+const FSCK_STAT_ERRORS_FIXED: u32 = 0x02;
 /// `PFS_SEGI_MAGIC`.
 const SEGI_MAGIC: u32 = 0x5345_4749;
 /// `PFS_INODE_MAX_BLOCKS`.
@@ -243,6 +247,22 @@ fn rd32(p: *const u8) -> u32 {
 fn rd64(p: *const u8) -> u64 {
     unsafe { (rd32(p) as u64) | ((rd32(p.add(4)) as u64) << 32) }
 }
+#[inline(always)]
+fn wd16(p: *mut u8, v: u16) {
+    unsafe {
+        *p = v as u8;
+        *p.add(1) = (v >> 8) as u8;
+    }
+}
+#[inline(always)]
+fn wd32(p: *mut u8, v: u32) {
+    unsafe {
+        *p = v as u8;
+        *p.add(1) = (v >> 8) as u8;
+        *p.add(2) = (v >> 16) as u8;
+        *p.add(3) = (v >> 24) as u8;
+    }
+}
 
 #[inline(never)]
 fn parse_blockinfo(p: *const u8) -> BlockInfo {
@@ -342,6 +362,8 @@ struct Mount {
     inode_scale: u32,
     num_subs: u32,
     root: BlockInfo,
+    /// Metadata journal area (`pfs_super_block_t.log`).
+    log: BlockInfo,
     cur_dir: BlockInfo,
     fsck_stat: u32,
     zfree: u32,
@@ -358,6 +380,7 @@ const MOUNT_EMPTY: Mount = Mount {
     inode_scale: 0,
     num_subs: 0,
     root: BI_EMPTY,
+    log: BI_EMPTY,
     cur_dir: BI_EMPTY,
     fsck_stat: 0,
     zfree: 0,
@@ -439,6 +462,7 @@ fn mount_clear(m: *mut Mount) {
         (*m).inode_scale = 0;
         (*m).num_subs = 0;
         (*m).root = BI_EMPTY;
+        (*m).log = BI_EMPTY;
         (*m).cur_dir = BI_EMPTY;
         (*m).fsck_stat = 0;
         (*m).zfree = 0;
@@ -491,6 +515,34 @@ fn xfer_read(mnt: *mut Mount, sub: u32, sector: u32, buf: *mut u8, nsec: u32) ->
             sector,
             size: nsec,
             mode: 0,
+            buffer: buf as u32,
+        };
+        let r = iomanX_ioctl2(
+            (*mnt).fd,
+            HIOCTRANSFER,
+            &mut t as *mut HioTransfer as *mut c_void,
+            20,
+            core::ptr::null_mut(),
+            0,
+        );
+        if r != 0 {
+            Err(EIO)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Write `nsec` sectors of sub `sub` starting at `sector` from
+/// `buf` via HIOCTRANSFER (mode 1 = write).
+#[inline(never)]
+fn xfer_write(mnt: *mut Mount, sub: u32, sector: u32, buf: *const u8, nsec: u32) -> Result<(), i32> {
+    unsafe {
+        let mut t = HioTransfer {
+            sub,
+            sector,
+            size: nsec,
+            mode: 1,
             buffer: buf as u32,
         };
         let r = iomanX_ioctl2(
@@ -899,6 +951,76 @@ fn fill_stat(ino: &Inode, stat: *mut IoxStat) {
     }
 }
 
+// --- journal replay ---
+
+/// `pfsJournalChecksum` (`journal.c`): 16-bit sum of words 2..256.
+#[inline(never)]
+fn journal_checksum(header: *const u8) -> u16 {
+    let mut sum: u32 = 0;
+    let mut i = 2usize;
+    while i < 256 {
+        sum = sum.wrapping_add(unsafe { rd32(header.add(i * 4)) });
+        i += 1;
+    }
+    sum as u16
+}
+
+/// `pfsJournalReset` (`journal.c`): zero the journal and stamp it.
+#[inline(never)]
+fn journal_reset(mnt: *mut Mount) -> i32 {
+    unsafe {
+        let d = inner();
+        let jbuf = (*d).meta.0.as_mut_ptr();
+        core::ptr::write_bytes(jbuf, 0, 1024);
+        wd32(jbuf, JOURNAL_MAGIC);
+        match xfer_write(
+            mnt,
+            (*mnt).log.subpart as u32,
+            (*mnt).log.number << (*mnt).sector_scale,
+            jbuf,
+            2,
+        ) {
+            Ok(()) => 0,
+            Err(e) => e,
+        }
+    }
+}
+
+/// `pfsJournalRestore` (`journal.c`): replay a dirty journal.
+/// Upstream ignores the result at mount; failures here are
+/// likewise non-fatal for the caller.
+#[inline(never)]
+fn journal_restore(mnt: *mut Mount) -> i32 {
+    unsafe {
+        let d = inner();
+        let jbuf = (*d).meta.0.as_mut_ptr();
+        let log_sector = (*mnt).log.number << (*mnt).sector_scale;
+        if xfer_read(mnt, (*mnt).log.subpart as u32, log_sector, jbuf, 2).is_err() {
+            return -EIO;
+        }
+        if rd32(jbuf) != JOURNAL_MAGIC || rd16(jbuf.add(6)) != journal_checksum(jbuf) {
+            return journal_reset(mnt);
+        }
+        let num = rd16(jbuf.add(4)) as usize;
+        if num == 0 {
+            return journal_reset(mnt);
+        }
+        let tmp = (*d).scratch.0.as_mut_ptr();
+        let mut i = 0usize;
+        while i < num && i < 127 {
+            let e = jbuf.add(8 + i * 8);
+            let sector = rd32(e);
+            let sub = rd16(e.add(4)) as u32;
+            let log_off = rd16(e.add(6)) as u32;
+            if xfer_read(mnt, (*mnt).log.subpart as u32, log_sector + log_off, tmp, 2).is_ok() {
+                let _ = xfer_write(mnt, sub, sector, tmp, 2);
+            }
+            i += 1;
+        }
+        journal_reset(mnt)
+    }
+}
+
 // --- mount / umount ---
 
 /// `pfsBitmapCalcFreeZones` transliteration (read-only scan).
@@ -1024,8 +1146,11 @@ extern "C" fn pfs_mount(
         (*mnt).num_subs = num_subs;
         (*mnt).fsck_stat = fsck_stat;
         (*mnt).root = parse_blockinfo(buf.add(32));
+        (*mnt).log = parse_blockinfo(buf.add(24));
         (*mnt).cur_dir = (*mnt).root;
-        // journal restore is skipped (read-only port, see docs)
+        // Do a journal restore (in case of un-clean unmount); the
+        // result is ignored at mount, like upstream.
+        journal_restore(mnt);
         (*mnt).zfree = 0;
         (*mnt).total_zones = 0;
         let mut sub = 0u32;
@@ -1448,7 +1573,23 @@ extern "C" fn pfs_devctl(
                 fs_unlock();
                 0
             }
-            PDIOC_CLRFSCKSTAT | PDIOC_SHOWBITMAP => -EPERM,
+            PDIOC_CLRFSCKSTAT => {
+                let d = inner();
+                let buf = (*d).meta.0.as_mut_ptr();
+                if xfer_read(mnt, 0, SUPER_SECTOR, buf, 1).is_err() {
+                    -EIO
+                } else {
+                    let stat = rd32(buf.add(12)) & !FSCK_STAT_ERRORS_FIXED;
+                    wd32(buf.add(12), stat);
+                    if xfer_write(mnt, 0, SUPER_SECTOR, buf, 1).is_err() {
+                        -EIO
+                    } else {
+                        (*mnt).fsck_stat = stat;
+                        0
+                    }
+                }
+            }
+            PDIOC_SHOWBITMAP => -EPERM,
             _ => -EINVAL,
         }
     }
