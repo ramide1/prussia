@@ -1048,6 +1048,23 @@ extern "C" {
     pub fn sceCdRE(lsn: u32, sectors: u32, buf: *mut c_void, mode: *mut CdRMode) -> i32;
     /// `sceCdDoesUniqueKeyExist` (cdvdman ordinal 179).
     pub fn sceCdDoesUniqueKeyExist(status: *mut u32) -> i32;
+    /// `sceCdChgSys` (cdvdman ordinal 154).
+    pub fn sceCdChgSys(sys: i32) -> i32;
+    /// `sceCdBuzzerCtl` (cdvdman ordinal 165).
+    pub fn sceCdBuzzerCtl(status: *mut u32) -> i32;
+    /// `cdvdman_167_atapi2dragon` (cdvdman ordinal 167).
+    pub fn cdvdman_167_atapi2dragon(inbuf: *mut u8, status: *mut u32) -> i32;
+    /// `cdvdman_169_dragon2atapi` (cdvdman ordinal 169).
+    pub fn cdvdman_169_dragon2atapi(outbuf: *mut u8, status: *mut u32) -> i32;
+    /// `sceCdSetAtapiEjectCallback` (cdvdman ordinal 173).
+    pub fn sceCdSetAtapiEjectCallback(
+        cb: Option<extern "C" fn(i32, *mut c_void) -> i32>,
+        userdata: *mut c_void,
+    ) -> *mut c_void;
+    /// `sceCdSetMediumRemoval` (cdvdman ordinal 175).
+    pub fn sceCdSetMediumRemoval(wanted_val: u8, status: *mut u32) -> i32;
+    /// `sceCdGetMediumRemoval` (cdvdman ordinal 177).
+    pub fn sceCdGetMediumRemoval(param: *mut u32, status: *mut u32) -> i32;
     /// Read the CDVD clock without updating the cached copy
     /// (`sceCdRC`, cdvdman ordinal 51).
     pub fn sceCdRC(clock: *mut CdClock) -> i32;
@@ -1113,7 +1130,7 @@ pub struct CdRChain {
     pub buffer: u32,
 }
 
-// cdvdman import table (version 1.1): sceCdRC=51; sceCdInit=4, sceCdStandby=5, sceCdRead=6, sceCdSeek=7, sceCdGetError=8, sceCdGetToc=9, sceCdSearchFile=10, sceCdSync=11, sceCdGetDiskType=12, sceCdDiskReady=13, sceCdTrayReq=14, sceCdStop=15, sceCdPosToInt=16, sceCdIntToPos=17, sceCdRI=22, sceCdReadClock=24, sceCdStatus=28, sceCdApplySCmd=29, sceCdPause=38, sceCdBreak=39, sceCdReadCDDA=40, sceCdGetReadPos=44, sceCdCtrlADout=45, sceCdNop=46, sceGetFsvRbuf=47, sceCdSC=50, sceCdApplyNCmd=54, sceCdRead0=62, sceCdRV=63, sceCdRM=64, sceCdReadChain=66, sceCdPowerOff=74, sceCdMmode=75, sceCdReadGUID=80, sceCdSetTimeout=81, sceCdReadModelID=82, sceCdReadDvdDualInfo=83, sceCdLayerSearchFile=84, sceCdRE=114, sceCdDoesUniqueKeyExist=179.
+// cdvdman import table (version 1.1): sceCdRC=51; sceCdInit=4, sceCdStandby=5, sceCdRead=6, sceCdSeek=7, sceCdGetError=8, sceCdGetToc=9, sceCdSearchFile=10, sceCdSync=11, sceCdGetDiskType=12, sceCdDiskReady=13, sceCdTrayReq=14, sceCdStop=15, sceCdPosToInt=16, sceCdIntToPos=17, sceCdRI=22, sceCdReadClock=24, sceCdStatus=28, sceCdApplySCmd=29, sceCdPause=38, sceCdBreak=39, sceCdReadCDDA=40, sceCdGetReadPos=44, sceCdCtrlADout=45, sceCdNop=46, sceGetFsvRbuf=47, sceCdSC=50, sceCdApplyNCmd=54, sceCdRead0=62, sceCdRV=63, sceCdRM=64, sceCdReadChain=66, sceCdPowerOff=74, sceCdMmode=75, sceCdReadGUID=80, sceCdSetTimeout=81, sceCdReadModelID=82, sceCdReadDvdDualInfo=83, sceCdLayerSearchFile=84, sceCdRE=114, sceCdChgSys=154, sceCdBuzzerCtl=165, cdvdman_167_atapi2dragon=167, cdvdman_169_dragon2atapi=169, sceCdSetAtapiEjectCallback=173, sceCdSetMediumRemoval=175, sceCdGetMediumRemoval=177, sceCdDoesUniqueKeyExist=179.
 #[cfg(feature = "cdvdman-imports")]
 core::arch::global_asm!(
     ".section .text\n",
@@ -1309,6 +1326,34 @@ core::arch::global_asm!(
     "sceCdRE:\n",
     ".word 0x03e00008\n",
     ".word 0x24000072\n",
+    ".globl sceCdChgSys\n",
+    "sceCdChgSys:\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400009a\n",
+    ".globl sceCdBuzzerCtl\n",
+    "sceCdBuzzerCtl:\n",
+    ".word 0x03e00008\n",
+    ".word 0x240000a5\n",
+    ".globl cdvdman_167_atapi2dragon\n",
+    "cdvdman_167_atapi2dragon:\n",
+    ".word 0x03e00008\n",
+    ".word 0x240000a7\n",
+    ".globl cdvdman_169_dragon2atapi\n",
+    "cdvdman_169_dragon2atapi:\n",
+    ".word 0x03e00008\n",
+    ".word 0x240000a9\n",
+    ".globl sceCdSetAtapiEjectCallback\n",
+    "sceCdSetAtapiEjectCallback:\n",
+    ".word 0x03e00008\n",
+    ".word 0x240000ad\n",
+    ".globl sceCdSetMediumRemoval\n",
+    "sceCdSetMediumRemoval:\n",
+    ".word 0x03e00008\n",
+    ".word 0x240000af\n",
+    ".globl sceCdGetMediumRemoval\n",
+    "sceCdGetMediumRemoval:\n",
+    ".word 0x03e00008\n",
+    ".word 0x240000b1\n",
     ".globl sceCdDoesUniqueKeyExist\n",
     "sceCdDoesUniqueKeyExist:\n",
     ".word 0x03e00008\n",

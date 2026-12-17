@@ -331,16 +331,16 @@ What remains is hardware-gated:
   readout), HW confirmation run pending) and SIF2 IOP-to-EE reads after
   uLaunchELF launch (confirmed again by `HW_T26` hanging on a
   `rom0:ROMVER` read; writes/flushes work).
-- **Remaining IOP ports** (all runtime-blocked on today's test setup —
-  slim SCPH-70012, no Ethernet cable, no DEV9 modem, no internal HDD,
-  no AN986 adapter): `xatapi`; `cdvdstm` is ported but not yet linked as
-  an IRX (srxfixup IRX1 rejects 23 out-of-order HI16/LO16 pairs).
-  Everything else, `vmcman`, `xfromman`, `libsnd2`, `sdhd` and
-  `rspu2drv` included, is ported at least at load level (xfromman
-  runtime needs X-Flash hardware absent on the test console;
-  `libsnd2`/`sdhd`/`rspu2drv` are load-tested on PCSX2). `netfs`, `smbman`
-  and `spduart` are ported at load level; their runtime paths need a
-  LAN cable / DEV9 modem respectively.
+- **Remaining IOP ports**: none in the portable queue. The last two,
+  `cdvdstm` and `xatapi`, were ported on 2026-12-17; both IRXs link and
+  load on PCSX2 (`modres=0`). `xatapi` drives the DEV5 SPEED ATAPI
+  hardware of the PSX DVR, which neither the test slim nor PCSX2
+  emulates, so its runtime is hardware-gated beyond the test setup.
+  `vmcman`, `xfromman`, `libsnd2`, `sdhd` and `rspu2drv` are ported at
+  least at load level (xfromman runtime needs X-Flash hardware absent
+  on the test console; `libsnd2`/`sdhd`/`rspu2drv` are load-tested on
+  PCSX2). `netfs`, `smbman` and `spduart` are ported at load level;
+  their runtime paths need a LAN cable / DEV9 modem respectively.
   Runtime verification of already-ported drivers (USB classes,
   multitap/remote, audible audio, MX4SIO/USB autoload, AHX playback,
   APA/PFS on images) is likewise hardware-pending.
