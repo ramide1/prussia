@@ -91,6 +91,10 @@ sbus-imports = []
 # arcade consumers such as accore. Off by default so the acdev provider
 # crate itself can link without duplicate symbols.
 acdev-imports = []
+# The accore import table (arcade DMA queue + interrupt dispatch) for
+# arcade consumers such as acram. Off by default so the accore provider
+# crate itself can link this runtime without duplicate symbols.
+accore-imports = []
 # The smapmodu import table for consumers such as netman. Off
 # by default so the smap provider crate itself can link this
 # runtime without duplicate symbols.

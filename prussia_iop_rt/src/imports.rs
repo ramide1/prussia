@@ -4162,3 +4162,83 @@ core::arch::global_asm!(
     ".globl GetAcIoDelayReg\nGetAcIoDelayReg:\n.word 0x03e00008\n.word 0x24000007\n",
     ".word 0, 0\n",
 );
+
+// ---- accore (arcade core: DMA queue + interrupt dispatch) table -------
+
+#[cfg(feature = "accore-imports")]
+extern "C" {
+    /// `acDmaModuleRestart` (accore ordinal 4).
+    pub fn acDmaModuleRestart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acDmaModuleStart` (5).
+    pub fn acDmaModuleStart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acDmaModuleStatus` (6).
+    pub fn acDmaModuleStatus() -> i32;
+    /// `acDmaModuleStop` (7).
+    pub fn acDmaModuleStop() -> i32;
+    /// `acDmaSetup` (8): queue `dma` with `ops` and return its handle.
+    pub fn acDmaSetup(
+        dma: *mut core::ffi::c_void,
+        ops: *mut core::ffi::c_void,
+        priority: i32,
+        slice: i32,
+        output: i32,
+    ) -> *mut core::ffi::c_void;
+    /// `acDmaRequest` (9).
+    pub fn acDmaRequest(dma: *mut core::ffi::c_void) -> i32;
+    /// `acDmaRequestI` (10), from interrupt context.
+    pub fn acDmaRequestI(dma: *mut core::ffi::c_void) -> i32;
+    /// `acDmaCancel` (11).
+    pub fn acDmaCancel(dma: *mut core::ffi::c_void, result: i32) -> i32;
+    /// `acDmaCancelI` (12), from interrupt context.
+    pub fn acDmaCancelI(dma: *mut core::ffi::c_void, result: i32) -> i32;
+    /// `acIntrModuleRestart` (13).
+    pub fn acIntrModuleRestart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acIntrModuleStart` (14).
+    pub fn acIntrModuleStart(argc: i32, argv: *mut *mut u8) -> i32;
+    /// `acIntrModuleStatus` (15).
+    pub fn acIntrModuleStatus() -> i32;
+    /// `acIntrModuleStop` (16).
+    pub fn acIntrModuleStop() -> i32;
+    /// `acIntrRegister` (17).
+    pub fn acIntrRegister(inum: i32, func: *mut core::ffi::c_void, arg: *mut core::ffi::c_void) -> i32;
+    /// `acIntrRelease` (18).
+    pub fn acIntrRelease(inum: i32) -> i32;
+    /// `acIntrEnable` (19).
+    pub fn acIntrEnable(inum: i32) -> i32;
+    /// `acIntrDisable` (20).
+    pub fn acIntrDisable(inum: i32) -> i32;
+    /// `acIntrClear` (21).
+    pub fn acIntrClear(inum: i32) -> i32;
+}
+
+#[cfg(feature = "accore-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_accore\n",
+    "_imp_accore:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"accore\\0\\0\"\n",
+    ".globl acDmaModuleRestart\nacDmaModuleRestart:\n.word 0x03e00008\n.word 0x24000004\n",
+    ".globl acDmaModuleStart\nacDmaModuleStart:\n.word 0x03e00008\n.word 0x24000005\n",
+    ".globl acDmaModuleStatus\nacDmaModuleStatus:\n.word 0x03e00008\n.word 0x24000006\n",
+    ".globl acDmaModuleStop\nacDmaModuleStop:\n.word 0x03e00008\n.word 0x24000007\n",
+    ".globl acDmaSetup\nacDmaSetup:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".globl acDmaRequest\nacDmaRequest:\n.word 0x03e00008\n.word 0x24000009\n",
+    ".globl acDmaRequestI\nacDmaRequestI:\n.word 0x03e00008\n.word 0x2400000a\n",
+    ".globl acDmaCancel\nacDmaCancel:\n.word 0x03e00008\n.word 0x2400000b\n",
+    ".globl acDmaCancelI\nacDmaCancelI:\n.word 0x03e00008\n.word 0x2400000c\n",
+    ".globl acIntrModuleRestart\nacIntrModuleRestart:\n.word 0x03e00008\n.word 0x2400000d\n",
+    ".globl acIntrModuleStart\nacIntrModuleStart:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl acIntrModuleStatus\nacIntrModuleStatus:\n.word 0x03e00008\n.word 0x2400000f\n",
+    ".globl acIntrModuleStop\nacIntrModuleStop:\n.word 0x03e00008\n.word 0x24000010\n",
+    ".globl acIntrRegister\nacIntrRegister:\n.word 0x03e00008\n.word 0x24000011\n",
+    ".globl acIntrRelease\nacIntrRelease:\n.word 0x03e00008\n.word 0x24000012\n",
+    ".globl acIntrEnable\nacIntrEnable:\n.word 0x03e00008\n.word 0x24000013\n",
+    ".globl acIntrDisable\nacIntrDisable:\n.word 0x03e00008\n.word 0x24000014\n",
+    ".globl acIntrClear\nacIntrClear:\n.word 0x03e00008\n.word 0x24000015\n",
+    ".word 0, 0\n",
+);
