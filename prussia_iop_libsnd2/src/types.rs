@@ -101,8 +101,75 @@ pub const SND_ADDR: i32 = 1 << 4;
 /// `SND_PITCH`.
 pub const SND_PITCH: i32 = 1 << 5;
 
+/// `CC_NUMBER`.
+pub const CC_NUMBER: usize = 0;
+/// `CC_BANKCHANGE`.
+pub const CC_BANKCHANGE: usize = 1;
+/// `CC_DATAENTRY`.
+pub const CC_DATAENTRY: usize = 2;
+/// `CC_MAINVOL`.
+pub const CC_MAINVOL: usize = 3;
+/// `CC_PANPOT`.
+pub const CC_PANPOT: usize = 4;
+/// `CC_EXPRESSION`.
+pub const CC_EXPRESSION: usize = 5;
+/// `CC_DAMPER`.
+pub const CC_DAMPER: usize = 6;
+/// `CC_NRPN1`.
+pub const CC_NRPN1: usize = 7;
+/// `CC_NRPN2`.
+pub const CC_NRPN2: usize = 8;
+/// `CC_RPN1`.
+pub const CC_RPN1: usize = 9;
+/// `CC_RPN2`.
+pub const CC_RPN2: usize = 10;
+/// `CC_EXTERNAL`.
+pub const CC_EXTERNAL: usize = 11;
+/// `CC_RESETALL`.
+pub const CC_RESETALL: usize = 12;
 /// `CC_MAX`.
 pub const CC_MAX: usize = 13;
+
+/// `DE_PRIORITY`.
+pub const DE_PRIORITY: usize = 0;
+/// `DE_MODE`.
+pub const DE_MODE: usize = 1;
+/// `DE_LIMITL`.
+pub const DE_LIMITL: usize = 2;
+/// `DE_LIMITH`.
+pub const DE_LIMITH: usize = 3;
+/// `DE_ADSR_AR_L`.
+pub const DE_ADSR_AR_L: usize = 4;
+/// `DE_ADSR_AR_E`.
+pub const DE_ADSR_AR_E: usize = 5;
+/// `DE_ADSR_DR`.
+pub const DE_ADSR_DR: usize = 6;
+/// `DE_ADSR_SL`.
+pub const DE_ADSR_SL: usize = 7;
+/// `DE_ADSR_SR_L`.
+pub const DE_ADSR_SR_L: usize = 8;
+/// `DE_ADSR_SR_E`.
+pub const DE_ADSR_SR_E: usize = 9;
+/// `DE_ADSR_RR_L`.
+pub const DE_ADSR_RR_L: usize = 10;
+/// `DE_ADSR_RR_E`.
+pub const DE_ADSR_RR_E: usize = 11;
+/// `DE_ADSR_SR`.
+pub const DE_ADSR_SR: usize = 12;
+/// `DE_VIB_TIME`.
+pub const DE_VIB_TIME: usize = 13;
+/// `DE_PORTA_DEPTH`.
+pub const DE_PORTA_DEPTH: usize = 14;
+/// `DE_REV_TYPE`.
+pub const DE_REV_TYPE: usize = 15;
+/// `DE_REV_DEPTH`.
+pub const DE_REV_DEPTH: usize = 16;
+/// `DE_ECHO_FB`.
+pub const DE_ECHO_FB: usize = 17;
+/// `DE_ECHO_DELAY`.
+pub const DE_ECHO_DELAY: usize = 18;
+/// `DE_DELAY`.
+pub const DE_DELAY: usize = 19;
 /// `DE_MAX`.
 pub const DE_MAX: usize = 20;
 

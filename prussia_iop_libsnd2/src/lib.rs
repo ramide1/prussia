@@ -15,8 +15,13 @@
 #![allow(static_mut_refs)]
 
 pub mod auto;
+pub mod cc;
+pub mod ccadsr;
+pub mod dmy;
+pub mod de;
 pub mod key;
 pub mod midi;
+pub mod midi_handlers;
 pub mod noise;
 pub mod nowon;
 pub mod pb;
