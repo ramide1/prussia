@@ -343,3 +343,20 @@ pub unsafe fn _SsVmFlush() {
     st()._svm_onos1 = 0;
     st()._svm_onos2 = 0;
 }
+
+/// `_SsVmSeqKeyOff` (`vm_seq.c`): key off every voice of a
+/// sequence/separator.
+pub unsafe fn _SsVmSeqKeyOff(seq_sep_no: i16) {
+    let mut cur_voice_tmp: u8 = 0;
+    while cur_voice_tmp < st()._SsVmMaxVoice {
+        let voice_struct = &*st()._svm_voice.as_ptr().add(cur_voice_tmp as usize);
+
+        if (st()._snd_vmask & (1 << cur_voice_tmp)) == 0
+            && voice_struct.m_seq_sep_no == seq_sep_no
+        {
+            st()._svm_cur.m_voice_idx = cur_voice_tmp as i16;
+            _SsVmKeyOffNow();
+        }
+        cur_voice_tmp += 1;
+    }
+}
