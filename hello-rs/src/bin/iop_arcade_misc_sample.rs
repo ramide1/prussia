@@ -29,6 +29,7 @@ fn main() -> ! {
         ("actimer", include_bytes!("../../assets/actimer-rs.irx").as_slice()),
         ("acfpgald", include_bytes!("../../assets/acfpgald-rs.irx").as_slice()),
         ("s147mdev", include_bytes!("../../assets/s147mdev-rs.irx").as_slice()),
+        ("s147netb", include_bytes!("../../assets/s147netb-rs.irx").as_slice()),
     ] {
         match prussia_sif::bootstrap::exec_module_buffer(bytes, b"") {
             Ok((r, m)) => {
