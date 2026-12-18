@@ -2014,6 +2014,9 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
         if vol.is_null() {
             return -ENODEV;
         }
+        if flags & O_CREAT != 0 && is_bhdd(file) {
+            return -EACCES;
+        }
         let d = inner();
         fs_lock();
         let mut id32 = [0u8; APA_IDMAX];
@@ -2115,10 +2118,6 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
             if flags & O_CREAT == 0 {
                 fs_unlock();
                 return -ENOENT;
-            }
-            if is_bhdd(file) {
-                fs_unlock();
-                return -EACCES;
             }
             if size == 0 {
                 fs_unlock();
