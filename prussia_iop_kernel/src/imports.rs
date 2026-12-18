@@ -293,6 +293,11 @@ extern "C" {
     /// `CpuInvokeInKmode` (14): invoke `function` in kernel mode
     /// with the trailing variadic args (single-arg form here).
     pub fn CpuInvokeInKmode(function: *const c_void, arg: *mut c_void) -> c_int;
+    /// `CpuInvokeInKmode` with a variadic tail (o32: extra args in
+    /// a1..a3 are forwarded to `function`).
+    #[allow(clashing_extern_declarations)]
+    #[link_name = "CpuInvokeInKmode"]
+    pub fn CpuInvokeInKmodeVa(function: *const c_void, ...) -> c_int;
     /// `DisableDispatchIntr` (15).
     pub fn DisableDispatchIntr(irq: c_int);
     /// `EnableDispatchIntr` (16).
@@ -353,6 +358,16 @@ extern "C" {
     pub fn GetSysmemInternalData() -> *mut c_void;
     /// `Kprintf` (14): IOP kernel printf (variadic).
     pub fn Kprintf(fmt: *const u8, ...) -> c_int;
+    /// `KprintfSet` (15): install a kernel-printf handler.
+    pub fn KprintfSet(handler: *mut c_void, context: *mut c_void);
+    /// `prnt` (sysclib ordinal 18): kernel printf engine. `cb` is
+    /// `void (*)(void *context, int chr)`.
+    pub fn prnt(
+        cb: *mut c_void,
+        context: *mut c_void,
+        fmt: *const u8,
+        ap: *mut c_void,
+    ) -> c_int;
 
     // ---- ioman (device drivers) ----
     /// `AddDrv` (ioman ordinal 20). Param is `iop_device_t*`.
@@ -537,6 +552,7 @@ core::arch::global_asm!(
     ".globl QueryMaxFreeMemSize\nQueryMaxFreeMemSize:\n.word 0x03e00008\n.word 0x24000007\n",
     ".globl QueryTotalFreeMemSize\nQueryTotalFreeMemSize:\n.word 0x03e00008\n.word 0x24000008\n",
     ".globl Kprintf\nKprintf:\n.word 0x03e00008\n.word 0x2400000e\n",
+    ".globl KprintfSet\nKprintfSet:\n.word 0x03e00008\n.word 0x2400000f\n",
     ".globl QueryBlockTopAddress\nQueryBlockTopAddress:\n.word 0x03e00008\n.word 0x24000009\n",
     ".globl QueryBlockSize\nQueryBlockSize:\n.word 0x03e00008\n.word 0x2400000a\n",
     ".globl GetSysMemoryInfo\nGetSysMemoryInfo:\n.word 0x03e00008\n.word 0x2400000b\n",
@@ -793,5 +809,48 @@ core::arch::global_asm!(
     ".globl RegisterDefaultExceptionHandler\nRegisterDefaultExceptionHandler:\n.word 0x03e00008\n.word 0x24000006\n",
     ".globl ReleaseExceptionHandler\nReleaseExceptionHandler:\n.word 0x03e00008\n.word 0x24000007\n",
     ".globl ReleaseDefaultExceptionHandler\nReleaseDefaultExceptionHandler:\n.word 0x03e00008\n.word 0x24000008\n",
+    ".word 0, 0\n",
+);
+
+core::arch::global_asm!(
+    ".section .text\n.balign 4\n.globl _imp_sysclib\n_imp_sysclib:\n",
+    ".word 0x41e00000\n.word 0\n.short 0x0101\n.short 0\n.ascii \"sysclib\\0\"\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000000\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000001\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000002\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000003\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000009\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000a\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000b\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000c\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000d\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000e\n",
+    ".word 0x03e00008\n",
+    ".word 0x2400000f\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000010\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000011\n",
+    ".globl prnt\nprnt:\n.word 0x03e00008\n.word 0x24000012\n",
     ".word 0, 0\n",
 );

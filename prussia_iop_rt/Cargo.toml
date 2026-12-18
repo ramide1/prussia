@@ -56,6 +56,11 @@ dev9-imports = []
 # Off by default so the dev9 provider crate itself can link this
 # runtime without duplicate symbols.
 modem-imports = []
+# The aifdev9 import table (AIF register/interrupt helpers) for
+# consumers such as the atad AIF flavor. Off by default so the dev9
+# provider crate itself can link this runtime without duplicate
+# symbols.
+aifdev9-imports = []
 # The atad import table (sceAta* library functions) for consumers
 # such as libapa/hdck/hdsk. Off by default so the atad provider
 # crate itself can link this runtime without duplicate symbols.

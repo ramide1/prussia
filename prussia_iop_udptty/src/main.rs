@@ -9,9 +9,11 @@
 //! Deviations: the write mutex is a binary semaphore
 //! (initial=max=1) instead of `CreateMutex` (no mutex
 //! wrapper in `prussia_iop_kernel`; same non-reentrant
-//! lock semantics for this use). The upstream `#ifdef
-//! KPRTTY` kernel-printf redirect path is not ported
-//! (no `prnt`/`KprintfSet` surface in this runtime).
+//! lock semantics for this use). The `KPRTTY`
+//! kernel-printf redirect is ported (upstream builds it
+//! by default): `KprintfSet` swaps the kernel handler for
+//! one that formats through the sysclib `prnt` engine and
+//! wakes a thread which writes the buffer to fd 1.
 //! `udp_send` always reports `size` bytes consumed even
 //! when the send fails, exactly like upstream (avoids the
 //! stdio short-write retry loop).
@@ -30,7 +32,12 @@
 extern crate panic_halt;
 
 use core::ffi::c_void;
-use prussia_iop_kernel::imports::{io_close, io_open, Kprintf, RegisterLibraryEntries};
+use prussia_iop_kernel::imports::{
+    io_close, io_open, io_write, iSetEventFlag, prnt, CpuInvokeInKmodeVa, Kprintf, KprintfSet,
+    QueryIntrContext, RegisterLibraryEntries, SetEventFlag, WaitEventFlag,
+};
+use prussia_iop_kernel::eventflag::{EventFlag, EventFlagConfig, EA_SINGLE, WEF_AND, WEF_CLEAR};
+use prussia_iop_kernel::thread::Thread;
 use prussia_iop_kernel::ioman::{
     IopDevice, IopDeviceOps, IopFile, IoDirent, IoStat, IOP_DT_CHAR, IOP_DT_CONS,
 };
@@ -227,6 +234,145 @@ fn redirect_stdio() {
     }
 }
 
+// --- KPRTTY: kernel-printf redirect (upstream `#ifdef KPRTTY`) ---
+
+/// `PRNT_IO_BEGIN`.
+const PRNT_IO_BEGIN: i32 = 0x200;
+/// `PRNT_IO_END`.
+const PRNT_IO_END: i32 = 0x201;
+/// `KPR_BUFFER_SIZE`.
+const KPR_BUFFER_SIZE: usize = 0x1000;
+
+/// `KprArg`.
+#[repr(C)]
+struct KprArg {
+    eflag: i32,
+    bsize: i32,
+    kpbuf: *mut u8,
+    prpos: i32,
+    calls: i32,
+}
+
+static mut KPRARG: KprArg = KprArg {
+    eflag: 0,
+    bsize: 0,
+    kpbuf: core::ptr::null_mut(),
+    prpos: 0,
+    calls: 0,
+};
+static mut KPRBUFFER: [u8; KPR_BUFFER_SIZE] = [0; KPR_BUFFER_SIZE];
+
+#[inline(never)]
+fn kprarg() -> *mut KprArg {
+    core::hint::black_box(core::ptr::addr_of_mut!(KPRARG))
+}
+
+#[inline(never)]
+fn kprbuffer() -> *mut u8 {
+    core::hint::black_box(core::ptr::addr_of_mut!(KPRBUFFER)) as *mut u8
+}
+
+/// `PrntFunc`: printf callback collecting into the KPRTTY buffer.
+extern "C" fn prnt_func(context: *mut c_void, chr: i32) {
+    let kpa = context as *mut KprArg;
+    unsafe {
+        match chr {
+            0 => {}
+            PRNT_IO_BEGIN => (*kpa).calls += 1,
+            PRNT_IO_END => {}
+            _ => {
+                if chr == b'\n' as i32 {
+                    prnt_func(context, b'\r' as i32);
+                }
+                if (*kpa).prpos < (*kpa).bsize {
+                    *(*kpa).kpbuf.add((*kpa).prpos as usize) = chr as u8;
+                    (*kpa).prpos += 1;
+                }
+            }
+        }
+    }
+}
+
+/// `Kprnt`: format in kernel mode through the sysclib engine.
+extern "C" fn kprnt(context: *mut c_void, format: *const u8, arg: *mut c_void) -> i32 {
+    if !format.is_null() {
+        unsafe {
+            prnt(
+                prnt_func as *mut c_void,
+                context,
+                format,
+                arg,
+            );
+        }
+    }
+    0
+}
+
+/// `Kprintf_Handler`: kernel-printf callback (installed with `KprintfSet`).
+extern "C" fn kprintf_handler(context: *mut c_void, format: *const u8, ap: *mut c_void) -> i32 {
+    let kpa = context as *mut KprArg;
+    let res = unsafe {
+        CpuInvokeInKmodeVa(
+            kprnt as *const c_void,
+            kpa as *mut c_void,
+            format,
+            ap,
+        )
+    };
+    unsafe {
+        if QueryIntrContext() != 0 {
+            iSetEventFlag((*kpa).eflag, 1);
+        } else {
+            SetEventFlag((*kpa).eflag, 1);
+        }
+    }
+    res
+}
+
+/// `KPRTTY_Thread`: flush the collected buffer to fd 1.
+extern "C" fn kprtty_thread(args: *mut c_void) {
+    let kpa = args as *mut KprArg;
+    loop {
+        let mut flags: u32 = 0;
+        unsafe {
+            WaitEventFlag((*kpa).eflag, 1, WEF_AND | WEF_CLEAR, &mut flags);
+            if (*kpa).prpos != 0 {
+                io_write(1, (*kpa).kpbuf as *const c_void, (*kpa).prpos as u32);
+                (*kpa).prpos = 0;
+            }
+        }
+    }
+}
+
+/// `kprtty_init`: eventflag + thread + handler install.
+fn kprtty_init() {
+    let kpa = kprarg();
+    let ef = match EventFlag::create(EventFlagConfig {
+        attr: EA_SINGLE,
+        option: 0,
+        bits: 0,
+    }) {
+        Ok(ef) => ef,
+        Err(_) => return,
+    };
+    let eflag = ef.id();
+    core::mem::forget(ef);
+    unsafe {
+        (*kpa).eflag = eflag;
+        (*kpa).bsize = KPR_BUFFER_SIZE as i32;
+        (*kpa).kpbuf = kprbuffer();
+        (*kpa).prpos = 0;
+        (*kpa).calls = 0;
+    }
+    if let Ok(th) = Thread::spawn_with_stack(kprtty_thread, 8, 0x800) {
+        let _ = th.start(kpa as *mut c_void);
+        core::mem::forget(th);
+    }
+    unsafe {
+        KprintfSet(kprintf_handler as *mut c_void, kpa as *mut c_void);
+    }
+}
+
 /// Module entry (upstream `_start`).
 #[no_mangle]
 pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
@@ -242,6 +388,8 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
         }
         redirect_stdio();
         Kprintf(b"UDPTTY loaded!\n\0".as_ptr());
+        kprtty_init();
+        Kprintf(b"KPRTTY enabled!\n\0".as_ptr());
         MODULE_RESIDENT_END
     }
 }

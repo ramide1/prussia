@@ -6,6 +6,9 @@
 # import (upstream ata_bd.irx). Off by default so the plain
 # build matches the upstream atad.irx default (no BDM).
 bdm = ["prussia_iop_rt/bdm-imports"]
+# AIF flavor (upstream ATA_USE_AIFDEV9, aifatad.irx): ATA transport
+# through the TOOL AIFDEV9 interface instead of the DEV9/SPD registers.
+aif = ["prussia_iop_rt/aifdev9-imports"]
 
 [package]
 name = "prussia_iop_atad"

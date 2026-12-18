@@ -1,5 +1,11 @@
 [workspace]
 
+[features]
+# Arcade SECRMAN (upstream secrman_arcade.irx): exports
+# SecrAuthDongle (ordinal 20) and uses card-auth key-change
+# command 3.
+arcade = []
+
 [package]
 name = "prussia_iop_secrman"
 version = "0.1.0"

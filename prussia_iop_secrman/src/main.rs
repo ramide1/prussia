@@ -43,7 +43,13 @@ use prussia_iop_rt::imports::{
 };
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
+#[cfg(feature = "arcade")]
+irx_id!("secrman_for_arcade", 1, 4);
+#[cfg(not(feature = "arcade"))]
 irx_id!("secrman_special", 1, 4);
+
+/// `CARD_AUTH_KEY_CHANGE_CMDNUM`: the arcade SECRMAN uses command 3.
+const CARD_AUTH_KEY_CHANGE_CMDNUM: i32 = if cfg!(feature = "arcade") { 3 } else { 1 };
 
 // ---- shared layouts (libsecr-common.h) ----
 
@@ -872,7 +878,7 @@ pub extern "C" fn SecrAuthCard(port: i32, slot: i32, cnum: i32) -> i32 {
         if mechacon_auth_80(cnum) == 0 {
             return 0;
         }
-        if card_auth_key_change(port, slot, 1) == 0 {
+        if card_auth_key_change(port, slot, CARD_AUTH_KEY_CHANGE_CMDNUM) == 0 {
             card_auth_60(port, slot);
             return 0;
         }
@@ -885,6 +891,115 @@ pub extern "C" fn SecrAuthCard(port: i32, slot: i32, cnum: i32) -> i32 {
             return 0;
         }
         // Phase B: any failure -> Error2_end cleanup.
+        #[inline(never)]
+        fn phase_b(
+            port: i32,
+            slot: i32,
+            c1: *mut u8,
+            c2: *mut u8,
+            c3: *mut u8,
+            iv: *mut u8,
+            mat: *mut u8,
+            nonce: *mut u8,
+            r1: *mut u8,
+            r2: *mut u8,
+            r3: *mut u8,
+        ) -> bool {
+            macro_rules! step {
+                ($e:expr) => {
+                    if $e == 0 {
+                        return false;
+                    }
+                };
+            }
+            step!(card_auth_read(port, slot, iv, 0xF0, 0x01));
+            step!(card_auth_read(port, slot, mat, 0xF0, 0x02));
+            step!(mechacon_auth_82(iv, mat));
+            step!(card_cmd(port, slot, 0xF0, 0x03));
+            step!(card_auth_read(port, slot, nonce, 0xF0, 0x04));
+            step!(mechacon_auth_83(nonce));
+            step!(card_cmd(port, slot, 0xF0, 0x05));
+            step!(pol_cal_cmplt());
+            step!(mechacon_auth_84(c1, c2));
+            step!(mechacon_auth_85(unsafe { c2.add(4) }, c3));
+            step!(card_auth_write(port, slot, c3, 0xF0, 0x06));
+            step!(card_auth_write(port, slot, c2, 0xF0, 0x07));
+            step!(card_cmd(port, slot, 0xF0, 0x08));
+            step!(card_cmd(port, slot, 0xF0, 0x09));
+            step!(card_cmd(port, slot, 0xF0, 0x0A));
+            step!(card_auth_write(port, slot, c1, 0xF0, 0x0B));
+            step!(card_cmd(port, slot, 0xF0, 0x0C));
+            step!(card_cmd(port, slot, 0xF0, 0x0D));
+            step!(card_cmd(port, slot, 0xF0, 0x0E));
+            step!(card_auth_read(port, slot, r1, 0xF0, 0x0F));
+            step!(card_cmd(port, slot, 0xF0, 0x10));
+            step!(card_auth_read(port, slot, r2, 0xF0, 0x11));
+            step!(mechacon_auth_86(r1, r2));
+            step!(card_cmd(port, slot, 0xF0, 0x12));
+            step!(card_auth_read(port, slot, r3, 0xF0, 0x13));
+            step!(mechacon_auth_87(r3));
+            step!(pol_cal_cmplt());
+            step!(card_cmd(port, slot, 0xF0, 0x14));
+            step!(mechacon_auth_88());
+            true
+        }
+        let ok = phase_b(
+            port,
+            slot,
+            mecha_challenge1.as_mut_ptr(),
+            mecha_challenge2.as_mut_ptr(),
+            mecha_challenge3.as_mut_ptr(),
+            card_iv.as_mut_ptr(),
+            card_material.as_mut_ptr(),
+            card_nonce.as_mut_ptr(),
+            card_response1.as_mut_ptr(),
+            card_response2.as_mut_ptr(),
+            card_response3.as_mut_ptr(),
+        );
+        core::hint::black_box(&mecha_challenge1);
+        if ok {
+            1
+        } else {
+            card_auth_60(port, slot);
+            mechacon_auth_80(cnum);
+            0
+        }
+    }
+}
+
+/// `SecrAuthDongle` (secrman arcade ordinal 20): COH-H10020
+/// security-dongle authentication (Namco System 246/256).
+#[cfg(feature = "arcade")]
+#[no_mangle]
+#[inline(never)]
+pub extern "C" fn SecrAuthDongle(port: i32, slot: i32, cnum: i32) -> i32 {
+    unsafe {
+        if get_cmd_handler().is_none() {
+            return 0;
+        }
+        let mut mecha_challenge1 = [0u8; 8];
+        let mut mecha_challenge2 = [0u8; 8];
+        let mut mecha_challenge3 = [0u8; 8];
+        let mut card_iv = [0u8; 8];
+        let mut card_material = [0u8; 8];
+        let mut card_nonce = [0u8; 8];
+        let mut card_response1 = [0u8; 8];
+        let mut card_response2 = [0u8; 8];
+        let mut card_response3 = [0u8; 8];
+        if card_auth_60(port, slot) == 0 {
+            return 0;
+        }
+        if mechacon_auth_80(cnum) == 0 {
+            return 0;
+        }
+        if card_cmd(port, slot, 0xF0, 0x00) == 0 {
+            card_auth_60(port, slot);
+            return 0;
+        }
+        if mechacon_auth_81(cnum | 0x40) == 0 {
+            card_auth_60(port, slot);
+            return 0;
+        }
         #[inline(never)]
         fn phase_b(
             port: i32,
@@ -1670,7 +1785,43 @@ pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
     MODULE_RESIDENT_END
 }
 
-// secrman v1.4 export table (upstream exports.tab).
+// secrman v1.4 export table (upstream exports.tab). The arcade
+// flavor appends SecrAuthDongle at ordinal 20.
+#[cfg(feature = "arcade")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _exp_secrman\n",
+    "_exp_secrman:\n",
+    ".word 0x41c00000\n",
+    ".word 0\n",
+    ".short 0x0104\n",
+    ".short 0\n",
+    ".ascii \"secrman\\0\"\n",
+    ".word _start\n",
+    ".word _retonly\n",
+    ".word _exit\n",
+    ".word _retonly\n",
+    ".word SecrSetMcCommandHandler\n",
+    ".word SecrSetMcDevIDHandler\n",
+    ".word SecrAuthCard\n",
+    ".word SecrResetAuthCard\n",
+    ".word SecrCardBootHeader\n",
+    ".word SecrCardBootBlock\n",
+    ".word SecrCardBootFile\n",
+    ".word SecrDiskBootHeader\n",
+    ".word SecrDiskBootBlock\n",
+    ".word SecrDiskBootFile\n",
+    ".word SecrDownloadHeader\n",
+    ".word SecrDownloadBlock\n",
+    ".word SecrDownloadFile\n",
+    ".word SecrDownloadGetKbit\n",
+    ".word SecrDownloadGetKc\n",
+    ".word SecrDownloadGetICVPS2\n",
+    ".word SecrAuthDongle\n",
+    ".word 0\n",
+);
+#[cfg(not(feature = "arcade"))]
 core::arch::global_asm!(
     ".section .text\n",
     ".balign 4\n",

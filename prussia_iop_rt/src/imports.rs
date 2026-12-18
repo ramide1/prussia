@@ -2803,6 +2803,66 @@ extern "C" {
     pub fn sceAtaIdleImmediate(device: i32) -> i32;
 }
 
+#[cfg(feature = "aifdev9-imports")]
+extern "C" {
+    /// `aifIsDetected` (aifdev9 ordinal 4).
+    pub fn aifIsDetected() -> i32;
+    /// `aifIntrEnable` (5).
+    pub fn aifIntrEnable(mask: i32);
+    /// `aifIntrDisable` (6).
+    pub fn aifIntrDisable(mask: i32);
+    /// `aifRegisterIntrCb` (7).
+    pub fn aifRegisterIntrCb(intr: i32, cb: Option<extern "C" fn() -> i32>);
+    /// `aifRegisterShutdownCb` (8).
+    pub fn aifRegisterShutdownCb(idx: i32, cb: Option<extern "C" fn()>);
+}
+
+// aifdev9 import table (version 1.1, DEV9_ENABLE_AIF): ordinals 0-3
+// are the usual header, aifIsDetected=4, aifIntrEnable=5,
+// aifIntrDisable=6, aifRegisterIntrCb=7, aifRegisterShutdownCb=8.
+// Provided by prussia_iop_dev9 with the `aif` feature.
+#[cfg(feature = "aifdev9-imports")]
+core::arch::global_asm!(
+    ".section .text\n",
+    ".balign 4\n",
+    ".globl _imp_aifdev9\n",
+    "_imp_aifdev9:\n",
+    ".word 0x41e00000\n",
+    ".word 0\n",
+    ".short 0x0101\n",
+    ".short 0\n",
+    ".ascii \"aifdev9\\0\"\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000000\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000001\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000002\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000003\n",
+    ".globl aifIsDetected\n",
+    "aifIsDetected:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000004\n",
+    ".globl aifIntrEnable\n",
+    "aifIntrEnable:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000005\n",
+    ".globl aifIntrDisable\n",
+    "aifIntrDisable:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000006\n",
+    ".globl aifRegisterIntrCb\n",
+    "aifRegisterIntrCb:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000007\n",
+    ".globl aifRegisterShutdownCb\n",
+    "aifRegisterShutdownCb:\n",
+    ".word 0x03e00008\n",
+    ".word 0x24000008\n",
+    ".word 0, 0\n",
+);
+
 // atad import table (version 1.3): sceAtaInit=4, sceAtaSoftReset=5,
 // sceAtaExecCmd=6, sceAtaWaitResult=7, sceAtaGetError=8,
 // sceAtaDmaTransfer=9, sceAtaSecuritySetPassword=10,

@@ -10,12 +10,13 @@
 //! - `--features bdm` (upstream `ata_bd.irx`, ATA_ENABLE_BDM=1):
 //!   registers the `ata0:`/`ata1:` BDM block devices.
 //!
-//! AIF audit (V3.14, 2026-12-15): upstream `ATA_USE_AIFDEV9`
-//! swaps the DEV9 register/DMA transport for the AIFDEV9
-//! interface (the `aifatad` variant, TOOL hardware only); the
-//! domestic build here always uses the direct DEV9 transport.
-//! Deferred with the dev9-side `aif` feature trigger (TOOL
-//! hardware absent on the SCPH-70012 target).
+//! - `--features aif` (upstream `aifatad.irx`, ATA_USE_AIFDEV9):
+//!   the ATA transport goes through the TOOL AIFDEV9 interface
+//!   (`aifIsDetected`, AIF registers at SPD_REGBASE + 0x4000000,
+//!   `aifRegisterIntrCb`/`aifRegisterShutdownCb`,
+//!   `aifIntrEnable`/`aifIntrDisable`, PIO mode 4 via
+//!   `aif_tune_drive`, no DMA). TOOL hardware only. Requires the
+//!   `prussia_iop_dev9` `aif` flavor loaded.
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o atad.irx
@@ -36,6 +37,11 @@ use prussia_iop_kernel::imports::{
     USec2SysClock, WaitEventFlag, iSetEventFlag, SysClock, RegisterLibraryEntries,
 };
 use prussia_iop_kernel::eventflag::IopEvent;
+#[cfg(feature = "aif")]
+use prussia_iop_rt::imports::{
+    aifIntrDisable, aifIntrEnable, aifIsDetected, aifRegisterIntrCb, aifRegisterShutdownCb,
+};
+#[cfg(not(feature = "aif"))]
 use prussia_iop_rt::imports::{
     Dev9RegisterPowerOffHandler, SpdDmaTransfer, SpdIntrDisable, SpdIntrEnable, SpdRegisterIntrHandler,
     SpdSetLED, dev9RegisterPostDmaCb, dev9RegisterPreDmaCb,
@@ -90,6 +96,19 @@ const SPD_INTR_ATA: i32 = 0x03;
 const SPD_IF_ATA_RESET: u16 = 0x80;
 /// SPD_IF_DMA_ENABLE (speedregs: check via IF_CTRL uses).
 const SPD_IF_DMA_ENABLE: u16 = 0x0004;
+
+/// AIF register base (`AIF_REGBASE` = SPD_REGBASE + 0x4000000).
+#[cfg(feature = "aif")]
+const AIF_BASE: usize = 0xB400_0000;
+/// Byte offset of the AIF ATA port (`AIF_ATA` = u16 index 0x30).
+#[cfg(feature = "aif")]
+const AIF_ATA_BYTE: usize = 0x30 * 2;
+/// `AIF_ATA_TCFG` (u16 index).
+#[cfg(feature = "aif")]
+const AIF_ATA_TCFG: usize = 0x20;
+/// `AIF_INTR_ATA0`.
+#[cfg(feature = "aif")]
+const AIF_INTR_ATA0: i32 = 1;
 
 /// ATA_EV_TIMEOUT.
 const ATA_EV_TIMEOUT: u32 = 1;
@@ -237,15 +256,56 @@ fn ar(off: u32) -> u16 {
 fn aw(off: u32, v: u16) {
     unsafe { core::ptr::write_volatile(areg(off), v) }
 }
+#[cfg(not(feature = "aif"))]
 #[inline(always)]
 fn spd16(off: u32) -> *mut u16 {
     (SPD_BASE + off as usize) as *mut u16
 }
+#[cfg(not(feature = "aif"))]
 fn sr16(off: u32) -> u16 {
     unsafe { core::ptr::read_volatile(spd16(off)) }
 }
+#[cfg(not(feature = "aif"))]
 fn sw16(off: u32, v: u16) {
     unsafe { core::ptr::write_volatile(spd16(off), v) }
+}
+/// AIF ATA register access (u16 regs at AIF_REGBASE + AIF_ATA).
+#[cfg(feature = "aif")]
+fn sr16(off: u32) -> u16 {
+    unsafe { core::ptr::read_volatile((AIF_BASE + AIF_ATA_BYTE + off as usize) as *const u16) }
+}
+#[cfg(feature = "aif")]
+fn sw16(off: u32, v: u16) {
+    unsafe { core::ptr::write_volatile((AIF_BASE + AIF_ATA_BYTE + off as usize) as *mut u16, v) }
+}
+/// AIF control register access (u16 index).
+#[cfg(feature = "aif")]
+fn aif_r(idx: usize) -> u16 {
+    unsafe { core::ptr::read_volatile((AIF_BASE + idx * 2) as *const u16) }
+}
+#[cfg(feature = "aif")]
+fn aif_w(idx: usize, v: u16) {
+    unsafe { core::ptr::write_volatile((AIF_BASE + idx * 2) as *mut u16, v) }
+}
+/// ATA interrupt enable/disable (DEV9 or AIF).
+fn ata_intr_enable() {
+    #[cfg(feature = "aif")]
+    unsafe { aifIntrEnable(AIF_INTR_ATA0) };
+    #[cfg(not(feature = "aif"))]
+    unsafe { SpdIntrEnable(SPD_INTR_ATA) };
+}
+fn ata_intr_disable() {
+    #[cfg(feature = "aif")]
+    unsafe { aifIntrDisable(AIF_INTR_ATA0) };
+    #[cfg(not(feature = "aif"))]
+    unsafe { SpdIntrDisable(SPD_INTR_ATA) };
+}
+/// ATA activity LED (absent on the AIF interface).
+fn ata_led(on: i32) {
+    #[cfg(not(feature = "aif"))]
+    unsafe { SpdSetLED(on) };
+    #[cfg(feature = "aif")]
+    let _ = on;
 }
 
 // ATA command codes used (atahw.h enum)
@@ -560,6 +620,7 @@ extern "C" fn ata_alarm_cb(_unused: *mut c_void) -> u32 {
     0
 }
 
+#[cfg(not(feature = "aif"))]
 extern "C" fn ata_intr_cb(flag: i32) -> i32 {
     unsafe {
         let d = inner();
@@ -586,6 +647,15 @@ extern "C" fn ata_intr_cb(flag: i32) -> i32 {
             SpdIntrDisable(SPD_INTR_ATA);
             iSetEventFlag((*d).evflg, ATA_EV_COMPLETE);
         }
+    }
+    1
+}
+
+#[cfg(feature = "aif")]
+extern "C" fn ata_intr_cb() -> i32 {
+    unsafe {
+        aifIntrDisable(AIF_INTR_ATA0);
+        iSetEventFlag((*inner()).evflg, ATA_EV_COMPLETE);
     }
     1
 }
@@ -704,7 +774,7 @@ pub extern "C" fn sceAtaExecCmd(
             }
         }
         if typ & 0x7F == 1 {
-            SpdIntrEnable(1 << 0); // SPD_INTR_ATA0
+            ata_intr_enable();
         }
         aw(R_CONTROL, ((using_timeout == 0) as u16) << 1);
         if typ & 0x80 != 0 {
@@ -721,7 +791,7 @@ pub extern "C" fn sceAtaExecCmd(
         aw(R_HCYL, (hcyl & 0xFF) as u16);
         aw(R_SELECT, (select | ATA_SEL_LBA) & 0xFF);
         aw(R_STATUS, (command & 0xFF) as u16);
-        SpdSetLED(1);
+        ata_led(1);
         0
     }
 }
@@ -775,6 +845,7 @@ fn ata_pio_transfer() -> i32 {
 #[inline(never)]
 fn ata_dma_complete_unused() {}
 
+#[cfg(not(feature = "aif"))]
 #[inline(never)]
 fn ata_dma_complete(mut buf: *mut u8, mut blkcount: u32, dir: i32) -> i32 {
     unsafe {
@@ -792,7 +863,7 @@ fn ata_dma_complete(mut buf: *mut u8, mut blkcount: u32, dir: i32) -> i32 {
                 i += 1;
             }
             if !found {
-                SpdIntrEnable(SPD_INTR_ATA);
+                ata_intr_enable();
                 let mut bits: u32 = 0;
                 WaitEventFlag(
                     (*d).evflg,
@@ -842,10 +913,15 @@ pub extern "C" fn sceAtaWaitResult() -> i32 {
             WaitEventFlag((*d).evflg, ATA_EV_TIMEOUT | ATA_EV_COMPLETE, WEF_CLEAR | WEF_OR, &mut bits);
             if bits & ATA_EV_TIMEOUT != 0 {
                 CancelAlarm(alarm_cb_ptr(), core::ptr::null_mut());
-                SpdSetLED(0);
+                ata_led(0);
                 return ATA_RES_ERR_TIMEOUT;
             }
         } else if typ == 4 {
+            #[cfg(feature = "aif")]
+            {
+                res = -1;
+            }
+            #[cfg(not(feature = "aif"))]
             if ata_dma_complete((*d).cmd_state.buf, (*d).cmd_state.blkcount, (*d).cmd_state.dir) < 0 {
                 res = ATA_RES_ERR_IO;
             } else {
@@ -859,7 +935,7 @@ pub extern "C" fn sceAtaWaitResult() -> i32 {
                     i += 1;
                 }
                 if stat == 0 {
-                    SpdIntrEnable(1 << 0);
+                    ata_intr_enable();
                     let mut bits: u32 = 0;
                     WaitEventFlag(
                         (*d).evflg,
@@ -905,18 +981,21 @@ pub extern "C" fn sceAtaWaitResult() -> i32 {
             }
         }
         CancelAlarm(alarm_cb_ptr(), core::ptr::null_mut());
-        SpdSetLED(0);
+        ata_led(0);
         res
     }
 }
 
 #[inline(never)]
 fn ata_bus_reset() -> i32 {
-    sw16(0x64, SPD_IF_ATA_RESET); // SPD_R_IF_CTRL
-    unsafe { DelayThread(100) };
-    sw16(0x64, 0);
-    sw16(0x64, 0x48);
-    unsafe { DelayThread(3000) };
+    #[cfg(not(feature = "aif"))]
+    {
+        sw16(0x64, SPD_IF_ATA_RESET); // SPD_R_IF_CTRL
+        unsafe { DelayThread(100) };
+        sw16(0x64, 0);
+        sw16(0x64, 0x48);
+        unsafe { DelayThread(3000) };
+    }
     gen_wait_busy(0x80)
 }
 
@@ -1116,11 +1195,30 @@ fn ata_set_transfer_mode(device: i32, typ: u16, mode: i32) -> i32 {
         return r;
     }
     match typ {
+        #[cfg(not(feature = "aif"))]
         ATA_XFER_MODE_UDMA => ata_ultra_dma_mode(mode),
-        ATA_XFER_MODE_PIO => ata_pio_mode(mode),
+        ATA_XFER_MODE_PIO => {
+            #[cfg(feature = "aif")]
+            aif_tune_drive(0, mode);
+            #[cfg(not(feature = "aif"))]
+            ata_pio_mode(mode);
+        }
         _ => {}
     }
     0
+}
+
+/// `aif_tune_drive`: program the AIF ATA timing register (unit 0).
+#[cfg(feature = "aif")]
+fn aif_tune_drive(unit: i32, mode: i32) {
+    let use_iordy: u16 = 1;
+    let value: u16 = (use_iordy << 3) | mode as u16;
+    let cur = aif_r(AIF_ATA_TCFG);
+    match unit {
+        0 => aif_w(AIF_ATA_TCFG, (cur & 0xf0) + value),
+        1 => aif_w(AIF_ATA_TCFG, (cur & 0x0f) + (value << 4)),
+        _ => {}
+    }
 }
 
 /// `ata_device_sector_io64` (atad ordinal 19).
@@ -1452,7 +1550,13 @@ fn ata_init_devices() -> i32 {
                 }
                 j -= 1;
             }
+            #[cfg(not(feature = "aif"))]
             ata_set_transfer_mode(i as i32, ATA_XFER_MODE_UDMA, udma_mode);
+            #[cfg(feature = "aif")]
+            {
+                let _ = udma_mode;
+                ata_set_transfer_mode(i as i32, ATA_XFER_MODE_PIO, 4);
+            }
             ata_smart(i as i32, ATA_S_SMART_ENABLE_OPERATIONS);
             sceAtaIdle(i as i32, 0xFF);
             if (*di).lba48 != 0 {
@@ -1585,26 +1689,44 @@ pub extern "C" fn _exit() -> i32 {
 pub extern "C" fn iop_main(_argc: i32, _argv: *mut u8) -> i32 {
     unsafe {
         let d = inner();
-        // HDD presence: SPD caps + REV_8 bit1
-        if sr16(0x04) & (1 << 1) == 0 || sr16(0x0E) & 0x02 == 0 {
-            return MODULE_NO_RESIDENT_END;
+        // HDD presence: SPD caps + REV_8 bit1, or the AIF interface.
+        #[cfg(not(feature = "aif"))]
+        {
+            if sr16(0x04) & (1 << 1) == 0 || sr16(0x0E) & 0x02 == 0 {
+                return MODULE_NO_RESIDENT_END;
+            }
+            (*d).dvrp_workaround = sr16(0x04) & (1 << 4) != 0;
+            (*d).gamestar_workaround = sr16(0x20) != 1;
+            if (*d).gamestar_workaround {
+                (*d).dvrp_workaround = false;
+            }
         }
-        (*d).dvrp_workaround = sr16(0x04) & (1 << 4) != 0;
-        (*d).gamestar_workaround = sr16(0x20) != 1;
-        if (*d).gamestar_workaround {
-            (*d).dvrp_workaround = false;
+        #[cfg(feature = "aif")]
+        {
+            if aifIsDetected() == 0 {
+                return MODULE_NO_RESIDENT_END;
+            }
+            aif_w(AIF_ATA_TCFG, 0); // Clear ATA timing configuration.
         }
         (*d).evflg = ata_create_event_flag();
         if (*d).evflg < 0 {
             return MODULE_NO_RESIDENT_END;
         }
-        SpdRegisterIntrHandler(1, Some(ata_intr_cb));
-        SpdRegisterIntrHandler(0, Some(ata_intr_cb));
-        if !(*d).gamestar_workaround {
-            dev9RegisterPreDmaCb(0, Some(ata_pre_dma_cb));
-            dev9RegisterPostDmaCb(0, Some(ata_post_dma_cb));
+        #[cfg(not(feature = "aif"))]
+        {
+            SpdRegisterIntrHandler(1, Some(ata_intr_cb));
+            SpdRegisterIntrHandler(0, Some(ata_intr_cb));
+            if !(*d).gamestar_workaround {
+                dev9RegisterPreDmaCb(0, Some(ata_pre_dma_cb));
+                dev9RegisterPostDmaCb(0, Some(ata_post_dma_cb));
+            }
+            Dev9RegisterPowerOffHandler(15, Some(ata_shutdown_cb));
         }
-        Dev9RegisterPowerOffHandler(15, Some(ata_shutdown_cb));
+        #[cfg(feature = "aif")]
+        {
+            aifRegisterIntrCb(0, Some(ata_intr_cb));
+            aifRegisterShutdownCb(0, Some(ata_shutdown_cb));
+        }
         // BDM devices setup (ATA_ENABLE_BDM enabled in this port)
         #[cfg(feature = "bdm")]
         {
