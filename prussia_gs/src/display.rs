@@ -128,27 +128,17 @@ impl VideoMode {
     }
 
     /// Console region video mode (ps2sdk `graph_get_region`
-    /// equivalent): reads the ROMVER string the way upstream
-    /// `SetupRomInfo`/`GetRomName` does — `SifLoadIopHeap` of
-    /// `"rom:ROMVER"` into an IOP heap block, then
-    /// `sceSifGetOtherData` into EE RAM — and returns PAL when
-    /// the region byte (index 4) is `'E'`, NTSC otherwise
-    /// (including when the read fails, matching upstream's
-    /// zero-filled cache). Hardcoding NTSC on a PAL console
-    /// leaves the TV without sync (black screen) on real
-    /// hardware. Note the EE fileio `rom0:` device is NOT used:
-    /// EE-side file reads of ROMVER wedge on hardware after a
-    /// launcher exec (IOP->EE read path), which hung display
-    /// init before the GS was ever programmed.
-    /// Video mode of the console, without any SIF I/O.
-    ///
-    /// Reads the GS SMODE1 CMOD field (2 = NTSC, 3 = PAL), which the
-    /// BIOS/launcher already programmed for this console. Reading
-    /// `rom0:ROMVER` here would be an IOP->EE bulk read before the
-    /// display is up: that wedge on hardware after a
-    /// uLaunchELF/OPL launch (see HW_T26/HW_T29 notes) and leaves a
-    /// black screen. Falls back to NTSC when the field is 0/unexpected.
+    /// equivalent): PAL when ROMVER's region byte (index 4) is
+    /// `'E'`, NTSC otherwise. ROMVER comes from the boot ROM ROMDIR
+    /// (see [`romver`]), so no SIF I/O happens before the display is
+    /// up - EE-side `rom0:` reads wedge on hardware after a launcher
+    /// exec (see HW_T26). If the boot ROM is not readable, fall back
+    /// to the GS SMODE1 CMOD field (2 = NTSC, 3 = PAL) that the
+    /// launcher left programmed, then to NTSC.
     pub fn for_console() -> Self {
+        if let Some(bytes) = romver() {
+            return if bytes[4] == b'E' { Self::PAL } else { Self::NTSC };
+        }
         let smode1 = regs::read_reg(regs::REG_SMODE1);
         match (smode1 >> 13) & 0x7 {
             3 => Self::PAL,
@@ -299,45 +289,101 @@ fn sync_p() {
     }
 }
 
-/// Cached ROMVER string (14 bytes, upstream
-/// `g_rom0_info_data.m_romver`): read once via the IOP heap
-/// (`SetupRomInfo` equivalent), then served from RAM. The
-/// bounce buffer is static BSS, never stack: the IOP DMAs the
-/// data into it (`sceSifGetOtherData` destination).
-static mut ROMVER_CACHE: Option<[u8; 14]> = None;
-static mut ROMVER_BUF: [u8; 64] = [0; 64];
+/// EE mapping of the boot ROM (BIOS).
+const BOOT_ROM_BASE: usize = 0xBFC0_0000;
 
-/// Read `rom0:ROMVER` exactly like upstream `SetupRomInfo`:
-/// allocate 256 bytes on the IOP heap, `SifLoadIopHeap` the
-/// `"rom:ROMVER"` file into it, copy it back with
-/// `sceSifGetOtherData`, free the block. `None` on any failure
-/// (upstream then operates on a zero-filled romver string).
+/// Cached ROMVER string (14 bytes, upstream
+/// `g_rom0_info_data.m_romver`): read once from the boot ROM, then
+/// served from RAM.
+static mut ROMVER_CACHE: Option<[u8; 14]> = None;
+
+/// Read ROMVER straight from the boot ROM ROMDIR at `0xBFC0_0000`.
+///
+/// Upstream `SetupRomInfo` reads `rom:ROMVER` through the IOP
+/// (iopheap + `sceSifGetOtherData`) because PPCIOP/arcade images can
+/// patch the region string. On a retail EE the boot ROM is mapped and
+/// its ROMDIR is directly readable, so region detection needs no SIF
+/// I/O at all - SIF reads before the display is up can wedge after a
+/// uLaunchELF launch (see HW_T26).
+///
+/// ROMDIR entries are 16 bytes (`name[10]`, `u16` extinfo size, `u32`
+/// file size; ps2sdk `struct RomDirEntry`). File data starts right
+/// after the directory and every file is 16-byte aligned, so an
+/// entry's data offset is the sum of the aligned sizes of the
+/// previous entries. Returns `None` if the directory is not readable
+/// or the string does not look like a version.
 fn romver() -> Option<[u8; 14]> {
     if let Some(cached) = unsafe { *core::ptr::addr_of!(ROMVER_CACHE) } {
         return Some(cached);
     }
-    // Initialise the SIF RPC layer through the fileio client
-    // first: direct first-use iopheap binds can lose their reply
-    // on some boot paths (observed hanging on PCSX2 when reached
-    // from display init), while the fileio init bind is the
-    // sequence every sample already relies on. Result ignored:
-    // the heap sequence below reports its own failure.
-    let _ = prussia_fileio::FileIo::init();
-    let iop_addr = prussia_sif::bootstrap::alloc_iop_heap(256).ok()?;
-    let loaded = prussia_sif::bootstrap::load_iop_heap("rom:ROMVER", iop_addr);
-    let buf = unsafe { &mut *core::ptr::addr_of_mut!(ROMVER_BUF) };
-    let read = if loaded.is_ok() {
-        prussia_sif::sbv::iop_read(iop_addr as u32, buf)
-    } else {
-        Err(prussia_sif::sbv::SbvError::Sif(prussia_sif::SifError(-1)))
-    };
-    // NOTE: upstream frees the IOP heap block here
-    // (`SifFreeIopHeap`), but on PCSX2's HLE IOP the free RPC
-    // never replies and blocks forever; the result is cached,
-    // so the one-off 256-byte leak per program is harmless.
-    read.ok()?;
+    let base = BOOT_ROM_BASE as *const u8;
+    // Locate the ROMDIR: ps2sdk romdrv scans 16-byte slots for the
+    // RESET entry whose aligned file size equals its own offset (the
+    // boot code sits at offset 0, the directory right after it).
+    let mut dir = None;
+    let mut pos = 0usize;
+    while pos < 0x40000 {
+        let p = unsafe { base.add(pos) };
+        let mut name = [0u8; 10];
+        let mut i = 0;
+        while i < 10 {
+            name[i] = unsafe { core::ptr::read_volatile(p.add(i)) };
+            i += 1;
+        }
+        if name == *b"RESET\0\0\0\0\0" {
+            let mut size = [0u8; 4];
+            let mut i = 0;
+            while i < 4 {
+                size[i] = unsafe { core::ptr::read_volatile(p.add(12 + i)) };
+                i += 1;
+            }
+            if (u32::from_le_bytes(size) as usize + 15) & !15 == pos {
+                dir = Some(pos);
+                break;
+            }
+        }
+        pos += 16;
+    }
+    let dir = dir?;
+    let mut offset = 0usize;
+    let mut data_off = None;
+    let mut entry = 0usize;
+    while entry < 256 {
+        let p = unsafe { base.add(dir + entry * 16) };
+        let mut name = [0u8; 10];
+        let mut i = 0;
+        while i < 10 {
+            name[i] = unsafe { core::ptr::read_volatile(p.add(i)) };
+            i += 1;
+        }
+        if name[0] == 0 {
+            break;
+        }
+        let mut size = [0u8; 4];
+        let mut i = 0;
+        while i < 4 {
+            size[i] = unsafe { core::ptr::read_volatile(p.add(12 + i)) };
+            i += 1;
+        }
+        if &name[..6] == b"ROMVER" {
+            data_off = Some(offset);
+            break;
+        }
+        offset += (u32::from_le_bytes(size) as usize + 15) & !15;
+        entry += 1;
+    }
+    let data_off = data_off?;
     let mut out = [0u8; 14];
-    out.copy_from_slice(&buf[..14]);
+    let mut i = 0;
+    while i < 14 {
+        out[i] = unsafe { core::ptr::read_volatile(base.add(data_off + i)) };
+        i += 1;
+    }
+    // Sanity: printable ASCII with the region letter in its usual
+    // position; anything else means the boot ROM is not mapped here.
+    if !out.iter().all(|b| (0x20..0x7f).contains(b)) || !out[4].is_ascii_alphabetic() {
+        return None;
+    }
     unsafe { *core::ptr::addr_of_mut!(ROMVER_CACHE) = Some(out) };
     Some(out)
 }
