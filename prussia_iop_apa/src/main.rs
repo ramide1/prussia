@@ -17,7 +17,7 @@
 //! - `xosd` → `ps2hdd-xosd.irx` (OSD + `bhdd` alias device +
 //!   `__common`-only format wipe).
 //!
-//! Phase A scope (this port) — READ-ONLY:
+//! Scope (this port):
 //! - partition-table walk (MBR header at sector 0, `next` chain,
 //!   1024-byte headers with u32-sum checksum), sub-partition
 //!   tables copied from the main header;
@@ -29,20 +29,24 @@
 //!   FREESECTOR/FLUSH/IDLE*/SWAPTMP; `ioctl2` HIOCGETSIZE/
 //!   HIOCNSUB/HIOCTRANSFER/HIOCFLUSH;
 //! - header mutations: `rename` (unofficial upstream `apaRename`),
-//!   `HDIOC_SWAPTMP` (`devctlSwapTemp`) and `HDIOC_SETOSDMBR` write
-//!   the affected headers through the in-memory APA journal
-//!   (`apaJournalWrite`/`Flush`/`Reset`); raw partition transfer
-//!   (`HDIOC_READSECTOR`/`WRITESECTOR`) and the error-sector record
-//!   (`HDIOC_GETSECTORERROR`/`GETERRORPARTNAME`,
-//!   `HIOCSETPARTERROR`/`HIOCGETPARTERROR`) are implemented too.
+//!   `HDIOC_SWAPTMP` (`devctlSwapTemp`), `HDIOC_SETOSDMBR`, the
+//!   error-sector record (`HDIOC_GETSECTORERROR`/`GETERRORPARTNAME`,
+//!   `HIOCSETPARTERROR`/`HIOCGETPARTERROR`), raw partition transfer
+//!   (`HDIOC_READSECTOR`/`WRITESECTOR`), `remove`/`rmdir`
+//!   (`hddRemove`: delete the partition and its subs, merging freed
+//!   space with empty blocks) and `format` (`hddFormat`: wipe,
+//!   rebuild the MBR and create the default partitions) — all
+//!   written through the in-memory APA journal
+//!   (`apaJournalWrite`/`Flush`/`Reset`).
 //! Deviations from upstream (all documented behavior changes,
-//! no silent divergences): `write`, `format`, `remove`/`rmdir`,
-//! partition create syntax and `HIOCADDSUB`/`HIOCDELSUB` return
+//! no silent divergences): partition `write`, partition creation
+//! through `open` and `HIOCADDSUB`/`HIOCDELSUB` return
 //! `-EPERM`/`-EACCES`; `HDIOC_GETTIME` is not implemented (no
-//! cdvdman clock import here); partition
-//! passwords are not checked (upstream would `-EACCES` on
-//! mismatch for write opens); journal replay at connect is
-//! replaced by validation-only (no writes to replay).
+//! cdvdman clock import here) and `created` timestamps are left
+//! zero; partition passwords are neither checked nor written
+//! (upstream would `-EACCES` on mismatch for write opens);
+//! journal replay at connect is replaced by validation-only (no
+//! writes to replay).
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o
@@ -69,7 +73,7 @@ use prussia_iop_kernel::sema::IopSema;
 #[cfg(feature = "bdm")]
 use prussia_iop_rt::imports::{bdm_connect_fs, BlockDevice, FileSystem};
 #[cfg(feature = "atad")]
-use prussia_iop_rt::imports::{sceAtaDmaTransfer, sceAtaInit};
+use prussia_iop_rt::imports::{sceAtaDmaTransfer, sceAtaFlushCache, sceAtaInit};
 /// Mirror of upstream `ata_devinfo_t` (atad.h) — the rt import
 /// table returns it opaque, consumers mirror the layout.
 #[cfg(feature = "atad")]
@@ -119,6 +123,52 @@ const APA_SECTOR_PART_ERROR: u32 = 7;
 const APA_TYPE_FREE: u16 = 0x0000;
 /// APA header size in sectors (1024 bytes: header + subs[]).
 const APA_HDR_SECTORS: u16 = 2;
+
+/// `APA_SECTOR_MBR`: master boot record header sector.
+const APA_SECTOR_MBR: u32 = 0;
+
+/// `APA_TYPE_MBR`: MBR partition type.
+const APA_TYPE_MBR: u16 = 0x0001;
+
+/// `APA_TYPE_PFS`: PFS partition type used by `hddFormat`.
+const APA_TYPE_PFS: u16 = 0x0100;
+
+/// `APA_MBR_VERSION`.
+const APA_MBR_VERSION: u32 = 2;
+
+/// `APA_MODVER` (2.5, `apa-opt.h`).
+const APA_MODVER: u32 = (2 << 8) | 5;
+
+/// First chunk wiped by `hddFormat`, in 1024-sector units
+/// (`APA_WIPE_CHUNK_START`; the XOSD flavor keeps the first
+/// `8 + 256` chunks).
+const APA_WIPE_CHUNK_START: u32 = 8;
+
+/// Initial partition size created by `hddFormat` (128 MB).
+const APA_FORMAT_PART_SIZE: u32 = 1024 * 256;
+
+/// `apa_header_t` field offsets used for direct header mutation.
+const H_NEXT: usize = 8;
+/// PREV offset.
+const H_PREV: usize = 12;
+/// ID offset.
+const H_ID: usize = 16;
+/// START offset.
+const H_START: usize = 64;
+/// LENGTH offset.
+const H_LENGTH: usize = 68;
+/// TYPE offset.
+const H_TYPE: usize = 72;
+/// FLAGS offset.
+const H_FLAGS: usize = 74;
+/// NSUB offset.
+const H_NSUB: usize = 76;
+/// MODVER offset.
+const H_MODVER: usize = 96;
+/// MBR payload offset.
+const H_MBR: usize = 256;
+/// Sub-partition table offset.
+const H_SUBS: usize = 512;
 /// APA_IDMAX.
 const APA_IDMAX: usize = 32;
 /// APA_MAXSUB.
@@ -150,6 +200,9 @@ const EMFILE: i32 = 24;
 const ENODEV: i32 = 19;
 /// ENOTDIR.
 const ENOTDIR: i32 = 20;
+
+/// ENOSPC.
+const ENOSPC: i32 = 28;
 
 /// Open flags (io_common bits on the IOP side).
 const O_WRONLY: i32 = 0x0002;
@@ -277,6 +330,7 @@ struct Inner {
     lock_sema: i32,
     hdr: AlignBuf,
     hdr2: AlignBuf,
+    hdr3: AlignBuf,
     journal: AlignBuf,
 }
 
@@ -286,6 +340,7 @@ static mut DATA: Inner = Inner {
     lock_sema: -1,
     hdr: AlignBuf([0; 1024]),
     hdr2: AlignBuf([0; 1024]),
+    hdr3: AlignBuf([0; 1024]),
     journal: AlignBuf([0; 1024]),
 };
 
@@ -617,24 +672,623 @@ fn read_header(vol: *const Vol, lba: u32, buf: *mut u8) -> bool {
     }
 }
 
+// --- APA partition-table mutation (hdd_fio.c / apa.c / hdd.c) ---
+
+/// Flush the volume's write cache (`blkIoFlushCache`).
+#[inline(never)]
+fn vol_flush(v: *const Vol) {
+    #[cfg(feature = "atad")]
+    unsafe {
+        sceAtaFlushCache((*v).unit);
+    }
+    #[cfg(all(feature = "bdm", not(feature = "atad")))]
+    unsafe {
+        if let Some(f) = (*(*v).bd).flush {
+            f((*v).bd);
+        }
+    }
+    #[cfg(not(any(feature = "atad", feature = "bdm")))]
+    unsafe {
+        let _ = v;
+    }
+}
+
+/// Write `n` headers through the APA journal: stage them all, commit
+/// the journal, write the final locations, then erase the journal
+/// (upstream `apaCacheFlushAllDirty`).
+#[inline(never)]
+fn journal_write_n(vol: *const Vol, lbas: *const u32, hdrs: *const *mut u8, n: usize) -> bool {
+    unsafe {
+        let mut i = 0;
+        while i < n {
+            if !journal_stage(vol, *lbas.add(i), *hdrs.add(i)) {
+                return false;
+            }
+            i += 1;
+        }
+        if !journal_commit(vol) {
+            return false;
+        }
+        let mut ok = true;
+        let mut j = 0;
+        while j < n {
+            if !header_write(vol, *lbas.add(j), *hdrs.add(j)) {
+                ok = false;
+            }
+            j += 1;
+        }
+        let erased = journal_erase(vol);
+        ok && erased
+    }
+}
+
+/// Write one journaled header.
+#[inline(never)]
+fn journal_write1(vol: *const Vol, lba: u32, hdr: *mut u8) -> bool {
+    let lbas = [lba];
+    let hdrs = [hdr];
+    journal_write_n(vol, lbas.as_ptr(), hdrs.as_ptr(), 1)
+}
+
+/// Write two journaled headers.
+#[inline(never)]
+fn journal_write2(vol: *const Vol, lba1: u32, h1: *mut u8, lba2: u32, h2: *mut u8) -> bool {
+    let lbas = [lba1, lba2];
+    let hdrs = [h1, h2];
+    journal_write_n(vol, lbas.as_ptr(), hdrs.as_ptr(), 2)
+}
+
+/// `apaRemovePartition`: turn a header into an empty block.
+#[inline(never)]
+fn header_set_empty(buf: *mut u8, start: u32, next: u32, prev: u32, length: u32) {
+    unsafe {
+        core::ptr::write_bytes(buf, 0, APA_HDR_BYTES);
+        wd32(buf.add(4), APA_MAGIC);
+        wd32(buf.add(H_NEXT), next);
+        wd32(buf.add(H_PREV), prev);
+        wd32(buf.add(H_START), start);
+        wd32(buf.add(H_LENGTH), length);
+        let id = b"__empty\0";
+        core::ptr::copy_nonoverlapping(id.as_ptr(), buf.add(H_ID), 8);
+    }
+}
+
+/// Copy a NUL-terminated id into a 32-byte header id field. Kept out of
+/// line so LLVM cannot turn the constant string copy into an unpaired
+/// `lwl`/`lwr` address sequence (srxfixup rejects that).
+#[inline(never)]
+fn copy_id(dst: *mut u8, src: *const u8) {
+    unsafe {
+        let mut i = 0usize;
+        loop {
+            let c = *src.add(i);
+            *dst.add(i) = c;
+            if c == 0 || i + 1 >= APA_IDMAX {
+                break;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// `apaMakeEmpty`: keep the links and length, clear everything else.
+#[inline(never)]
+fn make_empty(buf: *mut u8) {
+    unsafe {
+        let start = rd32(buf.add(H_START));
+        let next = rd32(buf.add(H_NEXT));
+        let prev = rd32(buf.add(H_PREV));
+        let length = rd32(buf.add(H_LENGTH));
+        header_set_empty(buf, start, next, prev, length);
+    }
+}
+
+/// Sentinel for a failed header-chain helper (a real header lba never
+/// reaches it).
+const APA_LBA_INVALID: u32 = u32::MAX;
+
+/// `apaDeleteFixPrev`: merge the deleted block with preceding empty
+/// blocks. Returns the (possibly moved) header lba, or
+/// [`APA_LBA_INVALID`].
+#[inline(never)]
+fn delete_fix_prev(vol: *mut Vol, start_lba: u32) -> u32 {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        let buf2 = (*d).hdr2.0.as_mut_ptr();
+        if !read_header(vol, start_lba, buf) {
+            return APA_LBA_INVALID;
+        }
+        let saved_length = rd32(buf.add(H_LENGTH));
+        let saved_next = rd32(buf.add(H_NEXT));
+        let mut length = saved_length;
+        let mut cur_start = rd32(buf.add(H_START));
+        loop {
+            if cur_start == 0 {
+                break;
+            }
+            let prev = rd32(buf.add(H_PREV));
+            if !read_header(vol, prev, buf2) {
+                return APA_LBA_INVALID;
+            }
+            let tmp = rd32(buf2.add(H_LENGTH)).wrapping_add(length);
+            if tmp == 0 || tmp > 0x1F_FFFF {
+                break;
+            }
+            if rd16(buf2.add(H_TYPE)) != 0 {
+                break;
+            }
+            if rd32(buf2.add(H_START)) % tmp != 0 || (tmp & (tmp - 1)) != 0 {
+                break;
+            }
+            length = tmp;
+            core::ptr::copy_nonoverlapping(buf2, buf, APA_HDR_BYTES);
+            cur_start = rd32(buf.add(H_START));
+        }
+        if length != saved_length {
+            if !read_header(vol, saved_next, buf2) {
+                return APA_LBA_INVALID;
+            }
+            wd32(buf.add(H_LENGTH), length);
+            wd32(buf.add(H_NEXT), cur_start.wrapping_add(length));
+            wd32(buf2.add(H_PREV), cur_start);
+            let ok = if saved_next == cur_start {
+                journal_write1(vol, cur_start, buf)
+            } else {
+                journal_write2(vol, cur_start, buf, saved_next, buf2)
+            };
+            if !ok {
+                return APA_LBA_INVALID;
+            }
+        }
+        cur_start
+    }
+}
+
+/// `apaDeleteFixNext`: merge the deleted block with following empty
+/// blocks. Returns the (possibly moved) header lba, or
+/// [`APA_LBA_INVALID`].
+#[inline(never)]
+fn delete_fix_next(vol: *mut Vol, start_lba: u32) -> u32 {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        let buf2 = (*d).hdr2.0.as_mut_ptr();
+        if !read_header(vol, start_lba, buf) {
+            return APA_LBA_INVALID;
+        }
+        let saved_length = rd32(buf.add(H_LENGTH));
+        let mut length = saved_length;
+        let mut lnext = rd32(buf.add(H_NEXT));
+        let this_start = rd32(buf.add(H_START));
+        loop {
+            if lnext == 0 {
+                break;
+            }
+            if !read_header(vol, lnext, buf2) {
+                return APA_LBA_INVALID;
+            }
+            let tmp = rd32(buf2.add(H_LENGTH)).wrapping_add(length);
+            if tmp == 0 || tmp > 0x1F_FFFF {
+                break;
+            }
+            if rd16(buf2.add(H_TYPE)) != 0 {
+                break;
+            }
+            if this_start % tmp != 0 || (tmp & (tmp - 1)) != 0 {
+                break;
+            }
+            length = tmp;
+            lnext = rd32(buf2.add(H_NEXT));
+        }
+        if length != saved_length {
+            if !read_header(vol, lnext, buf2) {
+                return APA_LBA_INVALID;
+            }
+            wd32(buf.add(H_LENGTH), length);
+            wd32(buf.add(H_NEXT), lnext);
+            make_empty(buf);
+            wd32(buf2.add(H_PREV), this_start);
+            let ok = if lnext == this_start {
+                journal_write1(vol, this_start, buf)
+            } else {
+                journal_write2(vol, this_start, buf, lnext, buf2)
+            };
+            if !ok {
+                return APA_LBA_INVALID;
+            }
+        }
+        this_start
+    }
+}
+
+/// `apaDelete`: unlink a partition header and merge the freed space
+/// with neighbouring empty blocks. Returns 0 or a negative errno.
+#[inline(never)]
+fn apa_delete(vol: *mut Vol, start_lba: u32) -> i32 {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        let buf2 = (*d).hdr2.0.as_mut_ptr();
+        if start_lba == 0 {
+            return -EACCES;
+        }
+        if !read_header(vol, start_lba, buf) {
+            return -EIO;
+        }
+        if rd32(buf.add(H_NEXT)) == 0 {
+            // Last partition: walk back to the first non-empty header
+            // and truncate the chain there.
+            if !read_header(vol, APA_SECTOR_MBR, buf2) {
+                return -EIO;
+            }
+            let mut guard = 0u32;
+            loop {
+                let prev = rd32(buf.add(H_PREV));
+                if !read_header(vol, prev, buf) {
+                    return 0;
+                }
+                wd32(buf.add(H_NEXT), 0);
+                wd32(buf2.add(H_PREV), rd32(buf.add(H_START)));
+                // At the MBR, prev and the MBR are the same header.
+                let ok = if prev == APA_SECTOR_MBR {
+                    journal_write1(vol, prev, buf)
+                } else {
+                    journal_write2(vol, prev, buf, APA_SECTOR_MBR, buf2)
+                };
+                if !ok {
+                    return -EIO;
+                }
+                guard += 1;
+                if rd16(buf.add(H_TYPE)) != 0 || guard > 300 {
+                    break;
+                }
+            }
+            0
+        } else {
+            let length0 = rd32(buf.add(H_LENGTH));
+            let mut cur = start_lba;
+            let mut i = 0;
+            while i < 2 {
+                let r = delete_fix_prev(vol, cur);
+                if r == APA_LBA_INVALID {
+                    return 0;
+                }
+                cur = r;
+                let r = delete_fix_next(vol, cur);
+                if r == APA_LBA_INVALID {
+                    return 0;
+                }
+                cur = r;
+                i += 1;
+            }
+            if !read_header(vol, cur, buf) {
+                return -EIO;
+            }
+            if rd32(buf.add(H_START)) == start_lba && rd32(buf.add(H_LENGTH)) == length0 {
+                make_empty(buf);
+                if !journal_write1(vol, cur, buf) {
+                    return -EIO;
+                }
+            }
+            0
+        }
+    }
+}
+
+/// `apaFillHeader`: initialise a partition header for `id`.
+#[inline(never)]
+fn fill_partition_header(
+    buf: *mut u8,
+    id: *const u8,
+    start: u32,
+    next: u32,
+    prev: u32,
+    length: u32,
+    ptype: u16,
+    flags: u16,
+) {
+    unsafe {
+        core::ptr::write_bytes(buf, 0, APA_HDR_BYTES);
+        wd32(buf.add(4), APA_MAGIC);
+        wd32(buf.add(H_NEXT), next);
+        wd32(buf.add(H_PREV), prev);
+        wd32(buf.add(H_START), start);
+        wd32(buf.add(H_LENGTH), length);
+        wd16(buf.add(H_TYPE), ptype);
+        wd16(buf.add(H_FLAGS), flags);
+        wd32(buf.add(H_MODVER), APA_MODVER);
+        let mut i = 0;
+        while i < APA_IDMAX && *id.add(i) != 0 {
+            *buf.add(H_ID + i) = *id.add(i);
+            i += 1;
+        }
+        // rpwd/fpwd stay zero: passwords are not handled (crate docs).
+    }
+}
+
+/// Write the link updates of `hddAddPartitionHere` (this/next/new).
+/// When `this` and `next` are the same header (the MBR at the start of
+/// a fresh disk) both link fields live in one buffer, so it is written
+/// once instead of letting the second copy clobber the first.
+#[inline(never)]
+fn write_partition_links(vol: *const Vol, this: *mut u8, nxt: *mut u8, new: *mut u8) -> bool {
+    unsafe {
+        let this_lba = rd32(this.add(H_START));
+        let next_lba = rd32(nxt.add(H_START));
+        if this_lba == next_lba {
+            wd32(this.add(H_PREV), rd32(nxt.add(H_PREV)));
+            let lbas = [this_lba, rd32(new.add(H_START))];
+            let hdrs = [this, new];
+            journal_write_n(vol, lbas.as_ptr(), hdrs.as_ptr(), 2)
+        } else {
+            let lbas = [this_lba, next_lba, rd32(new.add(H_START))];
+            let hdrs = [this, nxt, new];
+            journal_write_n(vol, lbas.as_ptr(), hdrs.as_ptr(), 3)
+        }
+    }
+}
+
+/// `hddAddPartitionHere`: append a partition of `size` sectors after
+/// the header at `sector`, aligning the start and splitting off empty
+/// blocks when needed. Returns the new partition start or an errno.
+#[inline(never)]
+fn hdd_add_partition_here(vol: *mut Vol, id: *const u8, size: u32, sector: u32) -> i32 {
+    unsafe {
+        if size == 0 {
+            return -EINVAL;
+        }
+        let d = inner();
+        let this = (*d).hdr.0.as_mut_ptr();
+        let nxt = (*d).hdr2.0.as_mut_ptr();
+        let new = (*d).hdr3.0.as_mut_ptr();
+        if !read_header(vol, sector, this) {
+            return -EIO;
+        }
+        let mut part_end = rd32(this.add(H_START)).wrapping_add(rd32(this.add(H_LENGTH)));
+        let some_size = part_end % size;
+        let tmp = if some_size != 0 { size - some_size } else { 0 };
+        if (*vol).total < part_end.wrapping_add(size).wrapping_add(tmp) || part_end < sector {
+            return -ENOSPC;
+        }
+        if !read_header(vol, APA_SECTOR_MBR, nxt) {
+            return -EIO;
+        }
+        #[cfg(feature = "posix")]
+        let minsize: u32 = 0x3FFF;
+        #[cfg(not(feature = "posix"))]
+        let minsize: u32 = 0x3FFFF;
+        while part_end % size != 0 {
+            let mut temp_size = size >> 1;
+            if part_end % (minsize + 1) != 0 {
+                return -EINVAL;
+            }
+            while minsize < temp_size {
+                if part_end % temp_size == 0 {
+                    header_set_empty(new, part_end, 0, rd32(this.add(H_START)), temp_size);
+                    wd32(this.add(H_NEXT), part_end);
+                    wd32(nxt.add(H_PREV), part_end);
+                    if !write_partition_links(vol, this, nxt, new) {
+                        return -EIO;
+                    }
+                    core::ptr::copy_nonoverlapping(new, this, APA_HDR_BYTES);
+                    part_end += temp_size;
+                    break;
+                }
+                temp_size >>= 1;
+            }
+        }
+        fill_partition_header(new, id, part_end, 0, rd32(this.add(H_START)), size, APA_TYPE_PFS, 0);
+        wd32(this.add(H_NEXT), part_end);
+        wd32(nxt.add(H_PREV), part_end);
+        if !write_partition_links(vol, this, nxt, new) {
+            return -EIO;
+        }
+        part_end as i32
+    }
+}
+
+/// `hddFormat`: wipe the partition table and rebuild the MBR plus the
+/// default partitions (or the XOSD `__common`-only variant).
+#[inline(never)]
+fn hdd_format(vol: *mut Vol) -> i32 {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        core::ptr::write_bytes(buf, 0, APA_HDR_BYTES);
+        // Clear the error records.
+        if vol_write_sectors(vol, APA_SECTOR_SECTOR_ERROR as u64, buf, 1) != 1 {
+            return -EIO;
+        }
+        if vol_write_sectors(vol, APA_SECTOR_PART_ERROR as u64, buf, 1) != 1 {
+            return -EIO;
+        }
+        // Wipe the headers in 128 MB chunks.
+        #[cfg(feature = "xosd")]
+        let wipe_start = 1024 * (APA_WIPE_CHUNK_START + 256);
+        #[cfg(not(feature = "xosd"))]
+        let wipe_start = 1024 * APA_WIPE_CHUNK_START;
+        let total = (*vol).total;
+        let mut i = wipe_start;
+        while i < total {
+            if vol_write_sectors(vol, i as u64, buf, APA_HDR_SECTORS) != APA_HDR_SECTORS as i32 {
+                return -EIO;
+            }
+            i += 1024 * 256;
+        }
+        if !journal_erase(vol) {
+            return -EIO;
+        }
+
+        #[cfg(not(feature = "xosd"))]
+        {
+            // Set up the MBR.
+            core::ptr::write_bytes(buf, 0, APA_HDR_BYTES);
+            wd32(buf.add(4), APA_MAGIC);
+            wd32(buf.add(H_LENGTH), 1024 * 256); // 128MB
+            wd16(buf.add(H_TYPE), APA_TYPE_MBR);
+            let id = b"__mbr\0";
+            copy_id(buf.add(H_ID), id.as_ptr());
+            let magic = core::hint::black_box(APA_MBR_MAGIC.as_ptr());
+            core::ptr::copy_nonoverlapping(magic, buf.add(H_MBR), 32);
+            wd32(buf.add(H_MBR + 32), APA_MBR_VERSION);
+            wd32(buf.add(H_MBR + 36), 0);
+            // created times stay zero (no clock import; crate docs).
+            #[cfg(feature = "gpt")]
+            {
+                // protective MBR (apa_header_t.mbr.protective_mbr)
+                let pm = H_MBR + 184;
+                wd32(buf.add(pm), 0); // UniqueMbrSignature
+                wd16(buf.add(pm + 4), 0); // Unknown
+                *buf.add(pm + 6) = 0; // BootIndicator
+                *buf.add(pm + 7) = 0; // StartHead
+                *buf.add(pm + 8) = 2; // StartSector
+                *buf.add(pm + 9) = 0; // StartTrack
+                *buf.add(pm + 10) = 0xEE; // OSIndicator
+                *buf.add(pm + 11) = 0xFF; // EndHead
+                *buf.add(pm + 12) = 0xFF; // EndSector
+                *buf.add(pm + 13) = 0xFF; // EndTrack
+                wd32(buf.add(pm + 14), 1); // StartingLBA
+                wd32(buf.add(pm + 18), (*vol).total - 1); // SizeInLBA
+                wd16(buf.add(pm + 22), 0xAA55); // Signature
+            }
+            header_update_checksum(buf);
+            if !header_write(vol, APA_SECTOR_MBR, buf) {
+                return -EIO;
+            }
+            vol_flush(vol);
+            (*vol).format_ver = APA_MBR_VERSION;
+        }
+
+        #[cfg(feature = "xosd")]
+        {
+            // Wipe-common-only variant: recreate __common after __sysconf.
+            let mut sysconf = [0u8; APA_IDMAX];
+            copy_id(sysconf.as_mut_ptr(), b"__sysconf\0".as_ptr());
+            let mut info = HDR_EMPTY;
+            if !find_main_partition(vol, &sysconf, &mut info) {
+                return -ENOENT;
+            }
+            let common = b"__common\0";
+            let r = hdd_add_partition_here(vol, common.as_ptr(), APA_FORMAT_PART_SIZE, info.start);
+            if r < 0 {
+                return r;
+            }
+        }
+
+        #[cfg(not(feature = "xosd"))]
+        {
+            let names: [*const u8; 4] = [
+                b"__net\0".as_ptr(),
+                b"__system\0".as_ptr(),
+                b"__sysconf\0".as_ptr(),
+                b"__common\0".as_ptr(),
+            ];
+            let names_ptr = names.as_ptr();
+            let mut size = APA_FORMAT_PART_SIZE;
+            let mut sector = 0u32;
+            let mut k = 0;
+            while k < 4 {
+                let r = hdd_add_partition_here(vol, *names_ptr.add(k), size, sector);
+                if r < 0 {
+                    return r;
+                }
+                sector = r as u32;
+                size <<= 1;
+                if (*vol).part_max < size {
+                    size = (*vol).part_max;
+                }
+                k += 1;
+            }
+        }
+        0
+    }
+}
+
+/// `hddRemove`: delete a partition (and its sub-partitions).
+#[inline(never)]
+fn hdd_remove(vol: *mut Vol, id: &[u8; APA_IDMAX]) -> i32 {
+    unsafe {
+        let d = inner();
+        let unit = (*vol).unit;
+        let mut i = 0;
+        while i < MAX_OPEN {
+            let s = (*d).slots.as_mut_ptr().add(i);
+            if (*s).used && !(*s).is_dir && (*s).unit as i32 == unit && &(*s).id == id {
+                return -EBUSY;
+            }
+            i += 1;
+        }
+        #[cfg(not(feature = "posix"))]
+        {
+            if id[0] == b'_' && id[1] == b'_' {
+                return -EACCES;
+            }
+        }
+        let mut info = HDR_EMPTY;
+        if !find_main_partition(vol, id, &mut info) {
+            return -ENOENT;
+        }
+        // Password check omitted (crate docs).
+        let main_start = info.start;
+        let nsub = info.nsub as u32;
+        let buf = (*d).hdr.0.as_mut_ptr();
+        if !read_header(vol, main_start, buf) {
+            return -EIO;
+        }
+        let mut subs = [0u32; APA_MAXSUB];
+        let mut si = 0;
+        while si < APA_MAXSUB && (si as u32) < nsub {
+            subs[si] = rd32(buf.add(H_SUBS + si * 8));
+            si += 1;
+        }
+        wd32(buf.add(H_NSUB), 0);
+        if !journal_write1(vol, main_start, buf) {
+            return -EIO;
+        }
+        let mut rv = 0;
+        let mut j = nsub;
+        while j > 0 {
+            j -= 1;
+            let sub_start = subs[j as usize];
+            if !read_header(vol, sub_start, buf) {
+                rv = -EIO;
+                continue;
+            }
+            rv = apa_delete(vol, sub_start);
+            if rv != 0 {
+                return rv;
+            }
+        }
+        if rv == 0 {
+            apa_delete(vol, main_start)
+        } else {
+            rv
+        }
+    }
+}
+
 /// `apaGetPartitionMax` transliteration.
 #[inline(never)]
 fn apa_partition_max(total_lba: u32) -> u32 {
+    // APA_WORKAROUND_LESS_THAN_40GB_CAPACITY (POSIX flavor).
+    #[cfg(feature = "posix")]
+    let total_lba = if total_lba < 0x04FF_FFFF {
+        0x04FF_FFFF
+    } else {
+        total_lba
+    };
     let t = total_lba >> 6;
-    let mut size: u32 = 1 << 31;
     let mut i: u32 = 31;
-    loop {
-        size = 1u32 << i;
-        if size & t != 0 {
-            break;
-        }
-        if i == 0 {
-            break;
-        }
+    while i > 0 && ((1u32 << i) & t) == 0 {
         i -= 1;
     }
+    let size = 1u32 << i;
     if size < t {
         i += 1;
+    }
+    if i > 31 {
+        i = 31;
     }
     1u32 << i
 }
@@ -1523,16 +2177,68 @@ extern "C" fn apa_ioctl2(
 extern "C" fn apa_ret0_dev(_dev: *mut IopDevice) -> i32 {
     0
 }
-/// `format` (upstream formats the whole APA disk — destructive,
-/// Phase A rejects).
+/// `format` (`hddFormat`): wipes the APA partition table and rebuilds
+/// the MBR and default partitions.
 extern "C" fn apa_format_x(
-    _file: *mut IopFile,
+    file: *mut IopFile,
     _dev: *const u8,
     _blockdev: *const u8,
     _arg: *mut c_void,
     _arglen: i32,
 ) -> i32 {
-    -EPERM
+    unsafe {
+        if is_bhdd(file) {
+            return -ENODEV;
+        }
+        let unit = (*file).unit;
+        if unit < 0 || unit as usize >= MAX_VOLUMES {
+            return -ENXIO;
+        }
+        let vol = vol_at(unit);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        fs_lock();
+        let r = hdd_format(vol);
+        fs_unlock();
+        r
+    }
+}
+
+/// Whether the open file belongs to the `bhdd` alias device
+/// (upstream `APA_SUPPORT_BHDD` checks).
+#[inline(never)]
+fn is_bhdd(file: *mut IopFile) -> bool {
+    unsafe {
+        let dev = (*file).device;
+        if dev.is_null() {
+            return false;
+        }
+        let name = (*dev).name;
+        *name == b'b' && *name.add(1) == b'h' && *name.add(2) == b'd' && *name.add(3) == b'd'
+    }
+}
+
+/// `remove`/`rmdir` (`hddRemove`): delete a partition and its
+/// sub-partitions.
+extern "C" fn apa_remove(file: *mut IopFile, name: *const u8) -> i32 {
+    unsafe {
+        let vol = vol_at((*file).unit);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        let mut id = [0u8; APA_IDMAX];
+        if parse_id(name, id.as_mut_ptr()) < 0 {
+            return -EINVAL;
+        }
+        if is_bhdd(file) {
+            return -EACCES;
+        }
+        fs_lock();
+        let r = hdd_remove(vol, &id);
+        fs_unlock();
+        r
+    }
 }
 /// iomanX `open` wrapper: drops the creation-mode argument.
 extern "C" fn apa_open_x(file: *mut IopFile, name: *const u8, flags: i32, _mode: i32) -> i32 {
@@ -1675,7 +2381,7 @@ fn get_part_error_sector(vol: *const Vol, lba: u32, lba_out: *mut u32) -> i32 {
 fn get_part_error_name(vol: *mut Vol, name: *mut u8) -> i32 {
     unsafe {
         let mut lba: u32 = 0;
-        let mut rv = get_part_error_sector(vol, APA_SECTOR_PART_ERROR, &mut lba);
+        let rv = get_part_error_sector(vol, APA_SECTOR_PART_ERROR, &mut lba);
         if rv <= 0 {
             return rv;
         }
@@ -1724,9 +2430,9 @@ fn devctl_set_osd_mbr(vol: *mut Vol, arg: *const u32) -> i32 {
         if !read_header(vol, 0, hdr) {
             return -EIO;
         }
-        // apa_header_t.mbr.osdStart/osdSize: mbr at 256, +24/+28
-        wd32(hdr.add(256 + 24), start);
-        wd32(hdr.add(256 + 28), size);
+        // apa_header_t.mbr.osdStart/osdSize: mbr at 256, +48/+52
+        wd32(hdr.add(H_MBR + 48), start);
+        wd32(hdr.add(H_MBR + 52), size);
         if !journal_stage(vol, 0, hdr) || !journal_commit(vol) {
             return -EIO;
         }
@@ -1763,7 +2469,7 @@ fn devctl_swap_temp(vol: *mut Vol, argp: *const u8) -> i32 {
         fs_lock();
         let mut tmp_info = HDR_EMPTY;
         let mut new_info = HDR_EMPTY;
-        let mut rv = 0;
+        let rv;
         if !find_main_partition(vol, &tmp_id, &mut tmp_info) {
             rv = -ENOENT;
         } else if !find_main_partition(vol, &id, &mut new_info) {
@@ -1923,9 +2629,9 @@ static APA_OPS_X: IopDeviceOpsX = IopDeviceOpsX {
     write: apa_write,
     lseek: apa_lseek,
     ioctl: apa_eperm_ioctl,
-    remove: apa_eperm_str,
+    remove: apa_remove,
     mkdir: apa_eperm_mkdir,
-    rmdir: apa_eperm_str,
+    rmdir: apa_remove,
     dopen: apa_dopen,
     dclose: apa_close,
     dread: apa_dread,
