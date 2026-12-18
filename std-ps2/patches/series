@@ -1,3 +1,4 @@
 # Applied in order by build-std.sh.
 0001-f0-minimal-std.patch
 0002-f1-ps2-pal.patch
+0003-f2-std-fs.patch

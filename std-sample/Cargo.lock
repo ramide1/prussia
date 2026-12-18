@@ -12,8 +12,10 @@ checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 name = "prussia-std-support"
 version = "0.1.0"
 dependencies = [
+ "prussia_fileio",
  "prussia_kernel",
  "prussia_rt",
+ "prussia_sif",
 ]
 
 [[package]]
@@ -29,6 +31,15 @@ name = "prussia_debug"
 version = "0.1.0"
 
 [[package]]
+name = "prussia_fileio"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_rt",
+ "prussia_sif",
+]
+
+[[package]]
 name = "prussia_kernel"
 version = "0.1.0"
 dependencies = [
@@ -41,6 +52,14 @@ version = "0.4.2"
 dependencies = [
  "bitflags",
  "r0",
+]
+
+[[package]]
+name = "prussia_sif"
+version = "0.1.0"
+dependencies = [
+ "prussia_kernel",
+ "prussia_rt",
 ]
 
 [[package]]

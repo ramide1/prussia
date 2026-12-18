@@ -314,10 +314,12 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
 patch series over the toolchain's `library/` sources (a PS2 PAL plus the
 bare-metal pieces) and `std-sample/` a standalone workspace with
 samples. As of 2026-12-18 it links and runs on PCSX2 with `println!`,
-loader args, `Instant`/`SystemTime`/`sleep` and the panic handler; the
-app links `prussia-std-support` (timer/sleep hooks) and
-`prussia_rt` (args hook). `std::fs`, threads and `std::net` are the
-next phases. See `spec/SPEC-rust-std-v4.md` and
+loader args, `Instant`/`SystemTime`/`sleep`, the panic handler and
+`std::fs` over the IOP fileio service (open/read/metadata verified on
+PCSX2; writes are blocked there because `host:` is read-only and no
+memory card is reachable in the `-elf` setup). The app links
+`prussia-std-support` (timer/sleep/fs hooks) and `prussia_rt` (args
+hook). Threads and `std::net` are the next phases. See `spec/SPEC-rust-std-v4.md` and
 `std-ps2/notes/build.md`.
 
 Known limit: the R5900 has no LL/SC, so the atomic read-modify-write

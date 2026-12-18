@@ -1,0 +1,613 @@
+diff -ruN base/library/std/src/sys/fs/mod.rs b3/library/std/src/sys/fs/mod.rs
+--- base/library/std/src/sys/fs/mod.rs	2026-12-16 02:57:47.988302295 -0300
++++ b3/library/std/src/sys/fs/mod.rs	2026-12-18 14:46:41.885691924 -0300
+@@ -44,6 +44,10 @@
+         mod vexos;
+         use vexos as imp;
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        use ps2 as imp;
++    }
+     _ => {
+         mod unsupported;
+         use unsupported as imp;
+diff -ruN base/library/std/src/sys/fs/ps2.rs b3/library/std/src/sys/fs/ps2.rs
+--- base/library/std/src/sys/fs/ps2.rs	1969-12-31 21:00:00.000000000 -0300
++++ b3/library/std/src/sys/fs/ps2.rs	2026-12-18 14:50:39.702533089 -0300
+@@ -0,0 +1,595 @@
++//! Filesystem for the PS2 EE over the IOP `fileio` service.
++//!
++//! `std` cannot depend on the Prussia crates, so the application links
++//! `prussia-std-support`, which implements the hooks below over
++//! `prussia_fileio`. Paths carry the device (`host:`, `mc0:`, `cdfs:`)
++//! and use '/' separators, so they pass through unchanged.
++//!
++//! V1 limits (documented): `metadata` of an open file goes through the
++//! path remembered at open; `rename` is unsupported (the fileio RPC has
++//! no rename); permissions, file times, symlinks/hard links, truncate
++//! and fd duplication are unsupported.
++
++use crate::ffi::OsString;
++use crate::fmt;
++use crate::fs::TryLockError;
++use crate::hash::{Hash, Hasher};
++use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut, SeekFrom, Write as _};
++use crate::path::{Path, PathBuf};
++use crate::sys::time::SystemTime;
++use crate::vec::Vec;
++
++pub use crate::sys::fs::common::{Dir, ExtraHomeDirs, ExtraMediaDirs};
++
++// Hook ABI: keep in sync with `std-sample/support/src/lib.rs`.
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct Ps2Stat {
++    mode: u32,
++    size: u32,
++    hisize: u32,
++    mtime: [u8; 8],
++}
++
++#[repr(C)]
++#[derive(Clone, Copy)]
++struct Ps2Dirent {
++    stat: Ps2Stat,
++    name: [u8; 256],
++}
++
++unsafe extern "C" {
++    fn prussia_std_fs_open(path: *const u8, flags: i32) -> i32;
++    fn prussia_std_fs_read(fd: i32, buf: *mut u8, len: u32) -> i32;
++    fn prussia_std_fs_write(fd: i32, buf: *const u8, len: u32) -> i32;
++    fn prussia_std_fs_lseek(fd: i32, off: i32, whence: i32) -> i32;
++    fn prussia_std_fs_close(fd: i32) -> i32;
++    fn prussia_std_fs_dopen(path: *const u8) -> i32;
++    fn prussia_std_fs_dread(fd: i32, out: *mut Ps2Dirent) -> i32;
++    fn prussia_std_fs_dclose(fd: i32) -> i32;
++    fn prussia_std_fs_getstat(path: *const u8, out: *mut Ps2Stat) -> i32;
++    fn prussia_std_fs_mkdir(path: *const u8) -> i32;
++    fn prussia_std_fs_remove(path: *const u8) -> i32;
++    fn prussia_std_fs_rmdir(path: *const u8) -> i32;
++}
++
++/// std open flag bits (mirrored in the support crate).
++const FLAG_READ: i32 = 1;
++const FLAG_WRITE: i32 = 2;
++const FLAG_APPEND: i32 = 4;
++const FLAG_TRUNCATE: i32 = 8;
++const FLAG_CREATE: i32 = 16;
++const FLAG_CREATE_NEW: i32 = 32;
++
++fn with_cpath<T>(path: &Path, f: impl FnOnce(*const u8) -> T) -> T {
++    let bytes = path.as_os_str().as_encoded_bytes();
++    let mut v: Vec<u8> = Vec::with_capacity(bytes.len() + 1);
++    v.extend_from_slice(bytes);
++    v.push(0);
++    f(v.as_ptr())
++}
++
++fn from_errno(code: i32) -> io::Error {
++    let errno = if code < 0 { -code } else { code };
++    let kind = match errno {
++        1 | 13 => io::ErrorKind::PermissionDenied,
++        2 => io::ErrorKind::NotFound,
++        17 => io::ErrorKind::AlreadyExists,
++        20 => io::ErrorKind::NotADirectory,
++        21 => io::ErrorKind::IsADirectory,
++        22 => io::ErrorKind::InvalidInput,
++        12 => io::ErrorKind::OutOfMemory,
++        28 => io::ErrorKind::StorageFull,
++        38 => io::ErrorKind::Unsupported,
++        _ => io::ErrorKind::Other,
++    };
++    io::Error::new(kind, io::Error::from_raw_os_error(errno))
++}
++
++fn check(ret: i32) -> io::Result<i32> {
++    if ret < 0 { Err(from_errno(ret)) } else { Ok(ret) }
++}
++
++fn unsupported<T>() -> io::Result<T> {
++    Err(io::Error::UNSUPPORTED_PLATFORM)
++}
++
++#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
++pub struct FileType(u32);
++
++impl FileType {
++    pub fn is_dir(&self) -> bool {
++        self.0 & 0xF000 == 0x1000
++    }
++
++    pub fn is_file(&self) -> bool {
++        self.0 & 0xF000 == 0x2000
++    }
++
++    pub fn is_symlink(&self) -> bool {
++        self.0 & 0xF000 == 0x4000
++    }
++}
++
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub struct FilePermissions(u32);
++
++impl FilePermissions {
++    pub fn readonly(&self) -> bool {
++        self.0 & 0o222 == 0
++    }
++
++    pub fn set_readonly(&mut self, readonly: bool) {
++        if readonly {
++            self.0 &= !0o222;
++        } else {
++            self.0 |= 0o222;
++        }
++    }
++}
++
++#[derive(Copy, Clone, Debug, Default)]
++pub struct FileTimes {}
++
++impl FileTimes {
++    pub fn set_accessed(&mut self, _t: SystemTime) {}
++    pub fn set_modified(&mut self, _t: SystemTime) {}
++}
++
++#[derive(Clone)]
++pub struct FileAttr {
++    mode: u32,
++    size: u64,
++    #[allow(dead_code)]
++    mtime: [u8; 8],
++}
++
++impl FileAttr {
++    pub fn size(&self) -> u64 {
++        self.size
++    }
++
++    pub fn perm(&self) -> FilePermissions {
++        FilePermissions(self.mode)
++    }
++
++    pub fn file_type(&self) -> FileType {
++        FileType(self.mode)
++    }
++
++    pub fn modified(&self) -> io::Result<SystemTime> {
++        unsupported()
++    }
++
++    pub fn accessed(&self) -> io::Result<SystemTime> {
++        unsupported()
++    }
++
++    pub fn created(&self) -> io::Result<SystemTime> {
++        unsupported()
++    }
++}
++
++impl fmt::Debug for FileAttr {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("FileAttr")
++            .field("mode", &self.mode)
++            .field("size", &self.size)
++            .finish()
++    }
++}
++
++#[derive(Clone, Debug)]
++pub struct OpenOptions {
++    read: bool,
++    write: bool,
++    append: bool,
++    truncate: bool,
++    create: bool,
++    create_new: bool,
++    pub(super) nofollow: bool,
++}
++
++impl OpenOptions {
++    pub fn new() -> OpenOptions {
++        OpenOptions {
++            read: false,
++            write: false,
++            append: false,
++            truncate: false,
++            create: false,
++            create_new: false,
++            nofollow: false,
++        }
++    }
++
++    pub fn read(&mut self, read: bool) {
++        self.read = read;
++    }
++    pub fn write(&mut self, write: bool) {
++        self.write = write;
++    }
++    pub fn append(&mut self, append: bool) {
++        self.append = append;
++    }
++    pub fn truncate(&mut self, truncate: bool) {
++        self.truncate = truncate;
++    }
++    pub fn create(&mut self, create: bool) {
++        self.create = create;
++    }
++    pub fn create_new(&mut self, create_new: bool) {
++        self.create_new = create_new;
++    }
++    pub fn nofollow(&mut self, nofollow: bool) {
++        self.nofollow = nofollow;
++    }
++
++    fn flags(&self) -> i32 {
++        let mut f = 0;
++        if self.read {
++            f |= FLAG_READ;
++        }
++        if self.write {
++            f |= FLAG_WRITE;
++        }
++        if self.append {
++            f |= FLAG_APPEND;
++        }
++        if self.truncate {
++            f |= FLAG_TRUNCATE;
++        }
++        if self.create {
++            f |= FLAG_CREATE;
++        }
++        if self.create_new {
++            f |= FLAG_CREATE_NEW;
++        }
++        f
++    }
++}
++
++pub struct File {
++    fd: i32,
++    path: PathBuf,
++}
++
++impl File {
++    pub fn open(path: &Path, opts: &OpenOptions) -> io::Result<File> {
++        let flags = opts.flags();
++        let fd = with_cpath(path, |p| unsafe { prussia_std_fs_open(p, flags) });
++        check(fd)?;
++        Ok(File { fd, path: path.to_path_buf() })
++    }
++
++    pub fn file_attr(&self) -> io::Result<FileAttr> {
++        stat(&self.path)
++    }
++
++    pub fn fsync(&self) -> io::Result<()> {
++        Ok(())
++    }
++
++    pub fn datasync(&self) -> io::Result<()> {
++        Ok(())
++    }
++
++    pub fn lock(&self) -> io::Result<()> {
++        Ok(())
++    }
++
++    pub fn lock_shared(&self) -> io::Result<()> {
++        Ok(())
++    }
++
++    pub fn try_lock(&self) -> Result<(), TryLockError> {
++        Ok(())
++    }
++
++    pub fn try_lock_shared(&self) -> Result<(), TryLockError> {
++        Ok(())
++    }
++
++    pub fn unlock(&self) -> io::Result<()> {
++        Ok(())
++    }
++
++    pub fn truncate(&self, _size: u64) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
++        let n = unsafe { prussia_std_fs_read(self.fd, buf.as_mut_ptr(), buf.len() as u32) };
++        check(n).map(|n| n as usize)
++    }
++
++    pub fn read_vectored(&self, bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
++        for b in bufs {
++            if !b.is_empty() {
++                return self.read(b);
++            }
++        }
++        Ok(0)
++    }
++
++    pub fn is_read_vectored(&self) -> bool {
++        false
++    }
++
++    pub fn read_buf(&self, cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
++        crate::io::default_read_buf(|buf| self.read(buf), cursor)
++    }
++
++    pub fn write(&self, buf: &[u8]) -> io::Result<usize> {
++        let n = unsafe { prussia_std_fs_write(self.fd, buf.as_ptr(), buf.len() as u32) };
++        check(n).map(|n| n as usize)
++    }
++
++    pub fn write_vectored(&self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
++        let mut total = 0;
++        for b in bufs {
++            total += self.write(b)?;
++        }
++        Ok(total)
++    }
++
++    pub fn is_write_vectored(&self) -> bool {
++        false
++    }
++
++    pub fn flush(&self) -> io::Result<()> {
++        Ok(())
++    }
++
++    pub fn seek(&self, pos: SeekFrom) -> io::Result<u64> {
++        let (off, whence) = match pos {
++            SeekFrom::Start(n) => (n as i32, 0),
++            SeekFrom::Current(n) => (n as i32, 1),
++            SeekFrom::End(n) => (n as i32, 2),
++        };
++        let r = unsafe { prussia_std_fs_lseek(self.fd, off, whence) };
++        check(r).map(|r| r as u64)
++    }
++
++    pub fn size(&self) -> Option<io::Result<u64>> {
++        Some(self.file_attr().map(|a| a.size))
++    }
++
++    pub fn tell(&self) -> io::Result<u64> {
++        self.seek(SeekFrom::Current(0))
++    }
++
++    pub fn duplicate(&self) -> io::Result<File> {
++        unsupported()
++    }
++
++    pub fn set_permissions(&self, _perm: FilePermissions) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn set_times(&self, _times: FileTimes) -> io::Result<()> {
++        unsupported()
++    }
++}
++
++impl Drop for File {
++    fn drop(&mut self) {
++        unsafe {
++            let _ = prussia_std_fs_close(self.fd);
++        }
++    }
++}
++
++impl fmt::Debug for File {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("File").field("path", &self.path).finish()
++    }
++}
++
++pub struct ReadDir {
++    fd: i32,
++    root: PathBuf,
++    entry: Ps2Dirent,
++}
++
++impl Iterator for ReadDir {
++    type Item = io::Result<DirEntry>;
++
++    fn next(&mut self) -> Option<io::Result<DirEntry>> {
++        let r = unsafe { prussia_std_fs_dread(self.fd, &mut self.entry) };
++        if r == 0 {
++            return None;
++        }
++        if r < 0 {
++            return Some(Err(from_errno(r)));
++        }
++        Some(Ok(DirEntry { entry: self.entry, root: self.root.clone() }))
++    }
++}
++
++impl Drop for ReadDir {
++    fn drop(&mut self) {
++        unsafe {
++            let _ = prussia_std_fs_dclose(self.fd);
++        }
++    }
++}
++
++impl ReadDir {
++    pub fn dir(&self) -> io::Result<Dir> {
++        Dir::open_for_traversal(&self.root)
++    }
++}
++
++impl fmt::Debug for ReadDir {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("ReadDir").field("root", &self.root).finish()
++    }
++}
++
++pub struct DirEntry {
++    entry: Ps2Dirent,
++    root: PathBuf,
++}
++
++impl DirEntry {
++    fn name_os(&self) -> OsString {
++        let end = self.entry.name.iter().position(|&b| b == 0).unwrap_or(self.entry.name.len());
++        let s = crate::string::String::from_utf8_lossy(&self.entry.name[..end]).into_owned();
++        OsString::from(s)
++    }
++
++    pub fn path(&self) -> PathBuf {
++        self.root.join(self.name_os())
++    }
++
++    pub fn file_name(&self) -> OsString {
++        self.name_os()
++    }
++
++    pub fn metadata(&self) -> io::Result<FileAttr> {
++        Ok(FileAttr {
++            mode: self.entry.stat.mode,
++            size: ((self.entry.stat.hisize as u64) << 32) | self.entry.stat.size as u64,
++            mtime: self.entry.stat.mtime,
++        })
++    }
++
++    pub fn file_type(&self) -> io::Result<FileType> {
++        Ok(FileType(self.entry.stat.mode))
++    }
++}
++
++impl fmt::Debug for DirEntry {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_tuple("DirEntry").field(&self.path()).finish()
++    }
++}
++
++#[derive(Debug)]
++pub struct DirBuilder {}
++
++impl DirBuilder {
++    pub fn new() -> DirBuilder {
++        DirBuilder {}
++    }
++
++    pub fn mkdir(&self, p: &Path) -> io::Result<()> {
++        let r = with_cpath(p, |p| unsafe { prussia_std_fs_mkdir(p) });
++        check(r).map(|_| ())
++    }
++}
++
++pub fn readdir(p: &Path) -> io::Result<ReadDir> {
++    let fd = with_cpath(p, |p| unsafe { prussia_std_fs_dopen(p) });
++    check(fd)?;
++    Ok(ReadDir { fd, root: p.to_path_buf(), entry: Ps2Dirent {
++        stat: Ps2Stat { mode: 0, size: 0, hisize: 0, mtime: [0; 8] },
++        name: [0; 256],
++    } })
++}
++
++pub fn unlink(p: &Path) -> io::Result<()> {
++    let r = with_cpath(p, |p| unsafe { prussia_std_fs_remove(p) });
++    check(r).map(|_| ())
++}
++
++pub fn rename(_old: &Path, _new: &Path) -> io::Result<()> {
++    // fileio's RPC has no rename command in the Prussia stack.
++    unsupported()
++}
++
++pub fn rename_noreplace(old: &Path, new: &Path) -> io::Result<()> {
++    rename(old, new)
++}
++
++pub fn set_perm(_p: &Path, _perm: FilePermissions) -> io::Result<()> {
++    unsupported()
++}
++
++pub fn set_perm_nofollow(_p: &Path, _perm: FilePermissions) -> io::Result<()> {
++    unsupported()
++}
++
++pub fn set_times(_p: &Path, _times: FileTimes) -> io::Result<()> {
++    unsupported()
++}
++
++pub fn set_times_nofollow(_p: &Path, _times: FileTimes) -> io::Result<()> {
++    unsupported()
++}
++
++pub fn rmdir(p: &Path) -> io::Result<()> {
++    let r = with_cpath(p, |p| unsafe { prussia_std_fs_rmdir(p) });
++    check(r).map(|_| ())
++}
++
++pub fn remove_dir_all(path: &Path) -> io::Result<()> {
++    // The common helper calls back into the public fs API, so it cannot
++    // be used here without recursing into this function.
++    let ft = lstat(path)?.file_type();
++    if ft.is_dir() {
++        for child in readdir(path)? {
++            let child = child?;
++            remove_dir_all(&child.path())?;
++        }
++        rmdir(path)
++    } else {
++        unlink(path)
++    }
++}
++
++pub fn exists(path: &Path) -> io::Result<bool> {
++    match stat(path) {
++        Ok(_) => Ok(true),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
++        Err(e) => Err(e),
++    }
++}
++
++pub fn readlink(_p: &Path) -> io::Result<PathBuf> {
++    unsupported()
++}
++
++pub fn symlink(_original: &Path, _link: &Path) -> io::Result<()> {
++    unsupported()
++}
++
++pub fn link(_src: &Path, _dst: &Path) -> io::Result<()> {
++    unsupported()
++}
++
++pub fn stat(p: &Path) -> io::Result<FileAttr> {
++    let mut st = Ps2Stat { mode: 0, size: 0, hisize: 0, mtime: [0; 8] };
++    let r = with_cpath(p, |p| unsafe { prussia_std_fs_getstat(p, &mut st) });
++    check(r)?;
++    Ok(FileAttr {
++        mode: st.mode,
++        size: ((st.hisize as u64) << 32) | st.size as u64,
++        mtime: st.mtime,
++    })
++}
++
++pub fn lstat(p: &Path) -> io::Result<FileAttr> {
++    stat(p)
++}
++
++pub fn canonicalize(p: &Path) -> io::Result<PathBuf> {
++    stat(p)?;
++    Ok(p.to_path_buf())
++}
++
++pub fn copy(from: &Path, to: &Path) -> io::Result<u64> {
++    let mut reader = crate::fs::File::open(from)?;
++    let metadata = reader.metadata()?;
++    if !metadata.is_file() {
++        return Err(io::const_error!(
++            io::ErrorKind::InvalidInput,
++            "the source path is neither a regular file nor a symlink to a regular file"
++        ));
++    }
++    let mut writer = crate::fs::File::create(to)?;
++    let ret = io::copy(&mut reader, &mut writer)?;
++    writer.flush()?;
++    Ok(ret)
++}
