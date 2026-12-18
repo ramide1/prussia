@@ -322,8 +322,10 @@ memory card is reachable in the `-elf` setup). The app links
 hook). Threads are blocked: the R5900 has no LL/SC, and std's thread/sync
 machinery relies on atomic read-modify-write operations (PCSX2's
 interpreter does not run them reliably either; a spawn hangs before
-reaching any platform hook). `std::net` is the next phase that does not
-depend on those atomics. See `spec/SPEC-rust-std-v4.md` and
+reaching any platform hook). `std::net` is ported over the `ps2ips`
+stack (TCP/UDP/DNS hooks in `prussia-std-support`): it builds and runs on
+PCSX2 returning stack errors without a LAN; real TCP/UDP traffic needs
+hardware with the network cable. See `spec/SPEC-rust-std-v4.md` and
 `std-ps2/notes/build.md`.
 
 Known limit: the R5900 has no LL/SC, so the atomic read-modify-write

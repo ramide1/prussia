@@ -1,0 +1,549 @@
+diff -ruN f2base/library/std/src/sys/net/connection/mod.rs b4/library/std/src/sys/net/connection/mod.rs
+--- f2base/library/std/src/sys/net/connection/mod.rs	2026-12-16 02:57:47.984302293 -0300
++++ b4/library/std/src/sys/net/connection/mod.rs	2026-12-18 15:35:12.474305800 -0300
+@@ -29,6 +29,10 @@
+         mod uefi;
+         pub use uefi::*;
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        pub use ps2::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::*;
+diff -ruN f2base/library/std/src/sys/net/connection/ps2.rs b4/library/std/src/sys/net/connection/ps2.rs
+--- f2base/library/std/src/sys/net/connection/ps2.rs	1969-12-31 21:00:00.000000000 -0300
++++ b4/library/std/src/sys/net/connection/ps2.rs	2026-12-18 15:36:34.717885630 -0300
+@@ -0,0 +1,531 @@
++//! Networking for the PS2 EE over the IOP `ps2ips` stack.
++//!
++//! std cannot depend on the Prussia crates: the application links
++//! `prussia-std-support`, which implements the hooks over
++//! `prussia_net`. IPv4 only; non-blocking mode, timeouts, socket
++//! options and multicast are unsupported in V1 (the stack does not
++//! expose them).
++
++use crate::fmt;
++use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut};
++use crate::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, ToSocketAddrs};
++use crate::vec::Vec;
++use crate::time::Duration;
++
++unsafe extern "C" {
++    fn prussia_std_net_socket(domain: i32, ty: i32, proto: i32) -> i32;
++    fn prussia_std_net_bind(fd: i32, ip: *const u8, port: u16) -> i32;
++    fn prussia_std_net_listen(fd: i32, backlog: i32) -> i32;
++    fn prussia_std_net_accept(fd: i32, out_ip: *mut u8, out_port: *mut u16) -> i32;
++    fn prussia_std_net_connect(fd: i32, ip: *const u8, port: u16) -> i32;
++    fn prussia_std_net_send(fd: i32, buf: *const u8, len: u32, flags: i32) -> i32;
++    fn prussia_std_net_recv(fd: i32, buf: *mut u8, len: u32, flags: i32) -> i32;
++    fn prussia_std_net_sendto(
++        fd: i32,
++        buf: *const u8,
++        len: u32,
++        flags: i32,
++        ip: *const u8,
++        port: u16,
++    ) -> i32;
++    fn prussia_std_net_recvfrom(
++        fd: i32,
++        buf: *mut u8,
++        len: u32,
++        flags: i32,
++        out_ip: *mut u8,
++        out_port: *mut u16,
++    ) -> i32;
++    fn prussia_std_net_close(fd: i32) -> i32;
++    fn prussia_std_net_gethostbyname(name: *const u8, out_ip: *mut u8) -> i32;
++}
++
++const AF_INET: i32 = 2;
++const SOCK_STREAM: i32 = 1;
++const SOCK_DGRAM: i32 = 2;
++
++fn unsupported<T>() -> io::Result<T> {
++    Err(io::Error::UNSUPPORTED_PLATFORM)
++}
++
++fn err(code: i32) -> io::Error {
++    let errno = if code < 0 { -code } else { code };
++    let kind = match errno {
++        1 | 13 => io::ErrorKind::PermissionDenied,
++        2 => io::ErrorKind::NotFound,
++        4 => io::ErrorKind::Interrupted,
++        9 | 22 => io::ErrorKind::InvalidInput,
++        11 => io::ErrorKind::WouldBlock,
++        12 => io::ErrorKind::OutOfMemory,
++        17 => io::ErrorKind::AlreadyExists,
++        32 => io::ErrorKind::BrokenPipe,
++        38 => io::ErrorKind::Unsupported,
++        98 | 111 => io::ErrorKind::ConnectionRefused,
++        104 => io::ErrorKind::ConnectionReset,
++        110 => io::ErrorKind::TimedOut,
++        113 => io::ErrorKind::HostUnreachable,
++        _ => io::ErrorKind::Other,
++    };
++    io::Error::new(kind, io::Error::from_raw_os_error(errno))
++}
++
++fn check(ret: i32) -> io::Result<i32> {
++    if ret < 0 { Err(err(ret)) } else { Ok(ret) }
++}
++
++fn addr_parts(addr: SocketAddr) -> io::Result<([u8; 4], u16)> {
++    match addr {
++        SocketAddr::V4(v4) => Ok((v4.ip().octets(), v4.port())),
++        SocketAddr::V6(_) => Err(io::ErrorKind::Unsupported.into()),
++    }
++}
++
++fn first_addr<A: ToSocketAddrs>(addr: A) -> io::Result<SocketAddr> {
++    addr.to_socket_addrs()?
++        .next()
++        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "empty address"))
++}
++
++fn from_parts(ip: [u8; 4], port: u16) -> SocketAddr {
++    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(ip[0], ip[1], ip[2], ip[3]), port))
++}
++
++pub struct TcpStream {
++    fd: i32,
++}
++
++impl Drop for TcpStream {
++    fn drop(&mut self) {
++        unsafe {
++            prussia_std_net_close(self.fd);
++        }
++    }
++}
++
++impl TcpStream {
++    pub fn connect<A: ToSocketAddrs>(addr: A) -> io::Result<TcpStream> {
++        let addr = first_addr(addr)?;
++        let (ip, port) = addr_parts(addr)?;
++        let fd = check(unsafe { prussia_std_net_socket(AF_INET, SOCK_STREAM, 0) })?;
++        if let Err(e) = check(unsafe { prussia_std_net_connect(fd, ip.as_ptr(), port) }) {
++            unsafe { prussia_std_net_close(fd) };
++            return Err(e);
++        }
++        Ok(TcpStream { fd })
++    }
++
++    pub fn connect_timeout(_: &SocketAddr, _: Duration) -> io::Result<TcpStream> {
++        unsupported()
++    }
++
++    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
++        unsupported()
++    }
++
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> {
++        unsupported()
++    }
++
++    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> {
++        unsupported()
++    }
++
++    pub fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
++        let n = unsafe { prussia_std_net_recv(self.fd, buf.as_mut_ptr(), buf.len() as u32, 0) };
++        check(n).map(|n| n as usize)
++    }
++
++    pub fn read_buf(&self, _buf: BorrowedCursor<'_, u8>) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn read_vectored(&self, _: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
++        unsupported()
++    }
++
++    pub fn is_read_vectored(&self) -> bool {
++        false
++        }
++
++    pub fn write(&self, buf: &[u8]) -> io::Result<usize> {
++        let n = unsafe { prussia_std_net_send(self.fd, buf.as_ptr(), buf.len() as u32, 0) };
++        check(n).map(|n| n as usize)
++    }
++
++    pub fn write_vectored(&self, _: &[IoSlice<'_>]) -> io::Result<usize> {
++        unsupported()
++    }
++
++    pub fn is_write_vectored(&self) -> bool {
++        false
++        }
++
++    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
++        unsupported()
++    }
++
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
++        unsupported()
++    }
++
++    pub fn shutdown(&self, _: Shutdown) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn duplicate(&self) -> io::Result<TcpStream> {
++        unsupported()
++    }
++
++    pub fn set_linger(&self, _: Option<Duration>) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn linger(&self) -> io::Result<Option<Duration>> {
++        unsupported()
++    }
++
++    pub fn set_keepalive(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn keepalive(&self) -> io::Result<bool> {
++        unsupported()
++    }
++
++    pub fn set_nodelay(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn nodelay(&self) -> io::Result<bool> {
++        unsupported()
++    }
++
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn ttl(&self) -> io::Result<u32> {
++        unsupported()
++    }
++
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn hop_limit_v6(&self) -> io::Result<u8> {
++        unsupported()
++    }
++
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> {
++        unsupported()
++    }
++
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++}
++
++impl fmt::Debug for TcpStream {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("TcpStream").field("fd", &self.fd).finish()
++    }
++}
++
++pub struct TcpListener {
++    fd: i32,
++}
++
++impl Drop for TcpListener {
++    fn drop(&mut self) {
++        unsafe {
++            prussia_std_net_close(self.fd);
++        }
++    }
++}
++
++impl TcpListener {
++    pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<TcpListener> {
++        let addr = first_addr(addr)?;
++        let (ip, port) = addr_parts(addr)?;
++        let fd = check(unsafe { prussia_std_net_socket(AF_INET, SOCK_STREAM, 0) })?;
++        if let Err(e) = check(unsafe { prussia_std_net_bind(fd, ip.as_ptr(), port) })
++            .and_then(|_| check(unsafe { prussia_std_net_listen(fd, 128) }))
++        {
++            unsafe { prussia_std_net_close(fd) };
++            return Err(e);
++        }
++        Ok(TcpListener { fd })
++    }
++
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
++        unsupported()
++    }
++
++    pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
++        let mut ip = [0u8; 4];
++        let mut port = 0u16;
++        let fd = check(unsafe { prussia_std_net_accept(self.fd, ip.as_mut_ptr(), &mut port) })?;
++        Ok((TcpStream { fd }, from_parts(ip, port)))
++    }
++
++    pub fn duplicate(&self) -> io::Result<TcpListener> {
++        unsupported()
++    }
++
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn ttl(&self) -> io::Result<u32> {
++        unsupported()
++    }
++
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn hop_limit_v6(&self) -> io::Result<u8> {
++        unsupported()
++    }
++
++    pub fn set_only_v6(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn only_v6(&self) -> io::Result<bool> {
++        unsupported()
++    }
++
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> {
++        unsupported()
++    }
++
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++}
++
++impl fmt::Debug for TcpListener {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("TcpListener").field("fd", &self.fd).finish()
++    }
++}
++
++pub struct UdpSocket {
++    fd: i32,
++}
++
++impl Drop for UdpSocket {
++    fn drop(&mut self) {
++        unsafe {
++            prussia_std_net_close(self.fd);
++        }
++    }
++}
++
++impl UdpSocket {
++    pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<UdpSocket> {
++        let addr = first_addr(addr)?;
++        let (ip, port) = addr_parts(addr)?;
++        let fd = check(unsafe { prussia_std_net_socket(AF_INET, SOCK_DGRAM, 0) })?;
++        if let Err(e) = check(unsafe { prussia_std_net_bind(fd, ip.as_ptr(), port) }) {
++            unsafe { prussia_std_net_close(fd) };
++            return Err(e);
++        }
++        Ok(UdpSocket { fd })
++    }
++
++    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
++        unsupported()
++    }
++
++    pub fn socket_addr(&self) -> io::Result<SocketAddr> {
++        unsupported()
++    }
++
++    pub fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        let mut ip = [0u8; 4];
++        let mut port = 0u16;
++        let n = unsafe {
++            prussia_std_net_recvfrom(self.fd, buf.as_mut_ptr(), buf.len() as u32, 0, ip.as_mut_ptr(), &mut port)
++        };
++        check(n).map(|n| (n as usize, from_parts(ip, port)))
++    }
++
++    pub fn peek_from(&self, _: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
++        unsupported()
++    }
++
++    pub fn send_to(&self, buf: &[u8], addr: &SocketAddr) -> io::Result<usize> {
++        let (ip, port) = addr_parts(*addr)?;
++        let n = unsafe {
++            prussia_std_net_sendto(self.fd, buf.as_ptr(), buf.len() as u32, 0, ip.as_ptr(), port)
++        };
++        check(n).map(|n| n as usize)
++    }
++
++    pub fn duplicate(&self) -> io::Result<UdpSocket> {
++        unsupported()
++    }
++
++    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
++        unsupported()
++    }
++
++    pub fn write_timeout(&self) -> io::Result<Option<Duration>> {
++        unsupported()
++    }
++
++    pub fn set_broadcast(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn broadcast(&self) -> io::Result<bool> {
++        unsupported()
++    }
++
++    pub fn set_multicast_loop_v4(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn multicast_loop_v4(&self) -> io::Result<bool> {
++        unsupported()
++    }
++
++    pub fn set_multicast_ttl_v4(&self, _: u32) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn multicast_ttl_v4(&self) -> io::Result<u32> {
++        unsupported()
++    }
++
++    pub fn set_multicast_loop_v6(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn multicast_loop_v6(&self) -> io::Result<bool> {
++        unsupported()
++    }
++
++    pub fn join_multicast_v4(&self, _: &Ipv4Addr, _: &Ipv4Addr) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn join_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn leave_multicast_v4(&self, _: &Ipv4Addr, _: &Ipv4Addr) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn leave_multicast_v6(&self, _: &Ipv6Addr, _: u32) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn set_ttl(&self, _: u32) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn ttl(&self) -> io::Result<u32> {
++        unsupported()
++    }
++
++    pub fn set_hop_limit_v6(&self, _: u8) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn hop_limit_v6(&self) -> io::Result<u8> {
++        unsupported()
++    }
++
++    pub fn set_multicast_hop_limit_v6(&self, _: u8) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn multicast_hop_limit_v6(&self) -> io::Result<u8> {
++        unsupported()
++    }
++
++    pub fn take_error(&self) -> io::Result<Option<io::Error>> {
++        unsupported()
++    }
++
++    pub fn set_nonblocking(&self, _: bool) -> io::Result<()> {
++        unsupported()
++    }
++
++    pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
++        let n = unsafe { prussia_std_net_recv(self.fd, buf.as_mut_ptr(), buf.len() as u32, 0) };
++        check(n).map(|n| n as usize)
++    }
++
++    pub fn peek(&self, _: &mut [u8]) -> io::Result<usize> {
++        unsupported()
++    }
++
++    pub fn send(&self, buf: &[u8]) -> io::Result<usize> {
++        let n = unsafe { prussia_std_net_send(self.fd, buf.as_ptr(), buf.len() as u32, 0) };
++        check(n).map(|n| n as usize)
++    }
++
++    pub fn connect<A: ToSocketAddrs>(&self, addr: A) -> io::Result<()> {
++        let addr = first_addr(addr)?;
++        let (ip, port) = addr_parts(addr)?;
++        check(unsafe { prussia_std_net_connect(self.fd, ip.as_ptr(), port) })?;
++        Ok(())
++    }
++}
++
++impl fmt::Debug for UdpSocket {
++    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        f.debug_struct("UdpSocket").field("fd", &self.fd).finish()
++    }
++}
++
++pub struct LookupHost {
++    addrs: Vec<SocketAddr>,
++    index: usize,
++}
++
++impl Iterator for LookupHost {
++    type Item = SocketAddr;
++    fn next(&mut self) -> Option<SocketAddr> {
++        let a = self.addrs.get(self.index).copied();
++        self.index += 1;
++        a
++    }
++}
++
++pub fn lookup_host(host: &str, port: u16) -> io::Result<LookupHost> {
++    // Literals resolve without touching the network stack.
++    if let Ok(ip) = host.parse::<Ipv4Addr>() {
++        return Ok(LookupHost {
++            addrs: crate::vec![SocketAddr::V4(SocketAddrV4::new(ip, port))],
++            index: 0,
++        });
++    }
++    let mut buf = Vec::with_capacity(host.len() + 1);
++    buf.extend_from_slice(host.as_bytes());
++    buf.push(0);
++    let mut ip = [0u8; 4];
++    check(unsafe { prussia_std_net_gethostbyname(buf.as_ptr(), ip.as_mut_ptr()) })?;
++    Ok(LookupHost { addrs: crate::vec![from_parts(ip, port)], index: 0 })
++}

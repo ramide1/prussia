@@ -362,3 +362,178 @@ pub extern "C" fn prussia_std_fs_rmdir(path: *const u8) -> i32 {
         }
     }
 }
+
+// --- std::net hooks ---------------------------------------------------
+
+use prussia_net::{Ipv4Addr as NetIpv4, SockAddrIn};
+
+fn init_net() -> Result<(), i32> {
+    match prussia_net::init() {
+        Ok(()) => Ok(()),
+        Err(e) => Err(e.0),
+    }
+}
+
+unsafe fn net_ip(ip: *const u8) -> NetIpv4 {
+    NetIpv4([
+        unsafe { *ip },
+        unsafe { *ip.add(1) },
+        unsafe { *ip.add(2) },
+        unsafe { *ip.add(3) },
+    ])
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_init() -> i32 {
+    match init_net() {
+        Ok(()) => 0,
+        Err(e) => e,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_socket(domain: i32, ty: i32, proto: i32) -> i32 {
+    match init_net() {
+        Ok(()) => match prussia_net::socket(domain, ty, proto) {
+            Ok(fd) => fd,
+            Err(e) => e.0,
+        },
+        Err(e) => e,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_bind(fd: i32, ip: *const u8, port: u16) -> i32 {
+    let addr = SockAddrIn::new(unsafe { net_ip(ip) }, port);
+    match prussia_net::bind(fd, &addr) {
+        Ok(()) => 0,
+        Err(e) => e.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_listen(fd: i32, backlog: i32) -> i32 {
+    match prussia_net::listen(fd, backlog) {
+        Ok(()) => 0,
+        Err(e) => e.0,
+    }
+}
+
+/// Returns the new fd, or a negative error; fills the peer address.
+#[no_mangle]
+pub extern "C" fn prussia_std_net_accept(
+    fd: i32,
+    out_ip: *mut u8,
+    out_port: *mut u16,
+) -> i32 {
+    match prussia_net::accept(fd) {
+        Ok((newfd, addr)) => {
+            unsafe {
+                core::ptr::copy_nonoverlapping(addr.ip().0.as_ptr(), out_ip, 4);
+                *out_port = addr.port();
+            }
+            newfd
+        }
+        Err(e) => e.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_connect(fd: i32, ip: *const u8, port: u16) -> i32 {
+    let addr = SockAddrIn::new(unsafe { net_ip(ip) }, port);
+    match prussia_net::connect(fd, &addr) {
+        Ok(()) => 0,
+        Err(e) => e.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_send(fd: i32, buf: *const u8, len: u32, flags: i32) -> i32 {
+    let data = unsafe { core::slice::from_raw_parts(buf, len as usize) };
+    match prussia_net::send(fd, data, flags) {
+        Ok(n) => n as i32,
+        Err(e) => e.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_recv(fd: i32, buf: *mut u8, len: u32, flags: i32) -> i32 {
+    let data = unsafe { core::slice::from_raw_parts_mut(buf, len as usize) };
+    match prussia_net::recv(fd, data, flags) {
+        Ok(n) => n as i32,
+        Err(e) => e.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_sendto(
+    fd: i32,
+    buf: *const u8,
+    len: u32,
+    flags: i32,
+    ip: *const u8,
+    port: u16,
+) -> i32 {
+    let data = unsafe { core::slice::from_raw_parts(buf, len as usize) };
+    let addr = SockAddrIn::new(unsafe { net_ip(ip) }, port);
+    match prussia_net::send_to(fd, data, flags, &addr) {
+        Ok(n) => n as i32,
+        Err(e) => e.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_recvfrom(
+    fd: i32,
+    buf: *mut u8,
+    len: u32,
+    flags: i32,
+    out_ip: *mut u8,
+    out_port: *mut u16,
+) -> i32 {
+    let data = unsafe { core::slice::from_raw_parts_mut(buf, len as usize) };
+    match prussia_net::recv_from(fd, data, flags) {
+        Ok((n, addr)) => {
+            unsafe {
+                core::ptr::copy_nonoverlapping(addr.ip().0.as_ptr(), out_ip, 4);
+                *out_port = addr.port();
+            }
+            n as i32
+        }
+        Err(e) => e.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_close(fd: i32) -> i32 {
+    match prussia_net::close(fd) {
+        Ok(_) => 0,
+        Err(e) => e.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prussia_std_net_gethostbyname(name: *const u8, out_ip: *mut u8) -> i32 {
+    let s = match unsafe { core::str::from_utf8(core::slice::from_raw_parts(name, cstr_len(name))) } {
+        Ok(s) => s,
+        Err(_) => return -22,
+    };
+    match init_net() {
+        Ok(()) => match prussia_net::gethostbyname(s) {
+            Ok(ip) => {
+                unsafe { core::ptr::copy_nonoverlapping(ip.0.as_ptr(), out_ip, 4) };
+                0
+            }
+            Err(e) => e.0,
+        },
+        Err(e) => e,
+    }
+}
+
+fn cstr_len(p: *const u8) -> usize {
+    let mut n = 0;
+    while unsafe { *p.add(n) } != 0 && n < 256 {
+        n += 1;
+    }
+    n
+}
