@@ -28,14 +28,18 @@
 //! - `devctl` HDIOC_TOTALSECTOR/MAXSECTOR/STATUS/FORMATVER/
 //!   FREESECTOR/FLUSH/IDLE*/SWAPTMP; `ioctl2` HIOCGETSIZE/
 //!   HIOCNSUB/HIOCTRANSFER/HIOCFLUSH;
-//! - header mutations: `rename` (unofficial upstream `apaRename`)
-//!   and `HDIOC_SWAPTMP` (`devctlSwapTemp`) write the affected
-//!   headers through the in-memory APA journal
-//!   (`apaJournalWrite`/`Flush`/`Reset`).
+//! - header mutations: `rename` (unofficial upstream `apaRename`),
+//!   `HDIOC_SWAPTMP` (`devctlSwapTemp`) and `HDIOC_SETOSDMBR` write
+//!   the affected headers through the in-memory APA journal
+//!   (`apaJournalWrite`/`Flush`/`Reset`); raw partition transfer
+//!   (`HDIOC_READSECTOR`/`WRITESECTOR`) and the error-sector record
+//!   (`HDIOC_GETSECTORERROR`/`GETERRORPARTNAME`,
+//!   `HIOCSETPARTERROR`/`HIOCGETPARTERROR`) are implemented too.
 //! Deviations from upstream (all documented behavior changes,
 //! no silent divergences): `write`, `format`, `remove`/`rmdir`,
-//! partition create syntax, `HIOCADDSUB`/`HIOCDELSUB` and the
-//! error-sector ioctls return `-EPERM`/`-EACCES`; partition
+//! partition create syntax and `HIOCADDSUB`/`HIOCDELSUB` return
+//! `-EPERM`/`-EACCES`; `HDIOC_GETTIME` is not implemented (no
+//! cdvdman clock import here); partition
 //! passwords are not checked (upstream would `-EACCES` on
 //! mismatch for write opens); journal replay at connect is
 //! replaced by validation-only (no writes to replay).
@@ -107,6 +111,12 @@ const APA_SECTOR_APAL: u32 = 8;
 const APA_SECTOR_APAL_HEADERS: u32 = 10;
 /// APA header size in bytes (2 sectors).
 const APA_HDR_BYTES: usize = 1024;
+/// `APA_SECTOR_SECTOR_ERROR`: last sector that had an error.
+const APA_SECTOR_SECTOR_ERROR: u32 = 6;
+/// `APA_SECTOR_PART_ERROR`: last partition that had an error.
+const APA_SECTOR_PART_ERROR: u32 = 7;
+/// `APA_TYPE_FREE`: free partition header type.
+const APA_TYPE_FREE: u16 = 0x0000;
 /// APA header size in sectors (1024 bytes: header + subs[]).
 const APA_HDR_SECTORS: u16 = 2;
 /// APA_IDMAX.
@@ -174,6 +184,14 @@ const HDIOC_FREESECTOR: i32 = 0x480A;
 const HDIOC_IDLEIMM: i32 = 0x480B;
 /// SETOSDMBR (`hddSetOsdMBR_t`).
 const HDIOC_SETOSDMBR: i32 = 0x6833;
+/// GETSECTORERROR.
+const HDIOC_GETSECTORERROR: i32 = 0x6834;
+/// GETERRORPARTNAME.
+const HDIOC_GETERRORPARTNAME: i32 = 0x6835;
+/// READSECTOR (`hddAtaTransfer_t`).
+const HDIOC_READSECTOR: i32 = 0x6836;
+/// WRITESECTOR (`hddAtaTransfer_t`).
+const HDIOC_WRITESECTOR: i32 = 0x6837;
 
 /// `HIOC*` ioctl2 commands (`hdd-ioctl.h`).
 const HIOCADDSUB: i32 = 0x6801;
@@ -1335,6 +1353,46 @@ extern "C" fn apa_devctl(
                     devctl_swap_temp(vol, arg as *const u8)
                 }
             }
+            HDIOC_GETSECTORERROR => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    get_part_error_sector(vol, APA_SECTOR_SECTOR_ERROR, core::ptr::null_mut())
+                }
+            }
+            HDIOC_GETERRORPARTNAME => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    get_part_error_name(vol, _buf as *mut u8)
+                }
+            }
+            HDIOC_READSECTOR | HDIOC_WRITESECTOR => {
+                if vol.is_null() {
+                    -ENODEV
+                } else if arg.is_null() {
+                    -EINVAL
+                } else {
+                    let lba = *(arg as *const u32);
+                    let size = *((arg as *const u32).add(1));
+                    let mut done = 0u32;
+                    let mut rv = 0;
+                    while done < size {
+                        let chunk = core::cmp::min(size - done, 0xFFFF) as u16;
+                        let r = if cmd == HDIOC_READSECTOR {
+                            vol_read_sectors(vol, (lba + done) as u64, (_buf as *mut u8).add(done as usize * 512), chunk)
+                        } else {
+                            vol_write_sectors(vol, (lba + done) as u64, ((arg as *const u8).add(8)).add(done as usize * 512), chunk)
+                        };
+                        if r != chunk as i32 {
+                            rv = -EIO;
+                            break;
+                        }
+                        done += chunk as u32;
+                    }
+                    rv
+                }
+            }
             HDIOC_SETOSDMBR => {
                 if vol.is_null() {
                     -ENODEV
@@ -1431,7 +1489,30 @@ extern "C" fn apa_ioctl2(
                 }
                 0
             }
-            HIOCADDSUB | HIOCDELSUB | HIOCSETPARTERROR | HIOCGETPARTERROR => -EPERM,
+            HIOCADDSUB | HIOCDELSUB => -EPERM,
+            HIOCSETPARTERROR => {
+                let vol = vol_at((*file).unit);
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    set_part_error_sector(vol, (*slot).parts_start[0]);
+                    0
+                }
+            }
+            HIOCGETPARTERROR => {
+                let vol = vol_at((*file).unit);
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    let mut err_lba: u32 = 0;
+                    let mut rv = get_part_error_sector(vol, APA_SECTOR_PART_ERROR, &mut err_lba);
+                    if rv > 0 && err_lba == (*slot).parts_start[0] {
+                        rv = 0;
+                        set_part_error_sector(vol, 0);
+                    }
+                    rv
+                }
+            }
             _ => -EINVAL,
         }
     }
@@ -1536,6 +1617,95 @@ extern "C" fn apa_rename(file: *mut IopFile, old: *const u8, new_: *const u8) ->
         } else {
             -EIO
         }
+    }
+}
+
+/// `apaSaveError` (`apa.c`): zero a sector, store `err_lba` and write it
+/// at `lba`.
+#[inline(never)]
+fn save_error_sector(vol: *const Vol, lba: u32, err_lba: u32) -> bool {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr2.0.as_mut_ptr();
+        core::ptr::write_bytes(buf, 0, 512);
+        wd32(buf, err_lba);
+        if vol_write_sectors(vol, lba as u64, buf, 1) != 1 {
+            return false;
+        }
+        #[cfg(feature = "bdm")]
+        {
+            if let Some(f) = (*(*vol).bd).flush {
+                f((*vol).bd);
+            }
+        }
+        true
+    }
+}
+
+/// `apaSetPartErrorSector` (`apa.c`).
+#[inline(never)]
+fn set_part_error_sector(vol: *const Vol, lba: u32) {
+    save_error_sector(vol, APA_SECTOR_PART_ERROR, lba);
+}
+
+/// `apaGetPartErrorSector` (`apa.c`): 1 when an error lba is recorded.
+#[inline(never)]
+fn get_part_error_sector(vol: *const Vol, lba: u32, lba_out: *mut u32) -> i32 {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        if vol_read_sectors(vol, lba as u64, buf, 1) != 1 {
+            return -EIO;
+        }
+        let v = rd32(buf);
+        if !lba_out.is_null() {
+            *lba_out = v;
+        }
+        if v != 0 {
+            1
+        } else {
+            0
+        }
+    }
+}
+
+/// `apaGetPartErrorName` (`apa.c`): name of the partition recorded as
+/// having an error; clears the record when it no longer matches.
+#[inline(never)]
+fn get_part_error_name(vol: *mut Vol, name: *mut u8) -> i32 {
+    unsafe {
+        let mut lba: u32 = 0;
+        let mut rv = get_part_error_sector(vol, APA_SECTOR_PART_ERROR, &mut lba);
+        if rv <= 0 {
+            return rv;
+        }
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        let mut sector: u32 = 0;
+        let mut guard = 0u32;
+        loop {
+            if !read_header(vol, sector, buf) {
+                return -EIO;
+            }
+            let info = parse_header(buf);
+            if info.ptype != APA_TYPE_FREE && info.start == lba {
+                if !name.is_null() {
+                    core::ptr::copy_nonoverlapping(buf.add(16), name, APA_IDMAX - 1);
+                    *name.add(APA_IDMAX - 1) = 0;
+                }
+                return 1;
+            }
+            if info.next == 0 || info.next == sector {
+                break;
+            }
+            sector = info.next;
+            guard += 1;
+            if guard > 300 {
+                break;
+            }
+        }
+        set_part_error_sector(vol, 0);
+        0
     }
 }
 
