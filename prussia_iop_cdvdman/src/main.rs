@@ -444,8 +444,6 @@ struct Inner {
     /// Cached system time for DNAS `cdvdman_readID` (upstream
     /// `g_readid_systemtime`); zero until first use.
     readid_time: SysClock,
-    /// Raw TOC scratch for `DvdDual_infochk` (`g_cdvdman_ptoc`).
-    ptoc: [u8; 520],
     /// ISO9660 directory/path-table state (`g_cdvdman_fs_*`,
     /// `g_cdvdman_dirtbl`, `g_cdvdman_filetbl`).
     fs_cdsec: i32,
@@ -563,7 +561,6 @@ static mut DATA: Inner = Inner {
         FhInfo::new(),
     ],
     readid_time: SysClock { lo: 0, hi: 0 },
-    ptoc: [0; 520],
     fs_cdsec: 0,
     fs_layer: -1,
     fs_cache: 0,
@@ -595,6 +592,15 @@ static mut DATA: Inner = Inner {
 #[inline(never)]
 fn fsvrbuf_ptr() -> *mut u8 {
     core::hint::black_box(core::ptr::addr_of_mut!(FSV_RBUF_)) as *mut u8
+}
+
+/// `g_cdvdman_ptoc` (upstream: `&g_cdvdman_fsvrbuf[0x924]`): TOC
+/// scratch and the DMA bounce buffer for reads. It must live in the
+/// 42 KiB fsvrbuf, not in a small array: a DVD TOC read DMAs 129
+/// blocks of 4 words (2064 bytes).
+#[inline(never)]
+fn ptoc() -> *mut u8 {
+    unsafe { fsvrbuf_ptr().add(0x924) }
 }
 
 /// Filesystem read buffer (`g_cdvdman_fsvrbuf`, 42128 bytes).
@@ -2431,7 +2437,8 @@ pub extern "C" fn sceCdReadDvdDualInfo(on_dual: *mut i32, layer1_start: *mut u32
             *layer1_start = (*d).dual_layer1;
             return 1;
         }
-        let toc = (*d).ptoc.as_mut_ptr();
+        let d = data();
+        let toc = ptoc();
         if cdvdman_readtoc(toc, 0, 15) == 0 {
             (*d).dual_opo = -1;
             return 0;
@@ -2482,11 +2489,11 @@ fn dvd_dual_infochk() -> i32 {
         if QueryIntrContext() != 0 || !(cdvdman_mediactl(4) != 0 || ((*d).dual_opo as u8) == 0xFF) {
             return 1;
         }
-        if cdvdman_readtoc((*d).ptoc.as_mut_ptr(), 0, 3) == 0 {
+        if cdvdman_readtoc(ptoc(), 0, 3) == 0 {
             (*d).dual_opo = -1;
             return 0;
         }
-        let toc = (*d).ptoc.as_ptr();
+        let toc = ptoc() as *const u8;
         (*d).dual_layer1 = l1start(toc);
         let b14 = *toc.add(14);
         (*d).dual_opo = if b14 & 0x60 != 0 {
