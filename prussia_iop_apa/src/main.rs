@@ -172,6 +172,8 @@ const HDIOC_SMARTSTAT: i32 = 0x4809;
 const HDIOC_FREESECTOR: i32 = 0x480A;
 /// IDLEIMM.
 const HDIOC_IDLEIMM: i32 = 0x480B;
+/// SETOSDMBR (`hddSetOsdMBR_t`).
+const HDIOC_SETOSDMBR: i32 = 0x6833;
 
 /// `HIOC*` ioctl2 commands (`hdd-ioctl.h`).
 const HIOCADDSUB: i32 = 0x6801;
@@ -1333,6 +1335,13 @@ extern "C" fn apa_devctl(
                     devctl_swap_temp(vol, arg as *const u8)
                 }
             }
+            HDIOC_SETOSDMBR => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    devctl_set_osd_mbr(vol, arg as *const u32)
+                }
+            }
             HDIOC_DEV9OFF => -EPERM,
             _ => -EINVAL,
         }
@@ -1522,6 +1531,37 @@ extern "C" fn apa_rename(file: *mut IopFile, old: *const u8, new_: *const u8) ->
         let ok = header_write(vol, info.start, hdr);
         journal_erase(vol);
         fs_unlock();
+        if ok {
+            0
+        } else {
+            -EIO
+        }
+    }
+}
+
+/// `devctlSetOsdMBR` (`hdd_fio.c`): record the OSD program area in the
+/// MBR header.
+#[inline(never)]
+fn devctl_set_osd_mbr(vol: *mut Vol, arg: *const u32) -> i32 {
+    unsafe {
+        if arg.is_null() {
+            return -EINVAL;
+        }
+        let start = *arg;
+        let size = *arg.add(1);
+        let d = inner();
+        let hdr = (*d).hdr.0.as_mut_ptr();
+        if !read_header(vol, 0, hdr) {
+            return -EIO;
+        }
+        // apa_header_t.mbr.osdStart/osdSize: mbr at 256, +24/+28
+        wd32(hdr.add(256 + 24), start);
+        wd32(hdr.add(256 + 28), size);
+        if !journal_stage(vol, 0, hdr) || !journal_commit(vol) {
+            return -EIO;
+        }
+        let ok = header_write(vol, 0, hdr);
+        journal_erase(vol);
         if ok {
             0
         } else {
