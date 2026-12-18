@@ -1182,6 +1182,102 @@ extern "C" fn intrh_cdrom(_userdata: *mut c_void) -> i32 {
     unsafe {
         let d = data();
         let mut conds1 = 0;
+        #[cfg(feature = "xosd")]
+        let mut condaddr5 = false;
+        #[cfg(feature = "xosd")]
+        if (*d).cd_mode_ps2_atapi == 1 {
+            let mut spd_intr_stat_cur: u16;
+            condaddr5 = GetBaseAddress(5) as u32 == 0x1F40_2000;
+            set_cdvd_dev5_base_addr_atapi(1);
+            let _ = core::ptr::read_volatile(0xBF41_0028usize as *const u16);
+            set_cdvd_dev5_base_addr_atapi(2);
+            let atapi_intr_reason = rd8(REG_PWOFF) as i32;
+            if atapi_intr_reason & 1 != 0 {
+                conds1 = 1;
+                wr8(REG_PWOFF, 1);
+            }
+            if atapi_intr_reason & 4 != 0 {
+                wr8(REG_PWOFF, 4);
+                conds1 = 1;
+                let _ = iSetEventFlag((*d).intr_evfid, 4);
+                let _ = iSetEventFlag((*d).intr_evfid, 0x10);
+                set_cdvd_dev5_base_addr_atapi(1);
+                if (*d).poff_cb != 0 {
+                    let cb: extern "C" fn(*mut c_void) =
+                        core::mem::transmute::<u32, extern "C" fn(*mut c_void)>((*d).poff_cb);
+                    cb((*d).poff_userdata as *mut c_void);
+                }
+                set_cdvd_dev5_base_addr_atapi(2);
+            }
+            if atapi_intr_reason & 8 != 0 {
+                conds1 = 1;
+                wr8(REG_PWOFF, 8);
+                if (*d).medium_removal_state == 0 {
+                    (*d).atapi_disk_ejected = 0;
+                }
+                set_cdvd_dev5_base_addr_atapi(1);
+                if !(*d).cd_atapi_intr_callback.is_null() && (*d).medium_removal_state == 0 {
+                    let cb: extern "C" fn(i32) =
+                        core::mem::transmute::<*mut c_void, extern "C" fn(i32)>((*d).cd_atapi_intr_callback);
+                    cb(1);
+                }
+                let _ = iSetEventFlag((*d).intr_evfid, 0x40);
+                if !(*d).atapi_eject_bs_power_callback.is_null() {
+                    let cb: extern "C" fn(i32, *mut c_void) = core::mem::transmute::<
+                        *mut c_void,
+                        extern "C" fn(i32, *mut c_void),
+                    >((*d).atapi_eject_bs_power_callback);
+                    cb(1, (*d).atapi_eject_bs_power_callback_userdata);
+                }
+                set_cdvd_dev5_base_addr_atapi(2);
+            }
+            if atapi_intr_reason & 0x10 != 0 {
+                wr8(REG_PWOFF, 0x10);
+                conds1 = 1;
+                set_cdvd_dev5_base_addr_atapi(1);
+                let _ = iSetEventFlag((*d).intr_evfid, 0x80);
+                if !(*d).atapi_eject_bs_power_callback.is_null() {
+                    let cb: extern "C" fn(i32, *mut c_void) = core::mem::transmute::<
+                        *mut c_void,
+                        extern "C" fn(i32, *mut c_void),
+                    >((*d).atapi_eject_bs_power_callback);
+                    cb(2, (*d).atapi_eject_bs_power_callback_userdata);
+                }
+            }
+            set_cdvd_dev5_base_addr_atapi(1);
+            if (*d).vernotxxx1x != 0 && conds1 != 0 {
+                let p = 0xBF41_002Ausize as *mut u16;
+                core::ptr::write_volatile(p, core::ptr::read_volatile(p) & !0x100);
+                core::ptr::write_volatile(p, core::ptr::read_volatile(p) | 0x100);
+                let _ = core::ptr::read_volatile(p);
+            }
+            spd_intr_stat_cur = core::ptr::read_volatile(0xBF41_0028usize as *const u16);
+            if spd_intr_stat_cur & 3 != 0
+                && core::ptr::read_volatile(0xBF80_146Cusize as *const u8) & 4 != 0
+            {
+                if !(*d).cd_atapi_intr_callback.is_null() {
+                    let cb: extern "C" fn(i32) =
+                        core::mem::transmute::<*mut c_void, extern "C" fn(i32)>((*d).cd_atapi_intr_callback);
+                    cb(0);
+                }
+                if (*d).scmd_flag == 0 {
+                    set_cdvd_dev5_base_addr_atapi(2);
+                    cdvdman_write_scmd(d);
+                    set_cdvd_dev5_base_addr_atapi(1);
+                }
+            }
+            if condaddr5 {
+                set_cdvd_dev5_base_addr_atapi(2);
+            }
+            return 1;
+        }
+        #[cfg(feature = "xosd")]
+        {
+            condaddr5 = GetBaseAddress(5) as u32 == 0xBF41_0000;
+            if condaddr5 {
+                set_cdvd_dev5_base_addr_atapi(2);
+            }
+        }
         (*d).waf_set_test = (*d).wait_flag;
         if (*d).last_error as i32 != SCE_CD_ER_ABRT {
             (*d).last_error = rd8(REG_ERROR);
@@ -1231,7 +1327,14 @@ extern "C" fn intrh_cdrom(_userdata: *mut c_void) -> i32 {
                 intrh_dma_3(core::ptr::null_mut());
             }
         }
-        cdvdman_intr_cb(d)
+        let res = cdvdman_intr_cb(d);
+        #[cfg(feature = "xosd")]
+        {
+            if condaddr5 {
+                set_cdvd_dev5_base_addr_atapi(1);
+            }
+        }
+        res
     }
 }
 
