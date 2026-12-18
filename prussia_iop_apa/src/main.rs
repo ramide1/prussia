@@ -21,13 +21,15 @@
 //! - partition-table walk (MBR header at sector 0, `next` chain,
 //!   1024-byte headers with u32-sum checksum), sub-partition
 //!   tables copied from the main header;
-//! - `open` (existing partitions only, read flags), sequential
-//!   `read`/`lseek` mirroring upstream's `fioDataTransfer`
+//! - `open`/`dopen`: existing partitions, or creation with
+//!   `O_CREAT` using the upstream name syntax
+//!   `id[,fpwd[,rpwd[,size[,fstype]]]]`; sequential
+//!   `read`/`write`/`lseek` mirroring upstream's `fioDataTransfer`
 //!   (4 MiB-ish first-chunk window — bulk cross-sub access goes
 //!   through `HIOCTRANSFER` ioctl2, in both directions);
 //! - `devctl` HDIOC_TOTALSECTOR/MAXSECTOR/STATUS/FORMATVER/
-//!   FREESECTOR/FLUSH/IDLE*/SWAPTMP; `ioctl2` HIOCGETSIZE/
-//!   HIOCNSUB/HIOCTRANSFER/HIOCFLUSH;
+//!   FREESECTOR/FLUSH/IDLE*/SWAPTMP/GETTIME; `ioctl2` HIOCGETSIZE/
+//!   HIOCNSUB/HIOCTRANSFER/HIOCFLUSH/HIOCADDSUB/HIOCDELSUB;
 //! - header mutations: `rename` (unofficial upstream `apaRename`),
 //!   `HDIOC_SWAPTMP` (`devctlSwapTemp`), `HDIOC_SETOSDMBR`, the
 //!   error-sector record (`HDIOC_GETSECTORERROR`/`GETERRORPARTNAME`,
@@ -39,12 +41,8 @@
 //!   written through the in-memory APA journal
 //!   (`apaJournalWrite`/`Flush`/`Reset`).
 //! Deviations from upstream (all documented behavior changes,
-//! no silent divergences): partition `write`, partition creation
-//! through `open` and `HIOCADDSUB`/`HIOCDELSUB` return
-//! `-EPERM`/`-EACCES`; `HDIOC_GETTIME` is not implemented (no
-//! cdvdman clock import here) and `created` timestamps are left
-//! zero; partition passwords are neither checked nor written
-//! (upstream would `-EACCES` on mismatch for write opens);
+//! no silent divergences): partition passwords are neither
+//! checked nor written (upstream would `-EACCES` on mismatch);
 //! journal replay at connect is replaced by validation-only (no
 //! writes to replay).
 //!
@@ -218,10 +216,6 @@ const ENOSPC: i32 = 28;
 const O_WRONLY: i32 = 0x0002;
 /// O_CREAT.
 const O_CREAT: i32 = 0x0200;
-/// O_TRUNC.
-const O_TRUNC: i32 = 0x0400;
-/// O_APPEND.
-const O_APPEND: i32 = 0x0100;
 
 /// `HDIOC_*` devctl commands (`hdd-ioctl.h`).
 const HDIOC_MAXSECTOR: i32 = 0x4801;
@@ -1953,6 +1947,66 @@ fn slot_of(file: *mut IopFile) -> *mut Slot {
     }
 }
 
+/// Consume the next comma-separated field of an open name, copying it
+/// (bounded, NUL-terminated) into `out`. Returns false when it does not
+/// fit in `cap` bytes.
+#[inline(never)]
+fn next_field(p: &mut *const u8, out: *mut u8, cap: usize) -> bool {
+    unsafe {
+        let mut q = *p;
+        while *q == b' ' {
+            q = q.add(1);
+        }
+        let mut n = 0usize;
+        while *q != 0 && *q != b',' {
+            if n + 1 >= cap {
+                return false;
+            }
+            *out.add(n) = *q;
+            n += 1;
+            q = q.add(1);
+        }
+        *out.add(n) = 0;
+        if *q == b',' {
+            q = q.add(1);
+        }
+        *p = q;
+        true
+    }
+}
+
+/// `fioGetInput`'s filesystem-type table.
+#[inline(never)]
+fn parse_fs_type(name: *const u8) -> Option<u16> {
+    if cstr_eq(name, b"EXT2SWAP\0".as_ptr()) {
+        return Some(0x0082);
+    }
+    if cstr_eq(name, b"EXT2\0".as_ptr()) {
+        return Some(0x0083);
+    }
+    if cstr_eq(name, b"REISER\0".as_ptr()) {
+        return Some(0x0088);
+    }
+    if cstr_eq(name, b"PFS\0".as_ptr()) {
+        return Some(APA_TYPE_PFS);
+    }
+    if cstr_eq(name, b"CFS\0".as_ptr()) {
+        return Some(0x0101);
+    }
+    #[cfg(feature = "posix")]
+    {
+        if cstr_eq(name, b"MBR\0".as_ptr()) {
+            return Some(APA_TYPE_MBR);
+        }
+        if cstr_eq(name, b"HDL\0".as_ptr()) {
+            return Some(0x1337);
+        }
+    }
+    None
+}
+
+/// `hddOpen`: open (or create) a main partition by id. The name syntax is
+/// `id[,fpwd[,rpwd[,size[,fstype]]]]`; passwords are parsed but ignored.
 fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i32 {
     unsafe {
         let unit = (*file).unit;
@@ -1960,36 +2014,69 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
         if vol.is_null() {
             return -ENODEV;
         }
-        if !is_dir && (flags & O_CREAT != 0 || flags & O_TRUNC != 0 || flags & O_APPEND != 0) {
-            return -EACCES;
-        }
         let d = inner();
         fs_lock();
-        // allocate slot (EBUSY on same unit+id, EMFILE when full)
         let mut id32 = [0u8; APA_IDMAX];
         let mut slot: *mut Slot = core::ptr::null_mut();
+        let mut size = 0u32;
+        let mut ptype = 0u16;
         if !is_dir {
             if parse_id(name, id32.as_mut_ptr()) < 0 {
                 fs_unlock();
                 return -EINVAL;
             }
-            // create syntax after ',' is a write op: Phase A rejects.
+            // Split the optional fields after the id.
             let mut p = name;
             while *p == b'/' || *p == b'\\' {
                 p = p.add(1);
             }
-            let mut has_comma = false;
-            while *p != 0 {
-                if *p == b',' {
-                    has_comma = true;
-                    break;
-                }
+            while *p != 0 && *p != b',' {
                 p = p.add(1);
             }
-            if has_comma {
-                fs_unlock();
-                return -EACCES;
+            if *p == b',' {
+                p = p.add(1);
+                let mut tok = [0u8; 32];
+                // fpwd (ignored: passwords are not handled)
+                if !next_field(&mut p, tok.as_mut_ptr(), 32) {
+                    fs_unlock();
+                    return -EINVAL;
+                }
+                if *p != 0 {
+                    // rpwd
+                    if !next_field(&mut p, tok.as_mut_ptr(), 32) {
+                        fs_unlock();
+                        return -EINVAL;
+                    }
+                    if *p != 0 {
+                        // size
+                        if !next_field(&mut p, tok.as_mut_ptr(), 32) {
+                            fs_unlock();
+                            return -EINVAL;
+                        }
+                        let sz = partition_size_lookup(tok.as_ptr());
+                        if sz < 0 {
+                            fs_unlock();
+                            return sz;
+                        }
+                        size = sz as u32;
+                        if *p != 0 {
+                            // filesystem type
+                            if !next_field(&mut p, tok.as_mut_ptr(), 32) {
+                                fs_unlock();
+                                return -EINVAL;
+                            }
+                            match parse_fs_type(tok.as_ptr()) {
+                                Some(t) => ptype = t,
+                                None => {
+                                    fs_unlock();
+                                    return -EINVAL;
+                                }
+                            }
+                        }
+                    }
+                }
             }
+            // EBUSY on the same unit+id, EMFILE when full.
             let mut i = 0;
             while i < MAX_OPEN {
                 let s = (*d).slots.as_mut_ptr().add(i);
@@ -2023,21 +2110,59 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
             fs_unlock();
             return 0;
         }
-        let mut info = HdrInfo {
-            next: 0,
-            id: [0; APA_IDMAX],
-            start: 0,
-            length: 0,
-            ptype: 0,
-            flags: 0,
-            nsub: 0,
-            created: [0; 8],
-            main: 0,
-            number: 0,
-        };
+        let mut info = HDR_EMPTY;
         if !find_main_partition(vol, &id32, &mut info) {
-            fs_unlock();
-            return -ENOENT;
+            if flags & O_CREAT == 0 {
+                fs_unlock();
+                return -ENOENT;
+            }
+            if is_bhdd(file) {
+                fs_unlock();
+                return -EACCES;
+            }
+            if size == 0 {
+                fs_unlock();
+                return -EINVAL;
+            }
+            if (*vol).part_max < size {
+                fs_unlock();
+                return -EINVAL;
+            }
+            let mut empty = [0u32; 32];
+            let sector = walk_empty_blocks(vol, empty.as_mut_ptr());
+            if sector == u32::MAX {
+                fs_unlock();
+                return -EIO;
+            }
+            let r = hdd_add_partition_here(
+                vol,
+                id32.as_ptr(),
+                size,
+                sector,
+                ptype,
+                0,
+                0,
+                0,
+                empty.as_ptr(),
+            );
+            if r < 0 {
+                fs_unlock();
+                return r;
+            }
+            // Zero the head of the inode and data areas (upstream apaOpen).
+            let zbuf = (*d).hdr3.0.as_mut_ptr();
+            core::ptr::write_bytes(zbuf, 0, APA_HDR_BYTES);
+            let start = r as u64;
+            if vol_write_sectors(vol, start + 8, zbuf, 2) != 2
+                || vol_write_sectors(vol, start + 0x2000, zbuf, 2) != 2
+            {
+                fs_unlock();
+                return -EIO;
+            }
+            if !find_main_partition(vol, &id32, &mut info) {
+                fs_unlock();
+                return -EIO;
+            }
         }
         *slot = SLOT_EMPTY;
         (*slot).used = true;
@@ -2052,8 +2177,8 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
         let buf = (*d).hdr.0.as_ptr();
         let mut si = 0usize;
         while si < APA_MAXSUB && (si as u32) < info.nsub as u32 {
-            (*slot).parts_start[1 + si] = rd32(buf.add(512 + si * 8));
-            (*slot).parts_len[1 + si] = rd32(buf.add(512 + si * 8 + 4));
+            (*slot).parts_start[1 + si] = rd32(buf.add(H_SUBS + si * 8));
+            (*slot).parts_len[1 + si] = rd32(buf.add(H_SUBS + si * 8 + 4));
             si += 1;
         }
         (*file).privdata = slot as *mut c_void;
@@ -2073,7 +2198,10 @@ extern "C" fn apa_close(file: *mut IopFile) -> i32 {
     0
 }
 
-extern "C" fn apa_read(file: *mut IopFile, buf: *mut u8, size: i32) -> i32 {
+/// `fioDataTransfer`: sequential sector transfer from/to the main
+/// partition (starting 8 sectors in), in `mode` (0 read, 1 write).
+#[inline(never)]
+fn fio_data_transfer(file: *mut IopFile, buf: *mut u8, size: i32, mode: u32) -> i32 {
     unsafe {
         let slot = slot_of(file);
         if slot.is_null() {
@@ -2101,12 +2229,11 @@ extern "C" fn apa_read(file: *mut IopFile, buf: *mut u8, size: i32) -> i32 {
         let mut left = nsec;
         while left > 0 {
             let chunk = core::cmp::min(left, 0xFFFF) as u16;
-            let r = vol_read_sectors(
-                vol,
-                lba + done as u64,
-                buf.add(done as usize * 512),
-                chunk,
-            );
+            let r = if mode == 0 {
+                vol_read_sectors(vol, lba + done as u64, buf.add(done as usize * 512), chunk)
+            } else {
+                vol_write_sectors(vol, lba + done as u64, buf.add(done as usize * 512), chunk)
+            };
             if r != chunk as i32 {
                 return -EIO;
             }
@@ -2118,9 +2245,20 @@ extern "C" fn apa_read(file: *mut IopFile, buf: *mut u8, size: i32) -> i32 {
     }
 }
 
-extern "C" fn apa_write(_file: *mut IopFile, _buf: *const u8, _size: i32) -> i32 {
-    // Phase A is read-only (see crate docs).
-    -EACCES
+extern "C" fn apa_read(file: *mut IopFile, buf: *mut u8, size: i32) -> i32 {
+    fio_data_transfer(file, buf, size, 0)
+}
+
+extern "C" fn apa_write(file: *mut IopFile, buf: *const u8, size: i32) -> i32 {
+    unsafe {
+        if (*file).mode & O_WRONLY == 0 {
+            return -EACCES;
+        }
+        if is_bhdd(file) {
+            return -EACCES;
+        }
+    }
+    fio_data_transfer(file, buf as *mut u8, size, 1)
 }
 
 extern "C" fn apa_lseek(file: *mut IopFile, offset: i32, whence: i32) -> i32 {

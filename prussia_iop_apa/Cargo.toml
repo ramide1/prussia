@@ -15,8 +15,8 @@ posix = []
 iomanx = []
 # APA_SUPPORT_GPT (upstream ps2hdd-gpt.irx): at the MBR sector,
 # headers whose full 256-word checksum fails are accepted on the
-# first-128-words checksum (protective-GPT journals). The GPT
-# format/OSD-start write paths stay rejected (read-only port).
+# first-128-words checksum (protective-GPT journals), and format
+# writes the protective MBR fields.
 gpt = []
 # APA_OSD_VER (upstream ps2hdd-osd.irx): stat private_5 returns
 # the partition start LBA, MBR format locked, partitions made.
