@@ -319,7 +319,11 @@ loader args, `Instant`/`SystemTime`/`sleep`, the panic handler and
 PCSX2; writes are blocked there because `host:` is read-only and no
 memory card is reachable in the `-elf` setup). The app links
 `prussia-std-support` (timer/sleep/fs hooks) and `prussia_rt` (args
-hook). Threads and `std::net` are the next phases. See `spec/SPEC-rust-std-v4.md` and
+hook). Threads are blocked: the R5900 has no LL/SC, and std's thread/sync
+machinery relies on atomic read-modify-write operations (PCSX2's
+interpreter does not run them reliably either; a spawn hangs before
+reaching any platform hook). `std::net` is the next phase that does not
+depend on those atomics. See `spec/SPEC-rust-std-v4.md` and
 `std-ps2/notes/build.md`.
 
 Known limit: the R5900 has no LL/SC, so the atomic read-modify-write

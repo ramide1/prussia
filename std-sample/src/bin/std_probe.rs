@@ -5,6 +5,7 @@
 #![feature(restricted_std)]
 
 extern crate std;
+extern crate prussia_std_support;
 
 use core::fmt::Write;
 use std::time::Duration;
