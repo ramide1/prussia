@@ -1,0 +1,427 @@
+diff -ruN b/library/std/src/sys/alloc/ps2.rs b2/library/std/src/sys/alloc/ps2.rs
+--- b/library/std/src/sys/alloc/ps2.rs	2026-12-18 01:15:41.090796468 -0300
++++ b2/library/std/src/sys/alloc/ps2.rs	2026-12-18 01:32:11.241242067 -0300
+@@ -25,3 +25,7 @@
+ pub unsafe fn realloc(_ptr: *mut u8, _layout: Layout, _new_size: usize) -> *mut u8 {
+     no_system_allocator()
+ }
++
++pub unsafe fn alloc_zeroed(_layout: Layout) -> *mut u8 {
++    no_system_allocator()
++}
+diff -ruN b/library/std/src/sys/args/mod.rs b2/library/std/src/sys/args/mod.rs
+--- b/library/std/src/sys/args/mod.rs	2026-12-16 02:57:47.988302295 -0300
++++ b2/library/std/src/sys/args/mod.rs	2026-12-18 01:32:29.319744369 -0300
+@@ -10,6 +10,7 @@
+     target_os = "uefi",
+     target_os = "wasi",
+     target_os = "xous",
++    target_os = "ps2",
+ ))]
+ mod common;
+ 
+@@ -64,6 +65,10 @@
+         mod zkvm;
+         pub use zkvm::*;
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        pub use ps2::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::*;
+diff -ruN b/library/std/src/sys/args/ps2.rs b2/library/std/src/sys/args/ps2.rs
+--- b/library/std/src/sys/args/ps2.rs	1969-12-31 21:00:00.000000000 -0300
++++ b2/library/std/src/sys/args/ps2.rs	2026-12-18 01:21:42.614162748 -0300
+@@ -0,0 +1,5 @@
++pub use super::common::Args;
++
++pub fn args() -> Args {
++    Args::new(crate::sys::pal::args::args_os())
++}
+diff -ruN b/library/std/src/sys/pal/mod.rs b2/library/std/src/sys/pal/mod.rs
+--- b/library/std/src/sys/pal/mod.rs	2026-12-16 02:57:47.981302291 -0300
++++ b2/library/std/src/sys/pal/mod.rs	2026-12-18 01:21:42.614005668 -0300
+@@ -60,6 +60,10 @@
+         mod zkvm;
+         pub use self::zkvm::*;
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        pub use self::ps2::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use self::unsupported::*;
+diff -ruN b/library/std/src/sys/pal/ps2/args.rs b2/library/std/src/sys/pal/ps2/args.rs
+--- b/library/std/src/sys/pal/ps2/args.rs	1969-12-31 21:00:00.000000000 -0300
++++ b2/library/std/src/sys/pal/ps2/args.rs	2026-12-18 01:32:11.241164657 -0300
+@@ -0,0 +1,52 @@
++//! Loader arguments for the EE.
++//!
++//! `prussia_rt` owns the entry point and already resolves the loader
++//! `struct sargs`; it exposes them through `prussia_std_args()` (same
++//! `struct sargs`/`sargs_start` ABI as ps2sdk's crt0). std only reads
++//! the NUL-terminated strings here.
++
++use crate::ffi::OsString;
++use crate::vec::Vec;
++
++/// `MAX_ARGS` in ps2sdk.
++const MAX_ARGS: usize = 16;
++/// `MAX_ARGLEN` in ps2sdk.
++const MAX_ARGLEN: usize = 256;
++
++/// `struct sargs` (ps2sdk `startup.h`).
++#[repr(C)]
++struct SArgs {
++    argc: i32,
++    argv: [usize; MAX_ARGS],
++    payload: [u8; MAX_ARGLEN],
++}
++
++unsafe extern "C" {
++    /// Provided by `prussia_rt::args`.
++    fn prussia_std_args() -> *const SArgs;
++}
++
++pub fn args_os() -> Vec<OsString> {
++    let mut out = Vec::new();
++    let sargs = unsafe { prussia_std_args() };
++    if sargs.is_null() {
++        return out;
++    }
++    let sargs = unsafe { &*sargs };
++    let argc = (sargs.argc.max(0) as usize).min(MAX_ARGS);
++    let mut i = 0;
++    while i < argc {
++        let ptr = sargs.argv[i] as *const u8;
++        if ptr.is_null() {
++            break;
++        }
++        let mut len = 0;
++        while len < MAX_ARGLEN && unsafe { *ptr.add(len) } != 0 {
++            len += 1;
++        }
++        let bytes = unsafe { crate::slice::from_raw_parts(ptr, len) };
++        out.push(OsString::from(crate::string::String::from_utf8_lossy(bytes).into_owned()));
++        i += 1;
++    }
++    out
++}
+diff -ruN b/library/std/src/sys/pal/ps2/common.rs b2/library/std/src/sys/pal/ps2/common.rs
+--- b/library/std/src/sys/pal/ps2/common.rs	1969-12-31 21:00:00.000000000 -0300
++++ b2/library/std/src/sys/pal/ps2/common.rs	2026-12-18 01:21:42.614073238 -0300
+@@ -0,0 +1,21 @@
++use crate::io as std_io;
++
++// SAFETY: must be called only once during runtime initialization.
++// NOTE: this is not guaranteed to run, for example when Rust code is called externally.
++pub unsafe fn init(_argc: isize, _argv: *const *const u8, _sigpipe: u8) {}
++
++// SAFETY: must be called only once during runtime cleanup.
++// NOTE: this is not guaranteed to run, for example when the program aborts.
++pub unsafe fn cleanup() {}
++
++pub fn unsupported<T>() -> std_io::Result<T> {
++    Err(unsupported_err())
++}
++
++pub fn unsupported_err() -> std_io::Error {
++    std_io::Error::UNSUPPORTED_PLATFORM
++}
++
++pub fn abort_internal() -> ! {
++    core::intrinsics::abort_immediate();
++}
+diff -ruN b/library/std/src/sys/pal/ps2/mod.rs b2/library/std/src/sys/pal/ps2/mod.rs
+--- b/library/std/src/sys/pal/ps2/mod.rs	1969-12-31 21:00:00.000000000 -0300
++++ b2/library/std/src/sys/pal/ps2/mod.rs	2026-12-18 01:21:42.614042768 -0300
+@@ -0,0 +1,13 @@
++//! Platform abstraction for the PlayStation 2 EE.
++//!
++//! The EE has no MMU and no OS in the usual sense: the IOP runs the I/O
++//! services and the EE kernel provides threads. This PAL only wires the
++//! pieces std needs at runtime startup; the rest lives in the per-area
++//! `sys/*/ps2.rs` modules.
++
++#![deny(unsafe_op_in_unsafe_fn)]
++
++mod common;
++pub use common::*;
++
++pub mod args;
+diff -ruN b/library/std/src/sys/random/ps2.rs b2/library/std/src/sys/random/ps2.rs
+--- b/library/std/src/sys/random/ps2.rs	2026-12-18 01:14:09.468842619 -0300
++++ b2/library/std/src/sys/random/ps2.rs	2026-12-18 01:22:11.239869189 -0300
+@@ -11,8 +11,8 @@
+ 
+ fn seed() -> u32 {
+     let stack = 0u8;
+-    // EE timer 0 counter (same register the time module reads).
+-    let timer = unsafe { core::ptr::read_volatile(0x1000_0010usize as *const u32) };
++    // EE timer T0 counter (may be idle; the address still seeds it).
++    let timer = unsafe { core::ptr::read_volatile(0x1000_0000usize as *const u32) };
+     (ptr::from_ref(&stack).addr() as u32) ^ timer.rotate_left(13) ^ 0x9E37_79B9
+ }
+ 
+diff -ruN b/library/std/src/sys/stdio/mod.rs b2/library/std/src/sys/stdio/mod.rs
+--- b/library/std/src/sys/stdio/mod.rs	2026-12-16 02:57:47.985302293 -0300
++++ b2/library/std/src/sys/stdio/mod.rs	2026-12-18 01:21:42.614192038 -0300
+@@ -45,6 +45,10 @@
+         mod zkvm;
+         pub use zkvm::*;
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        pub use ps2::*;
++    }
+     _ => {
+         mod unsupported;
+         pub use unsupported::*;
+diff -ruN b/library/std/src/sys/stdio/ps2.rs b2/library/std/src/sys/stdio/ps2.rs
+--- b/library/std/src/sys/stdio/ps2.rs	1969-12-31 21:00:00.000000000 -0300
++++ b2/library/std/src/sys/stdio/ps2.rs	2026-12-18 01:32:29.319780999 -0300
+@@ -0,0 +1,88 @@
++//! stdout/stderr for the PS2 EE: bytes go to the EE debug output
++//! port (`0x1000_f180`, what `prussia_debug::EEOut` and PCSX2's EE
++//! console log use). stdin is not wired in V1.
++
++use crate::io::{self, BorrowedCursor, IoSlice, IoSliceMut};
++
++pub struct Stdin;
++pub struct Stdout;
++pub type Stderr = Stdout;
++
++/// EE debug output register.
++const EE_DEBUG_OUT: usize = 0x1000_f180;
++
++fn ee_write(buf: &[u8]) {
++    for &byte in buf {
++        // SAFETY: fixed MMIO register of the EE.
++        unsafe { core::ptr::write_volatile(EE_DEBUG_OUT as *mut u8, byte) };
++    }
++}
++
++impl Stdin {
++    pub const fn new() -> Stdin {
++        Stdin
++    }
++}
++
++impl io::Read for Stdin {
++    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
++        Ok(0)
++    }
++
++    fn read_buf(&mut self, _cursor: BorrowedCursor<'_, u8>) -> io::Result<()> {
++        Ok(())
++    }
++
++    fn read_vectored(&mut self, _bufs: &mut [IoSliceMut<'_>]) -> io::Result<usize> {
++        Ok(0)
++    }
++}
++
++impl Stdout {
++    pub const fn new() -> Stdout {
++        Stdout
++    }
++}
++
++impl io::Write for Stdout {
++    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
++        ee_write(buf);
++        Ok(buf.len())
++    }
++
++    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
++        let mut total = 0;
++        for b in bufs {
++            ee_write(b);
++            total += b.len();
++        }
++        Ok(total)
++    }
++
++    fn flush(&mut self) -> io::Result<()> {
++        Ok(())
++    }
++}
++
++pub fn panic_output() -> Option<impl io::Write> {
++    Some(Stdout)
++}
++
++/// stdin is not wired, so no buffer is reserved for it.
++pub const STDIN_BUF_SIZE: usize = crate::sys::io::DEFAULT_BUF_SIZE;
++
++pub fn is_ebadf(_err: &io::Error) -> bool {
++    false
++}
++
++impl io::IsTerminal for Stdout {
++    fn is_terminal(&self) -> bool {
++        false
++    }
++}
++
++impl io::IsTerminal for Stdin {
++    fn is_terminal(&self) -> bool {
++        false
++    }
++}
+diff -ruN b/library/std/src/sys/thread/mod.rs b2/library/std/src/sys/thread/mod.rs
+--- b/library/std/src/sys/thread/mod.rs	2026-12-16 02:57:47.973302288 -0300
++++ b2/library/std/src/sys/thread/mod.rs	2026-12-18 01:21:42.614319498 -0300
+@@ -118,6 +118,13 @@
+             set_name_wide, sleep, yield_now,
+         };
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        pub use ps2::{
++            DEFAULT_MIN_STACK_SIZE, Thread, available_parallelism, current_os_id, set_name, sleep,
++            yield_now,
++        };
++    }
+     target_os = "xous" => {
+         mod xous;
+         pub use xous::{DEFAULT_MIN_STACK_SIZE, Thread, available_parallelism, sleep, yield_now};
+diff -ruN b/library/std/src/sys/thread/ps2.rs b2/library/std/src/sys/thread/ps2.rs
+--- b/library/std/src/sys/thread/ps2.rs	1969-12-31 21:00:00.000000000 -0300
++++ b2/library/std/src/sys/thread/ps2.rs	2026-12-18 01:38:58.537079686 -0300
+@@ -0,0 +1,62 @@
++//! Threads for the PS2 EE.
++//!
++//! V1 (F1) only provides a real `sleep` (busy-wait on the EE timer) and
++//! the same placeholders as the unsupported implementation. Thread
++//! creation over the EE kernel and the real sync primitives are phase
++//! F3 of the std port.
++
++use crate::ffi::CStr;
++use crate::io;
++use crate::num::NonZero;
++use crate::thread::ThreadInit;
++use crate::time::Duration;
++
++// Silence dead code warnings for the otherwise unused ThreadInit::init() call.
++#[expect(dead_code)]
++fn dummy_init_call(init: Box<ThreadInit>) {
++    drop(init.init());
++}
++
++pub struct Thread(!);
++
++pub const DEFAULT_MIN_STACK_SIZE: usize = 64 * 1024;
++
++impl Thread {
++    // unsafe: see thread::Builder::spawn_unchecked for safety requirements
++    pub unsafe fn new(_stack: usize, _init: Box<ThreadInit>) -> io::Result<Thread> {
++        Err(io::Error::UNSUPPORTED_PLATFORM)
++    }
++
++    pub fn join(self) {
++        self.0
++    }
++}
++
++pub fn available_parallelism() -> io::Result<NonZero<usize>> {
++    Err(io::Error::UNKNOWN_THREAD_COUNT)
++}
++
++pub fn current_os_id() -> Option<u64> {
++    None
++}
++
++pub fn yield_now() {
++    // Nothing to yield to in V1.
++}
++
++pub fn set_name(_name: &CStr) {}
++
++unsafe extern "C" {
++    /// Sleep hook from the application (`prussia-std-support`).
++    fn prussia_std_sleep_usec(usec: u32);
++}
++
++pub fn sleep(dur: Duration) {
++    let mut rem = dur.as_micros();
++    while rem > 0 {
++        let chunk = rem.min(u32::MAX as u128) as u32;
++        // SAFETY: provided by the application's `prussia-std-support`.
++        unsafe { prussia_std_sleep_usec(chunk) };
++        rem -= chunk as u128;
++    }
++}
+diff -ruN b/library/std/src/sys/time/mod.rs b2/library/std/src/sys/time/mod.rs
+--- b/library/std/src/sys/time/mod.rs	2026-12-16 02:57:47.978302290 -0300
++++ b2/library/std/src/sys/time/mod.rs	2026-12-18 01:21:42.614248688 -0300
+@@ -37,6 +37,10 @@
+         mod xous;
+         use xous as imp;
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        use ps2 as imp;
++    }
+     _ => {
+         mod unsupported;
+         use unsupported as imp;
+diff -ruN b/library/std/src/sys/time/ps2.rs b2/library/std/src/sys/time/ps2.rs
+--- b/library/std/src/sys/time/ps2.rs	1969-12-31 21:00:00.000000000 -0300
++++ b2/library/std/src/sys/time/ps2.rs	2026-12-18 01:38:58.537033926 -0300
+@@ -0,0 +1,52 @@
++//! Time for the PS2 EE.
++//!
++//! `std` cannot depend on the Prussia crates, so the application links
++//! `prussia-std-support`, which provides these hooks over
++//! `prussia_kernel`'s timer system (T2). `SystemTime` shares the
++//! monotonic source until an RTC offset is wired (the CDVD clock needs
++//! IOP fileio, a later phase).
++
++use core::num::niche_types::Nanoseconds;
++use crate::time::{Duration, Instant};
++
++unsafe extern "C" {
++    /// Monotonic microseconds since boot (`prussia-std-support`).
++    fn prussia_std_time_usec() -> u64;
++}
++
++fn usec() -> u64 {
++    // SAFETY: provided by the application's `prussia-std-support`.
++    unsafe { prussia_std_time_usec() }
++}
++
++pub fn now() -> Instant {
++    let us = usec();
++    let nanos = Nanoseconds::new((us % 1_000_000) as u32 * 1000).unwrap();
++    Instant { secs: (us / 1_000_000) as i64, nanos }
++}
++
++#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
++pub struct SystemTime(Duration);
++
++pub const UNIX_EPOCH: SystemTime = SystemTime(Duration::from_secs(0));
++
++impl SystemTime {
++    pub const MAX: SystemTime = SystemTime(Duration::MAX);
++    pub const MIN: SystemTime = SystemTime(Duration::ZERO);
++
++    pub fn now() -> SystemTime {
++        SystemTime(Duration::from_micros(usec()))
++    }
++
++    pub fn sub_time(&self, other: &SystemTime) -> Result<Duration, Duration> {
++        self.0.checked_sub(other.0).ok_or_else(|| other.0 - self.0)
++    }
++
++    pub fn checked_add_duration(&self, other: &Duration) -> Option<SystemTime> {
++        Some(SystemTime(self.0.checked_add(*other)?))
++    }
++
++    pub fn checked_sub_duration(&self, other: &Duration) -> Option<SystemTime> {
++        Some(SystemTime(self.0.checked_sub(*other)?))
++    }
++}

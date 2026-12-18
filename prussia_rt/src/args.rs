@@ -134,6 +134,15 @@ fn plausible(p: *const SArgsStart) -> bool {
     (0..=MAX_ARGS as i32).contains(&argc)
 }
 
+/// Loader arguments for the Rust `std` port.
+///
+/// `std` cannot depend on this crate, so its PS2 PAL resolves this
+/// symbol at link time instead (same `struct sargs` layout).
+#[no_mangle]
+pub extern "C" fn prussia_std_args() -> *const SArgs {
+    args()
+}
+
 /// The live arguments for this program.
 ///
 /// Resolution mirrors ps2sdk's crt0: the loader-supplied [`SArgsStart`] is

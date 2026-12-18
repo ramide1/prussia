@@ -1,0 +1,19 @@
+[package]
+name = "std-sample"
+version = "0.1.0"
+edition = "2018"
+
+[dependencies]
+prussia_rt = { path = "../prussia_rt" }
+prussia_kernel = { path = "../prussia_kernel" }
+prussia_debug = { path = "../prussia_debug" }
+prussia_alloc = { path = "../prussia_alloc" }
+prussia-std-support = { path = "support" }
+
+[profile.release]
+panic = "abort"
+lto = true
+
+# Standalone workspace: the root workspace never builds std samples.
+[workspace]
+members = ["support"]

@@ -1,0 +1,200 @@
+diff -ruN a/library/std/src/sys/alloc/mod.rs b/library/std/src/sys/alloc/mod.rs
+--- a/library/std/src/sys/alloc/mod.rs	2026-12-16 02:57:47.972302287 -0300
++++ b/library/std/src/sys/alloc/mod.rs	2026-12-18 01:12:21.342493513 -0300
+@@ -108,6 +108,10 @@
+         mod zkvm;
+         use zkvm as imp;
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        use ps2 as imp;
++    }
+ }
+ 
+ pub use imp::{alloc, dealloc, realloc};
+diff -ruN a/library/std/src/sys/alloc/ps2.rs b/library/std/src/sys/alloc/ps2.rs
+--- a/library/std/src/sys/alloc/ps2.rs	1969-12-31 21:00:00.000000000 -0300
++++ b/library/std/src/sys/alloc/ps2.rs	2026-12-18 01:15:41.090796468 -0300
+@@ -0,0 +1,27 @@
++//! System allocator for the PS2 EE.
++//!
++//! There is no OS allocator. `System` is also the default global
++//! allocator, so it must not forward to the global allocator (that
++//! would recurse): PS2 applications install their own
++//! `#[global_allocator]` (Prussia apps use `prussia_alloc::EeHeap`).
++//! If anything ever calls `System` directly, abort loudly instead of
++//! corrupting the heap.
++
++use crate::alloc::Layout;
++
++#[inline]
++fn no_system_allocator() -> ! {
++    crate::sys::abort_internal()
++}
++
++pub unsafe fn alloc(_layout: Layout) -> *mut u8 {
++    no_system_allocator()
++}
++
++pub unsafe fn dealloc(_ptr: *mut u8, _layout: Layout) {
++    no_system_allocator()
++}
++
++pub unsafe fn realloc(_ptr: *mut u8, _layout: Layout, _new_size: usize) -> *mut u8 {
++    no_system_allocator()
++}
+diff -ruN a/library/std/src/sys/io/error/mod.rs b/library/std/src/sys/io/error/mod.rs
+--- a/library/std/src/sys/io/error/mod.rs	2026-12-16 02:57:47.986302294 -0300
++++ b/library/std/src/sys/io/error/mod.rs	2026-12-18 01:12:21.342549003 -0300
+@@ -31,7 +31,13 @@
+         mod xous;
+         pub use xous::*;
+     }
+-    any(target_os = "vexos", target_family = "wasm", target_os = "zkvm", target_os = "trusty") => {
++    any(
++        target_os = "vexos",
++        target_os = "ps2",
++        target_family = "wasm",
++        target_os = "zkvm",
++        target_os = "trusty",
++    ) => {
+         mod generic;
+         pub use generic::*;
+     }
+diff -ruN a/library/std/src/sys/random/mod.rs b/library/std/src/sys/random/mod.rs
+--- a/library/std/src/sys/random/mod.rs	2026-12-16 02:57:47.982302292 -0300
++++ b/library/std/src/sys/random/mod.rs	2026-12-18 01:14:09.468823309 -0300
+@@ -93,6 +93,10 @@
+         mod zkvm;
+         pub use zkvm::fill_bytes;
+     }
++    target_os = "ps2" => {
++        mod ps2;
++        pub use ps2::fill_bytes;
++    }
+     any(
+         all(target_family = "wasm", target_os = "unknown"),
+         target_os = "xous",
+diff -ruN a/library/std/src/sys/random/ps2.rs b/library/std/src/sys/random/ps2.rs
+--- a/library/std/src/sys/random/ps2.rs	1969-12-31 21:00:00.000000000 -0300
++++ b/library/std/src/sys/random/ps2.rs	2026-12-18 01:14:09.468842619 -0300
+@@ -0,0 +1,36 @@
++//! Random data for PS2.
++//!
++//! The EE has no entropy source: this is an xorshift generator seeded
++//! from the free-running EE timer and a stack address. Good enough for
++//! HashMap keys, not for cryptography.
++
++use crate::ptr;
++use crate::sync::atomic::{AtomicU32, Ordering};
++
++static STATE: AtomicU32 = AtomicU32::new(0);
++
++fn seed() -> u32 {
++    let stack = 0u8;
++    // EE timer 0 counter (same register the time module reads).
++    let timer = unsafe { core::ptr::read_volatile(0x1000_0010usize as *const u32) };
++    (ptr::from_ref(&stack).addr() as u32) ^ timer.rotate_left(13) ^ 0x9E37_79B9
++}
++
++fn next_u32() -> u32 {
++    let mut s = STATE.load(Ordering::Relaxed);
++    if s == 0 {
++        s = seed();
++    }
++    s ^= s << 13;
++    s ^= s >> 17;
++    s ^= s << 5;
++    STATE.store(s, Ordering::Relaxed);
++    s
++}
++
++pub fn fill_bytes(buf: &mut [u8]) {
++    for chunk in buf.chunks_mut(4) {
++        let v = next_u32().to_ne_bytes();
++        chunk.copy_from_slice(&v[..chunk.len()]);
++    }
++}
+diff -ruN a/library/std/src/sys/sync/condvar/no_threads.rs b/library/std/src/sys/sync/condvar/no_threads.rs
+--- a/library/std/src/sys/sync/condvar/no_threads.rs	2026-12-16 02:57:48.067302330 -0300
++++ b/library/std/src/sys/sync/condvar/no_threads.rs	2026-12-18 01:12:21.342603123 -0300
+@@ -11,6 +11,9 @@
+     // Trusty is "target_has_threads" because it needs atomics for shared-memory IPC, but processes
+     // can't spawn threads.
+     not(target_os = "trusty"),
++    // PS2 has EE kernel threads; real sync primitives are phase F3 and
++    // the PAL is single-threaded until then.
++    not(target_os = "ps2"),
+ ))]
+ compile_error!("Using no_threads implementation on a target with threads");
+ 
+diff -ruN a/library/std/src/sys/sync/mutex/no_threads.rs b/library/std/src/sys/sync/mutex/no_threads.rs
+--- a/library/std/src/sys/sync/mutex/no_threads.rs	2026-12-16 02:57:48.067302330 -0300
++++ b/library/std/src/sys/sync/mutex/no_threads.rs	2026-12-18 01:12:21.342577553 -0300
+@@ -9,6 +9,9 @@
+     // Trusty is "target_has_threads" because it needs atomics for shared-memory IPC, but processes
+     // can't spawn threads.
+     not(target_os = "trusty"),
++    // PS2 has EE kernel threads; real sync primitives are phase F3 and
++    // the PAL is single-threaded until then.
++    not(target_os = "ps2"),
+ ))]
+ compile_error!("Using no_threads implementation on a target with threads");
+ 
+diff -ruN a/library/std/src/sys/sync/once/no_threads.rs b/library/std/src/sys/sync/once/no_threads.rs
+--- a/library/std/src/sys/sync/once/no_threads.rs	2026-12-16 02:57:48.067302330 -0300
++++ b/library/std/src/sys/sync/once/no_threads.rs	2026-12-18 01:12:21.342641283 -0300
+@@ -11,6 +11,9 @@
+     // Trusty is "target_has_threads" because it needs atomics for shared-memory IPC, but processes
+     // can't spawn threads.
+     not(target_os = "trusty"),
++    // PS2 has EE kernel threads; real sync primitives are phase F3 and
++    // the PAL is single-threaded until then.
++    not(target_os = "ps2"),
+ ))]
+ compile_error!("Using no_threads implementation on a target with threads");
+ 
+diff -ruN a/library/std/src/sys/sync/rwlock/no_threads.rs b/library/std/src/sys/sync/rwlock/no_threads.rs
+--- a/library/std/src/sys/sync/rwlock/no_threads.rs	2026-12-16 02:57:48.067302330 -0300
++++ b/library/std/src/sys/sync/rwlock/no_threads.rs	2026-12-18 01:12:21.342665843 -0300
+@@ -9,6 +9,9 @@
+     // Trusty is "target_has_threads" because it needs atomics for shared-memory IPC, but processes
+     // can't spawn threads.
+     not(target_os = "trusty"),
++    // PS2 has EE kernel threads; real sync primitives are phase F3 and
++    // the PAL is single-threaded until then.
++    not(target_os = "ps2"),
+ ))]
+ compile_error!("Using no_threads implementation on a target with threads");
+ 
+diff -ruN a/library/std/src/sys/thread_local/mod.rs b/library/std/src/sys/thread_local/mod.rs
+--- a/library/std/src/sys/thread_local/mod.rs	2026-12-16 02:57:47.981302291 -0300
++++ b/library/std/src/sys/thread_local/mod.rs	2026-12-18 01:14:09.468772010 -0300
+@@ -40,6 +40,7 @@
+         target_os = "zkvm",
+         target_os = "trusty",
+         target_os = "vexos",
++        target_os = "ps2",
+     ) => {
+         mod no_threads;
+         pub use no_threads::{EagerStorage, LazyStorage, thread_local_inner};
+@@ -119,6 +120,7 @@
+             target_os = "zkvm",
+             target_os = "trusty",
+             target_os = "vexos",
++            target_os = "ps2",
+         ) => {
+             pub(crate) fn enable() {
+                 // FIXME: Right now there is no concept of "thread exit" on
+diff -ruN a/library/std/src/sys/thread_local/no_threads.rs b/library/std/src/sys/thread_local/no_threads.rs
+--- a/library/std/src/sys/thread_local/no_threads.rs	2026-12-16 02:57:48.067302330 -0300
++++ b/library/std/src/sys/thread_local/no_threads.rs	2026-12-18 01:13:21.688336621 -0300
+@@ -15,6 +15,8 @@
+     // Trusty is "target_has_threads" because it needs atomics for shared-memory IPC, but processes
+     // can't spawn threads.
+     not(target_os = "trusty"),
++    // PS2 has EE kernel threads; real TLS is phase F3.
++    not(target_os = "ps2"),
+ ))]
+ compile_error!("Using no_threads implementation on a target with threads");
+ 

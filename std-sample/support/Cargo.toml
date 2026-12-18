@@ -1,0 +1,8 @@
+[package]
+name = "prussia-std-support"
+version = "0.1.0"
+edition = "2018"
+
+[dependencies]
+prussia_kernel = { path = "../../prussia_kernel" }
+prussia_rt = { path = "../../prussia_rt" }

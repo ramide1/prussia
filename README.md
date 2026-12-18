@@ -308,6 +308,23 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
   `bdmfs_fatfs`), `mx4sio_bd` (SD-over-SIO2 BDM), USB mouse/keyboard/
   camera, `secrman`/`secrsif`/`sec_checker`, `sior`.
 
+## Rust `std` on the EE (experimental)
+
+`std` can be built for the EE on top of the SDK: `std-ps2/` holds the
+patch series over the toolchain's `library/` sources (a PS2 PAL plus the
+bare-metal pieces) and `std-sample/` a standalone workspace with
+samples. As of 2026-12-18 it links and runs on PCSX2 with `println!`,
+loader args, `Instant`/`SystemTime`/`sleep` and the panic handler; the
+app links `prussia-std-support` (timer/sleep hooks) and
+`prussia_rt` (args hook). `std::fs`, threads and `std::net` are the
+next phases. See `spec/SPEC-rust-std-v4.md` and
+`std-ps2/notes/build.md`.
+
+Known limit: the R5900 has no LL/SC, so the atomic read-modify-write
+paths std pulls in are not executable on real hardware (PCSX2's
+interpreter runs them, its recompiler skips them). This is an open
+question of the std port.
+
 ## Roadmap: remaining parity work
 
 The V3 implementation waves are complete at build/PCSX2 evidence level:
