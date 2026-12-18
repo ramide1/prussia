@@ -2789,10 +2789,18 @@ extern "C" {
     pub fn sceAtaDmaTransfer(device: i32, buf: *mut c_void, lba: u32, nsectors: u32, dir: i32) -> i32;
     /// `sceAtaSecurityUnLock` (11).
     pub fn sceAtaSecurityUnLock(device: i32, password: *const c_void) -> i32;
+    /// `sceAtaIdle` (13).
+    pub fn sceAtaIdle(device: i32, period: i32) -> i32;
+    /// `sceAtaGetSceId` (14).
+    pub fn sceAtaGetSceId(device: i32, data: *mut c_void) -> i32;
+    /// `sceAtaSmartReturnStatus` (15).
+    pub fn sceAtaSmartReturnStatus(device: i32) -> i32;
     /// `sceAtaSmartSaveAttr` (16).
     pub fn sceAtaSmartSaveAttr(device: i32) -> i32;
     /// `sceAtaFlushCache` (17).
     pub fn sceAtaFlushCache(device: i32) -> i32;
+    /// `sceAtaIdleImmediate` (18).
+    pub fn sceAtaIdleImmediate(device: i32) -> i32;
 }
 
 // atad import table (version 1.3): sceAtaInit=4, sceAtaSoftReset=5,
@@ -2839,10 +2847,16 @@ core::arch::global_asm!(
     ".word 0x2400000b\n",
     ".word 0x03e00008\n",
     ".word 0x2400000c\n",
+    ".globl sceAtaIdle\n",
+    "sceAtaIdle:\n",
     ".word 0x03e00008\n",
     ".word 0x2400000d\n",
+    ".globl sceAtaGetSceId\n",
+    "sceAtaGetSceId:\n",
     ".word 0x03e00008\n",
     ".word 0x2400000e\n",
+    ".globl sceAtaSmartReturnStatus\n",
+    "sceAtaSmartReturnStatus:\n",
     ".word 0x03e00008\n",
     ".word 0x2400000f\n",
     ".globl sceAtaSmartSaveAttr\n",
@@ -2853,6 +2867,8 @@ core::arch::global_asm!(
     "sceAtaFlushCache:\n",
     ".word 0x03e00008\n",
     ".word 0x24000011\n",
+    ".globl sceAtaIdleImmediate\n",
+    "sceAtaIdleImmediate:\n",
     ".word 0x03e00008\n",
     ".word 0x24000012\n",
     ".word 0x03e00008\n",

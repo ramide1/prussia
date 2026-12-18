@@ -28,8 +28,10 @@
 //!   (4 MiB-ish first-chunk window — bulk cross-sub access goes
 //!   through `HIOCTRANSFER` ioctl2, in both directions);
 //! - `devctl` HDIOC_TOTALSECTOR/MAXSECTOR/STATUS/FORMATVER/
-//!   FREESECTOR/FLUSH/IDLE*/SWAPTMP/GETTIME; `ioctl2` HIOCGETSIZE/
-//!   HIOCNSUB/HIOCTRANSFER/HIOCFLUSH/HIOCADDSUB/HIOCDELSUB;
+//!   FREESECTOR/FLUSH/IDLE/IDLEIMM/SMARTSTAT/SCEIDENTIFY/SWAPTMP/
+//!   GETTIME (IDLE*/SMARTSTAT/SCEIDENTIFY reach the ATA commands on the
+//!   atad flavors and are the upstream no-ops on BDM); `ioctl2`
+//!   HIOCGETSIZE/HIOCNSUB/HIOCTRANSFER/HIOCFLUSH/HIOCADDSUB/HIOCDELSUB;
 //! - header mutations: `rename` (unofficial upstream `apaRename`),
 //!   `HDIOC_SWAPTMP` (`devctlSwapTemp`), `HDIOC_SETOSDMBR`, the
 //!   error-sector record (`HDIOC_GETSECTORERROR`/`GETERRORPARTNAME`,
@@ -70,7 +72,10 @@ use prussia_iop_libapa::apa_encrypt_password;
 #[cfg(feature = "bdm")]
 use prussia_iop_rt::imports::{bdm_connect_fs, BlockDevice, FileSystem};
 #[cfg(feature = "atad")]
-use prussia_iop_rt::imports::{sceAtaDmaTransfer, sceAtaFlushCache, sceAtaInit, sceAtaSmartSaveAttr};
+use prussia_iop_rt::imports::{
+    sceAtaDmaTransfer, sceAtaFlushCache, sceAtaGetSceId, sceAtaIdle, sceAtaIdleImmediate, sceAtaInit,
+    sceAtaSmartReturnStatus, sceAtaSmartSaveAttr,
+};
 use prussia_iop_rt::imports::{sceCdReadClock, CdClock};
 /// Mirror of upstream `ata_devinfo_t` (atad.h) — the rt import
 /// table returns it opaque, consumers mirror the layout.
@@ -251,6 +256,8 @@ const HDIOC_GETSECTORERROR: i32 = 0x6834;
 const HDIOC_GETERRORPARTNAME: i32 = 0x6835;
 /// READSECTOR (`hddAtaTransfer_t`).
 const HDIOC_READSECTOR: i32 = 0x6836;
+/// SCEIDENTIFY (drive identify data).
+const HDIOC_SCEIDENTIFY: i32 = 0x6838;
 /// WRITESECTOR (`hddAtaTransfer_t`).
 const HDIOC_WRITESECTOR: i32 = 0x6837;
 
@@ -2598,10 +2605,13 @@ extern "C" fn apa_devctl(
     cmd: i32,
     arg: *mut c_void,
     _arglen: u32,
-    _buf: *mut c_void,
+    buf: *mut c_void,
     _buflen: u32,
 ) -> i32 {
     unsafe {
+        if is_bhdd(file) {
+            return -ENODEV;
+        }
         let unit = (*file).unit;
         let vol = vol_at(unit);
         match cmd {
@@ -2633,17 +2643,71 @@ extern "C" fn apa_devctl(
                     (*vol).format_ver as i32
                 }
             }
-            HDIOC_FLUSH | HDIOC_IDLE | HDIOC_IDLEIMM | HDIOC_SMARTSTAT => {
+            HDIOC_FLUSH => {
                 if vol.is_null() {
                     -ENODEV
                 } else {
-                    if cmd == HDIOC_FLUSH {
-                        #[cfg(feature = "bdm")]
-                        {
-                            if let Some(f) = (*(*vol).bd).flush {
-                                f((*vol).bd);
+                    let mut r = 0;
+                    #[cfg(feature = "atad")]
+                    {
+                        r = sceAtaFlushCache((*vol).unit);
+                    }
+                    #[cfg(all(feature = "bdm", not(feature = "atad")))]
+                    {
+                        let bd = (*vol).bd;
+                        if !bd.is_null() {
+                            if let Some(f) = (*bd).flush {
+                                r = f(bd);
                             }
                         }
+                    }
+                    if r != 0 {
+                        -EIO
+                    } else {
+                        0
+                    }
+                }
+            }
+            HDIOC_IDLE => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    #[cfg(feature = "atad")]
+                    {
+                        return sceAtaIdle((*vol).unit, *(arg as *const i8) as i32);
+                    }
+                    0
+                }
+            }
+            HDIOC_IDLEIMM => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    #[cfg(feature = "atad")]
+                    {
+                        return sceAtaIdleImmediate((*vol).unit);
+                    }
+                    0
+                }
+            }
+            HDIOC_SMARTSTAT => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    #[cfg(feature = "atad")]
+                    {
+                        return sceAtaSmartReturnStatus((*vol).unit);
+                    }
+                    0
+                }
+            }
+            HDIOC_SCEIDENTIFY => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    #[cfg(feature = "atad")]
+                    {
+                        return sceAtaGetSceId((*vol).unit, buf);
                     }
                     0
                 }
@@ -2676,7 +2740,7 @@ extern "C" fn apa_devctl(
                 if vol.is_null() {
                     -ENODEV
                 } else {
-                    get_part_error_name(vol, _buf as *mut u8)
+                    get_part_error_name(vol, buf as *mut u8)
                 }
             }
             HDIOC_READSECTOR | HDIOC_WRITESECTOR => {
@@ -2692,7 +2756,7 @@ extern "C" fn apa_devctl(
                     while done < size {
                         let chunk = core::cmp::min(size - done, 0xFFFF) as u16;
                         let r = if cmd == HDIOC_READSECTOR {
-                            vol_read_sectors(vol, (lba + done) as u64, (_buf as *mut u8).add(done as usize * 512), chunk)
+                            vol_read_sectors(vol, (lba + done) as u64, (buf as *mut u8).add(done as usize * 512), chunk)
                         } else {
                             vol_write_sectors(vol, (lba + done) as u64, ((arg as *const u8).add(8)).add(done as usize * 512), chunk)
                         };
@@ -2706,10 +2770,10 @@ extern "C" fn apa_devctl(
                 }
             }
             HDIOC_GETTIME => {
-                if _buf.is_null() {
+                if buf.is_null() {
                     -EINVAL
                 } else {
-                    apa_get_time(_buf as *mut u8);
+                    apa_get_time(buf as *mut u8);
                     0
                 }
             }
