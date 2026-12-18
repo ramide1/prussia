@@ -52,7 +52,7 @@ Important caveats:
   are rejected); `devfs` is migrated to the full FSEXT table
   (`DEVFS_IOCTL_GETDESC` works); `cdvdman`'s default build is non-DNAS
   (a `dnas` feature provides the real DNAS exports) with real DVD9
-  detection but no seek-time layer adaptation; `apa`/`pfs` are read-only;
+  detection but no seek-time layer adaptation; `apa`/`pfs` cover the full HDD stack (partition table, format, read/write paths) with documented deviations (passwords, journal replay at connect);
   `ps2ips` is Prussia's own IPv4/TCP/UDP stack with a stub DNS resolver
   and replaces lwIP.
 - PCSX2 `-elf` boot loads IOP modules (and registry/library entries resolve),
@@ -295,7 +295,7 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
   `mcserv`, `mtapman`, `rmman`/`rmman2` (+EE clients).
 - Filesystems/CD: `ramdrv`, `fileio` (+iopheap), `cdvdman`, `cdvdfsv`,
   `cdfs`, `romdrv`, `filexio`, `devfs`, `bdm` (MBR/GPT, sector cache),
-  `bdmfs_fatfs` (FAT12/16/32 + read-only exFAT), `apa`/`pfs` (read-only),
+  `bdmfs_fatfs` (FAT12/16/32 + read-only exFAT), `apa`/`pfs` (HDD partition layer + PFS),
   `fakehost`, `subfile`, `eromdrv`, `adddrv`/`addrom2`, `http`, `udptty`,
   `netfs` (TCP file server for PC clients).
 - Audio: `libsd` (freesd SPU2 engine), `sdrdrv` (+EE callback loop),
@@ -312,7 +312,7 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
 
 The V3 implementation waves are complete at build/PCSX2 evidence level:
 iomanX/FSEXT foundations, filesystem completion (incl. read-only exFAT),
-APA/PFS (read-only), CDVD DNAS/DVD9, DNS in `ps2ips`, `libc-complete`
+APA/PFS, CDVD DNAS/DVD9, DNS in `ps2ips`, `libc-complete`
 (pthread cond/TLS, RTC epoch, full stdio/printf), `ee-remaining`
 (`prussia_math3d`, runtime `prussia_elfloader`, draw surface audit) and
 IOP build variants as cargo features (1300/2000/nano/mini/verbose).
