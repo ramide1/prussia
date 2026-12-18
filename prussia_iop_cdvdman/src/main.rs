@@ -15,12 +15,11 @@
 //! status/diskready/gettoc/search-file/stream) and the `cdrom:`
 //! device (FSEXT, with the upstream open/read/cache/lseek ops,
 //! `ioctl2`/`devctl` and the host-side path/file cache of
-//! `g_cdvdman_pathtbl`/`CDIOC_FSCACHE*`) are ported. Not ported:
-//! most `CDVD_VARIANT_XOSD`/`CDVD_VARIANT_OSD` paths (the `osd` and
-//! `xosd` cargo features port the player wrappers, the XOSD DEV5/ATAPI
-//! window, the ATAPI interrupt machinery, the writer-drive change
-//! (`sceCdChgSys`/`sceCdChgSpdlCtrl`/`cdvdman_change_drive`) and the
-//! shared-path branches),
+//! `g_cdvdman_pathtbl`/`CDIOC_FSCACHE*`) are ported. The
+//! `CDVD_VARIANT_OSD`/`CDVD_VARIANT_XOSD` paths live behind the `osd`
+//! and `xosd` cargo features (player wrappers, XOSD DEV5/ATAPI
+//! window, ATAPI interrupt machinery, writer-drive change, the DVD9
+//! two-disc exchange and the shared-path branches). Not ported:
 //! `sceCdReadChain`'s chained DMA (ps2sdk stubs it out; this
 //! port walks the chain with sequential reads and returns 1).
 //! The read2 machine IS ported: `cdvdman_read` chunks reads through
