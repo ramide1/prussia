@@ -7086,6 +7086,463 @@ fn sceCdGetMediumRemoval(param: *mut u32, status: *mut u32) -> i32 {
     }
 }
 
+/// `cdvdman_write_scmd_swap_dev5` (XOSD): S command writer that
+/// swaps the DEV5 window back to the PS2 registers while talking to
+/// the drive.
+#[cfg(feature = "xosd")]
+#[inline(never)]
+fn cdvdman_write_scmd_swap_dev5(
+    cmd: u8,
+    wdata: *const u8,
+    sdlen: i32,
+    rdata: *mut u8,
+    rdlen: i32,
+    check_sef: i32,
+) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        let mut rdstart = [0u8; 64];
+        if check_sef == 1
+            && v_poll_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND
+        {
+            return 0;
+        }
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        let atapi_check = update_cd_mode_ps2_atapi() == 1;
+        if atapi_check {
+            set_cdvd_dev5_base_addr_atapi(2);
+        }
+        let mut i = 0;
+        while i <= 0 {
+            if rd8(REG_SDATAIN) & 0x80 != 0 {
+                if atapi_check {
+                    set_cdvd_dev5_base_addr_atapi(1);
+                }
+                CpuResumeIntr(state);
+                if check_sef == 1 {
+                    v_set_event((*d).scmd_evfid, 1);
+                }
+                return 0;
+            }
+            while rd8(REG_SDATAIN) & 0x40 == 0 {}
+            let mut j = 0;
+            while j < sdlen {
+                wr8(REG_SDATAIN, *wdata.add(j as usize));
+                j += 1;
+            }
+            wr8(REG_SCOMMAND, cmd);
+            while rd8(REG_SDATAIN) & 0x80 != 0 {}
+            let mut cmdresoverflow = 0;
+            let mut j = 0;
+            while rd8(REG_SDATAIN) & 0x40 == 0 {
+                if j >= rdlen {
+                    cmdresoverflow = 1;
+                    break;
+                }
+                rdstart[j as usize] = rd8(REG_SDATAOUT);
+                j += 1;
+            }
+            if (cmdresoverflow == 0 && j >= rdlen) || rdlen == 16 {
+                break;
+            }
+            while rd8(REG_SDATAIN) & 0x20 == 0 {}
+            i += 1;
+        }
+        if i == 1 {
+            if atapi_check {
+                set_cdvd_dev5_base_addr_atapi(1);
+            }
+            CpuResumeIntr(state);
+            if check_sef == 1 {
+                v_set_event((*d).scmd_evfid, 1);
+            }
+            return 0;
+        }
+        let mut j = 0;
+        while j < rdlen {
+            *rdata.add(j as usize) = rdstart[j as usize];
+            j += 1;
+        }
+        if atapi_check {
+            set_cdvd_dev5_base_addr_atapi(1);
+        }
+        CpuResumeIntr(state);
+        if check_sef == 1 {
+            v_set_event((*d).scmd_evfid, 1);
+        }
+        1
+    }
+}
+
+/// `sceCdNoticeGameStart` (XOSD).
+#[cfg(feature = "xosd")]
+#[allow(dead_code)] // library surface with no in-module caller (like upstream)
+#[inline(never)]
+fn sceCdNoticeGameStart(arg1: u8, status: *mut u32) -> i32 {
+    unsafe {
+        let mut rdata = [0u8; 1];
+        let wdata = [arg1];
+        if !(*data()).minver_50400 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        let retval = set_prev_command(0x29, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 1, 1);
+        *status = rdata[0] as u32;
+        if retval != 0 && rdata[0] == 0 {
+            (*data()).medium_removal_state = 0;
+        }
+        retval
+    }
+}
+
+/// `sceCdDeobfuscateUsingUniqueKey` (XOSD): read the drive key sector
+/// and rebuild the 9-byte deobfuscated area from the key registers.
+#[cfg(feature = "xosd")]
+#[allow(dead_code)] // library surface with no in-module caller (like upstream)
+#[inline(never)]
+fn sceCdDeobfuscateUsingUniqueKey(
+    buffer: *mut u8,
+    shiftval: u32,
+    xorval: i32,
+    status: *mut u32,
+) -> i32 {
+    unsafe {
+        let d = data();
+        let mut xorarea = [0u8; 16];
+        let mut ndata = [0u8; 7];
+        let mut efbits: u32 = 0;
+        let mut state: i32 = 0;
+        core::ptr::write_bytes(buffer, 0, 16);
+        *status = SCE_CD_ER_NO as u32;
+        if shiftval >= 8 || xorval < 0 || xorval >= 256 {
+            *status = SCE_CD_ER_READCF;
+            return 0;
+        }
+        if !(*d).cd_inited {
+            *status = SCE_CD_ER_CUD;
+            return 0;
+        }
+        let is_cd = match get_disk_type_ex() {
+            SCE_CD_PS2CD | SCE_CD_PS2CDDA => 1,
+            SCE_CD_PS2DVD => 0,
+            _ => {
+                *status = SCE_CD_ER_CUD;
+                return 0;
+            }
+        };
+        CpuSuspendIntr(&mut state);
+        if (*d).stream_flag != 0 || (*d).read2_flag != 0 {
+            *status = SCE_CD_ER_READCF;
+            CpuResumeIntr(state);
+            return 0;
+        }
+        if sceCdStatus() & SCE_CD_STAT_SPIN == 0 {
+            wr8(REG_ABORT, 1);
+            CpuResumeIntr(state);
+            sceCdSync(3);
+            CpuSuspendIntr(&mut state);
+        }
+        if (*d).stream_flag != 0 || (*d).read2_flag != 0 {
+            *status = SCE_CD_ER_READCF;
+            CpuResumeIntr(state);
+            return 0;
+        }
+        let mut rmode = CdRMode {
+            spindlctrl: 0x12,
+            datapattern: 0,
+            trycount: 0,
+            pad: 0,
+        };
+        if is_cd != 0 {
+            let mut i = 0;
+            while i < 0x14 {
+                sceCdRead0(
+                    75 + 16 * i,
+                    0x10,
+                    ptoc() as *mut c_void,
+                    &mut rmode,
+                    0,
+                    core::ptr::null_mut(),
+                );
+                CpuResumeIntr(state);
+                sceCdSync(3);
+                CpuSuspendIntr(&mut state);
+                i += 1;
+            }
+            CpuResumeIntr(state);
+        } else {
+            sceCdRead0(
+                0x4B,
+                1,
+                ptoc() as *mut c_void,
+                &mut rmode,
+                0,
+                core::ptr::null_mut(),
+            );
+            CpuResumeIntr(state);
+            sceCdSync(3);
+        }
+        v_wait_event((*d).scmd_evfid, 1, WEF_AND, &mut efbits);
+        CpuSuspendIntr(&mut state);
+        if (*d).stream_flag != 0 || (*d).read2_flag != 0 {
+            *status = SCE_CD_ER_READCF;
+            CpuResumeIntr(state);
+            v_set_event((*d).scmd_evfid, 1);
+            return 0;
+        }
+        ndata[3] = 0x4B;
+        if cdvdman_send_ncmd(0x0C, ndata.as_ptr(), 7, 0, core::ptr::null(), 1) < 0 {
+            *status = SCE_CD_ER_READCF;
+            CpuResumeIntr(state);
+            v_set_event((*d).scmd_evfid, 1);
+            return 0;
+        }
+        CpuResumeIntr(state);
+        sceCdSync(3);
+        if (*d).last_error as i32 != SCE_CD_ER_NO {
+            *status = (*d).last_error as u32;
+            v_set_event((*d).scmd_evfid, 1);
+            return 0;
+        }
+        let mut retval = 0;
+        let mut xor_1 = 0u8;
+        let mut xor_2 = 0u8;
+        let mut xor_3 = 0u8;
+        let mut xor_4 = 0u8;
+        let mut xor_1x = 0u8;
+        let mut xor_2x = 0u8;
+        if rd8(0x38) & 5 == 5 {
+            let dev5_reg_020 = rd8(0x20);
+            let dev5_reg_039 = rd8(0x39);
+            xor_1 = dev5_reg_020 ^ dev5_reg_039;
+            xor_2 = dev5_reg_039 ^ rd8(0x21);
+            let dev5_reg_022 = rd8(0x22);
+            let reg_039_tmp1 = rd8(0x39);
+            xor_3 = dev5_reg_022 ^ reg_039_tmp1;
+            xor_4 = reg_039_tmp1 ^ rd8(0x23);
+            xor_1x = rd8(0x24) ^ rd8(0x39);
+            xor_2x = rd8(0x39) ^ rd8(0x34);
+            retval = 1;
+        }
+        v_set_event((*d).scmd_evfid, 1);
+        xorarea[0] = (xor_4 >> 4) | ((xor_1x << 4) & 0x70);
+        xorarea[1] = (xor_3 >> 5) | ((xor_4 << 3) & 0x78);
+        xorarea[2] = (xor_2 >> 6) | ((xor_3 << 2) & 0x7C);
+        xorarea[3] = (xor_1 >> 7) | ((xor_2 << 1) & 0x7E);
+        // sprintf(&xorarea[4], "%d", ...) without a C library.
+        let value = ((xor_1 as u32 & 0x7F) << 10)
+            | (xor_1x as u32 >> 3)
+            | ((xor_2x as u32 >> 3) << 5);
+        let mut digits = [0u8; 10];
+        let mut ndigits = 0;
+        let mut v = value;
+        loop {
+            digits[ndigits] = b'0' + (v % 10) as u8;
+            v /= 10;
+            ndigits += 1;
+            if v == 0 {
+                break;
+            }
+        }
+        let mut k = 0;
+        while k < ndigits {
+            xorarea[4 + k] = digits[ndigits - 1 - k];
+            k += 1;
+        }
+        xorarea[4 + ndigits] = 0;
+        let mut i = 0;
+        while i < 9 {
+            xorarea[i] ^= xorval as u8;
+            i += 1;
+        }
+        if shiftval != 0 {
+            let mut i = 0;
+            while i < 9 {
+                let prev = if i > 0 { i - 1 } else { 8 };
+                buffer.add(i).write(
+                    ((xorarea[i] as u32) << shiftval) as u8
+                        | ((xorarea[prev] as u32) >> (8 - shiftval)) as u8,
+                );
+                i += 1;
+            }
+        } else {
+            core::ptr::copy_nonoverlapping(xorarea.as_ptr(), buffer, 16);
+        }
+        retval
+    }
+}
+
+/// `sceCdXLEDCtl` (XOSD).
+#[cfg(feature = "xosd")]
+#[allow(dead_code)] // library surface with no in-module caller (like upstream)
+#[inline(never)]
+fn sceCdXLEDCtl(arg1: u8, arg2: u8, param: *mut u32, status: *mut u32) -> i32 {
+    unsafe {
+        let wdata = [arg1, arg2];
+        let mut rdata = [0u8; 2];
+        *param = 0;
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        let retval = set_prev_command(0x2D, wdata.as_ptr(), 2, rdata.as_mut_ptr(), 2, 1);
+        if retval == 0 {
+            return 0;
+        }
+        *status = rdata[0] as u32;
+        *param = rdata[1] as u32;
+        retval
+    }
+}
+
+/// `sceCdBuzzerCtl` (XOSD).
+#[cfg(feature = "xosd")]
+#[allow(dead_code)] // library surface with no in-module caller (like upstream)
+#[inline(never)]
+fn sceCdBuzzerCtl(status: *mut u32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        set_prev_command(0x2E, core::ptr::null(), 0, status as *mut u8, 1, 1)
+    }
+}
+
+/// `cdvdman_167_atapi2dragon` (XOSD).
+#[cfg(feature = "xosd")]
+#[allow(dead_code)] // library surface with no in-module caller (like upstream)
+#[inline(never)]
+fn cdvdman_167_atapi2dragon(inbuf: *mut u8, status: *mut u32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        cdvdman_write_scmd_swap_dev5(0x2F, inbuf, 16, status as *mut u8, 1, 1)
+    }
+}
+
+/// `cdvdman_169_dragon2atapi` (XOSD).
+#[cfg(feature = "xosd")]
+#[allow(dead_code)] // library surface with no in-module caller (like upstream)
+#[inline(never)]
+fn cdvdman_169_dragon2atapi(outbuf: *mut u8, status: *mut u32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut rdata = [0u8; 9];
+        let mut efbits: u32 = 0;
+        if !(*d).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        if v_poll_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND {
+            return 0;
+        }
+        core::ptr::write_bytes(outbuf, 0, 16);
+        if *status != 0 {
+            v_set_event((*d).scmd_evfid, 1);
+            return 1;
+        }
+        let mut retval = 0;
+        let mut i = 0;
+        while i < 2 && rdata[0] == 0 {
+            let wdata = [(i * 8) as u8];
+            retval = 0;
+            while retval == 0 {
+                v_delay(2000);
+                retval = cdvdman_write_scmd_swap_dev5(
+                    0x30,
+                    wdata.as_ptr(),
+                    1,
+                    rdata.as_mut_ptr(),
+                    9,
+                    0,
+                );
+                core::ptr::copy_nonoverlapping(
+                    rdata.as_ptr().add(1),
+                    outbuf.add((i * 8) as usize),
+                    8,
+                );
+                *status = rdata[0] as u32;
+            }
+            i += 1;
+        }
+        retval
+    }
+}
+
+/// `sceCdXBSPowerCtl` (XOSD).
+#[cfg(feature = "xosd")]
+#[allow(dead_code)] // library surface with no in-module caller (like upstream)
+#[inline(never)]
+fn sceCdXBSPowerCtl(arg1: u8, arg2: u8, param: *mut u32, status: *mut u32) -> i32 {
+    unsafe {
+        let wdata = [arg1, arg2];
+        let mut rdata = [0u8; 2];
+        *param = 0;
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        let retval = set_prev_command(0x2C, wdata.as_ptr(), 2, rdata.as_mut_ptr(), 2, 1);
+        if retval == 0 {
+            return 0;
+        }
+        *status = rdata[0] as u32;
+        *param = rdata[1] as u32;
+        retval
+    }
+}
+
+/// `sceCdXDVRPReset` (XOSD).
+#[cfg(feature = "xosd")]
+#[allow(dead_code)] // library surface with no in-module caller (like upstream)
+#[inline(never)]
+fn sceCdXDVRPReset(arg1: u8, status: *mut u32) -> i32 {
+    unsafe {
+        let wdata = [arg1];
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        set_prev_command(0x33, wdata.as_ptr(), 1, status as *mut u8, 1, 1)
+    }
+}
+
+/// `cdvdman_scmd_sender_35` (XOSD; upstream guards it with
+/// `DEAD_CODE`).
+#[cfg(feature = "xosd")]
+#[allow(dead_code)]
+#[inline(never)]
+fn cdvdman_scmd_sender_35(param: *mut u32, status: *mut u32) -> i32 {
+    unsafe {
+        let mut rdata = [0u8; 2];
+        *param = 0;
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        let retval = set_prev_command(0x35, core::ptr::null(), 0, rdata.as_mut_ptr(), 2, 1);
+        if retval == 0 {
+            return 0;
+        }
+        *status = rdata[0] as u32;
+        *param = rdata[1] as u32;
+        retval
+    }
+}
+
 // --- OSD (DVD player) variant -----------------------------------
 //
 // CDVD_VARIANT_OSD functions, enabled with the `osd` cargo feature.
