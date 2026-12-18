@@ -31,8 +31,11 @@
 //!   SEGI descriptors are created as the SEGD fills (`extend_zones`),
 //!   and the attr add/delete and `PIOCALLOC`/`PIOCFREE` ioctls plus
 //!   `format` are implemented.
+//! Timestamps come from the RTC (`pfsGetTime` over cdvdman
+//! `sceCdReadClock`, same retry loop as upstream): inode creation,
+//! write-open close, directory updates and rename; `PIOCINVINODE`
+//! (OSD/XOSD) bumps the inode checksum and writes the block back.
 //! Deviations from upstream (documented, no silent change):
-//! `PIOCINVINODE` (OSD/XOSD checksum invalidation) is refused;
 //! journal replay at mount is
 //! done (upstream `pfsJournalRestore`: magic/checksum validated,
 //! logged blocks replayed and the journal reset) and
@@ -68,12 +71,13 @@
 extern crate panic_halt;
 
 use core::ffi::c_void;
-use prussia_iop_kernel::imports::{AddDrv, CreateSema, DelDrv, SignalSema, WaitSema};
+use prussia_iop_kernel::imports::{AddDrv, CreateSema, DelayThread, DelDrv, SignalSema, WaitSema};
 use prussia_iop_kernel::ioman::{
     IopDevice, IopDeviceOps, IopDeviceOpsX, IopFile, IoxDirent, IoxStat, IOP_DT_FS, IOP_DT_FSEXT,
 };
 use prussia_iop_kernel::sema::IopSema;
 use prussia_iop_rt::imports::{iomanX_close, iomanX_ioctl2, iomanX_open};
+use prussia_iop_rt::imports::{sceCdReadClock, CdClock};
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
 
 irx_id!("pfs_driver", 1, 2);
@@ -151,8 +155,9 @@ const PIOCATTRDEL: i32 = 0x7004;
 const PIOCATTRLOOKUP: i32 = 0x7005;
 /// ATTRREAD.
 const PIOCATTRREAD: i32 = 0x7006;
-/// INVINODE (OSD/XOSD flavor only).
-const PIOCINVINODE_SLOT: i32 = 0x7032;
+/// INVINODE (OSD/XOSD flavor only): bump the inode checksum so the
+/// on-disk copy is deliberately invalid.
+const PIOCINVINODE: i32 = 0x7032;
 
 /// errno values.
 const EPERM: i32 = 1;
@@ -451,6 +456,8 @@ struct Inner {
     lock_sema: i32,
     meta: AlignBuf,
     scratch: AlignBuf,
+    /// Last RTC value (`pfsGetTime`'s static buffer), PFS layout.
+    time: [u8; 8],
 }
 
 static mut DATA: Inner = Inner {
@@ -459,6 +466,7 @@ static mut DATA: Inner = Inner {
     lock_sema: -1,
     meta: AlignBuf([0; 8192]),
     scratch: AlignBuf([0; 8192]),
+    time: [7, 6, 5, 4, 3, 0xD0, 0x07, 0],
 };
 
 fn inner() -> *mut Inner {
@@ -1169,6 +1177,55 @@ fn write_inode(mnt: *mut Mount, bi: BlockInfo, ino: &Inode) -> Result<(), i32> {
     }
 }
 
+/// BCD to binary (`btoi` in `misc.c`).
+#[inline(always)]
+fn btoi(v: u8) -> u8 {
+    (v & 0x0F) + ((v >> 4) * 10)
+}
+
+/// `pfsGetTime` (`misc.c`): read the RTC through cdvdman, retrying while
+/// the drive reports it is not ready. Keeps the last value (initially
+/// 2000-01-01 07:06:05) when the clock cannot be read.
+#[inline(never)]
+fn pfs_get_time(tm: *mut u8) {
+    unsafe {
+        let d = inner();
+        let t = (*d).time.as_mut_ptr();
+        let mut cd = CdClock::default();
+        let mut i = 0;
+        while i < 20 {
+            let ret = sceCdReadClock(&mut cd);
+            if ret != 0 && cd.stat == 0 {
+                *t = btoi(cd.second);
+                *t.add(1) = btoi(cd.minute);
+                *t.add(2) = btoi(cd.hour);
+                *t.add(3) = btoi(cd.day);
+                *t.add(4) = btoi(cd.month & 0x7F);
+                let year = btoi(cd.year) as u16 + 2000;
+                *t.add(5) = year as u8;
+                *t.add(6) = (year >> 8) as u8;
+                *t.add(7) = 0;
+                break;
+            } else if cd.stat & 0x80 == 0 {
+                break;
+            }
+            DelayThread(100000);
+            i += 1;
+        }
+        core::ptr::copy_nonoverlapping(t, tm, 8);
+    }
+}
+
+/// `pfsInodeSetTime`: stamp mtime/ctime/atime with the current time.
+#[inline(never)]
+fn set_inode_time(ino: &mut Inode) {
+    let mut now = [0u8; 8];
+    pfs_get_time(now.as_mut_ptr());
+    ino.mtime = now;
+    ino.ctime = now;
+    ino.atime = now;
+}
+
 /// Bitmap chunk location (meta block -> sector), `pfsBitmapSetupInfo`
 /// plus the fixed main-partition offset.
 #[inline(never)]
@@ -1616,6 +1673,10 @@ fn inode_create(
             ino.data[1] = b;
             ino.number_blocks = ino.number_blocks.wrapping_add(b.count as u32);
         }
+        // pfsInodeFill: ctime = now, atime/mtime = ctime.
+        pfs_get_time(ino.ctime.as_mut_ptr());
+        ino.atime = ino.ctime;
+        ino.mtime = ino.ctime;
         write_inode(mnt, a, &ino)?;
         if is_dir {
             // pfsFillSelfAndParentDentries
@@ -1765,6 +1826,8 @@ fn dir_add_entry(
             }
             Err(e) => return Err(e),
         }
+        // pfsInodeSetTimeParent: touch the directory.
+        set_inode_time(&mut *dir);
         write_inode(mnt, dir_bi, &*dir)
     }
 }
@@ -2281,6 +2344,17 @@ extern "C" fn pfs_close(file: *mut IopFile) -> i32 {
         if slot.is_null() {
             return -EBADF;
         }
+        // pfsFioCloseFileSlot: a write-open stamps the inode on close.
+        if !(*slot).is_dir && (*file).mode & O_WRONLY != 0 {
+            let mnt = mount_at((*slot).mount_unit as i32);
+            if !mnt.is_null() && (*mnt).flags & MOUNT_RDONLY == 0 {
+                fs_lock();
+                let mut ino = (*slot).inode;
+                set_inode_time(&mut ino);
+                let _ = write_inode(mnt, (*slot).inode_bi, &ino);
+                fs_unlock();
+            }
+        }
         slot_clear(slot);
         (*file).privdata = core::ptr::null_mut();
     }
@@ -2774,7 +2848,7 @@ extern "C" fn pfs_ioctl2(
             return -EISDIR;
         }
         if (*file).mode & O_WRONLY == 0
-            && !(cmd == PIOCATTRLOOKUP || cmd == PIOCATTRREAD || cmd == PIOCINVINODE_SLOT)
+            && !(cmd == PIOCATTRLOOKUP || cmd == PIOCATTRREAD || cmd == PIOCINVINODE)
         {
             return -EACCES;
         }
@@ -2927,13 +3001,29 @@ extern "C" fn pfs_ioctl2(
                     attr_delete(mnt, (*slot).inode_bi, argp as *const u8)
                 }
             }
-            // PIOCINVINODE (PFS_IOCTL2_INC_CHECKSUM, OSD/XOSD
-            // only): upstream bumps the inode checksum (deliberately
-            // invalidating it) and writes the inode back. Not ported:
-            // write_inode always stores a valid checksum, so the
-            // invalidation is refused instead of silently ignored.
+            // PIOCINVINODE (PFS_IOCTL2_INC_CHECKSUM, OSD/XOSD only):
+            // bump the inode checksum (deliberately invalidating it)
+            // and write the block back.
             #[cfg(feature = "osd")]
-            PIOCINVINODE => -EACCES,
+            PIOCINVINODE => {
+                let bi = (*slot).inode_bi;
+                let sector = (bi.number as u64) * ((*mnt).zsec as u64);
+                if sector > u32::MAX as u64 {
+                    -EIO
+                } else {
+                    let p = (*d).meta.0.as_mut_ptr();
+                    match xfer_read(mnt, bi.subpart as u32, sector as u32, p, 2) {
+                        Err(e) => e,
+                        Ok(()) => {
+                            wd32(p, rd32(p).wrapping_add(1));
+                            match xfer_write(mnt, bi.subpart as u32, sector as u32, p, 2) {
+                                Ok(()) => 0,
+                                Err(e) => e,
+                            }
+                        }
+                    }
+                }
+            }
             _ => -EINVAL,
         };
         fs_unlock();
@@ -3053,6 +3143,9 @@ fn rename_impl(mnt: *mut Mount, old: *const u8, new_: *const u8) -> i32 {
             if let Err(e) = dir_remove_entry(mnt, &mut pnew, pnew_bi, n2.as_ptr(), l2) {
                 return e;
             }
+        }
+        if !same {
+            set_inode_time(&mut pold);
         }
         if let Err(e) = dir_remove_entry(mnt, &mut pold, pold_bi, n1.as_ptr(), l1) {
             return e;

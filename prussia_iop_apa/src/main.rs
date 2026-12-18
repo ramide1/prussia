@@ -63,7 +63,7 @@ extern crate panic_halt;
 
 use core::ffi::c_void;
 use prussia_iop_kernel::imports::{
-    AddDrv, CreateSema, DelDrv, SignalSema, WaitSema,
+    AddDrv, CreateSema, DelayThread, DelDrv, SignalSema, WaitSema,
 };
 use prussia_iop_kernel::ioman::{
     IopDevice, IopDeviceOps, IopDeviceOpsX, IopFile, IoxDirent, IoxStat, IOP_DT_BLOCK,
@@ -74,6 +74,7 @@ use prussia_iop_kernel::sema::IopSema;
 use prussia_iop_rt::imports::{bdm_connect_fs, BlockDevice, FileSystem};
 #[cfg(feature = "atad")]
 use prussia_iop_rt::imports::{sceAtaDmaTransfer, sceAtaFlushCache, sceAtaInit};
+use prussia_iop_rt::imports::{sceCdReadClock, CdClock};
 /// Mirror of upstream `ata_devinfo_t` (atad.h) — the rt import
 /// table returns it opaque, consumers mirror the layout.
 #[cfg(feature = "atad")]
@@ -163,6 +164,12 @@ const H_TYPE: usize = 72;
 const H_FLAGS: usize = 74;
 /// NSUB offset.
 const H_NSUB: usize = 76;
+/// CREATED offset.
+const H_CREATED: usize = 80;
+/// MAIN offset.
+const H_MAIN: usize = 88;
+/// NUMBER offset.
+const H_NUMBER: usize = 92;
 /// MODVER offset.
 const H_MODVER: usize = 96;
 /// MBR payload offset.
@@ -192,6 +199,9 @@ const EACCES: i32 = 13;
 const EBUSY: i32 = 16;
 /// EEXIST.
 const EEXIST: i32 = 17;
+
+/// EFBIG.
+const EFBIG: i32 = 27;
 /// EINVAL.
 const EINVAL: i32 = 22;
 /// EMFILE.
@@ -235,6 +245,8 @@ const HDIOC_SMARTSTAT: i32 = 0x4809;
 const HDIOC_FREESECTOR: i32 = 0x480A;
 /// IDLEIMM.
 const HDIOC_IDLEIMM: i32 = 0x480B;
+/// GETTIME (`apa_ps2time_t`).
+const HDIOC_GETTIME: i32 = 0x6832;
 /// SETOSDMBR (`hddSetOsdMBR_t`).
 const HDIOC_SETOSDMBR: i32 = 0x6833;
 /// GETSECTORERROR.
@@ -332,6 +344,8 @@ struct Inner {
     hdr2: AlignBuf,
     hdr3: AlignBuf,
     journal: AlignBuf,
+    /// Last RTC value (`apaGetTime`'s static buffer): year 2000 fallback.
+    time: [u8; 8],
 }
 
 static mut DATA: Inner = Inner {
@@ -342,6 +356,7 @@ static mut DATA: Inner = Inner {
     hdr2: AlignBuf([0; 1024]),
     hdr3: AlignBuf([0; 1024]),
     journal: AlignBuf([0; 1024]),
+    time: [0, 7, 6, 5, 4, 3, 0xD0, 0x07],
 };
 
 fn inner() -> *mut Inner {
@@ -576,6 +591,44 @@ fn header_write(vol: *const Vol, lba: u32, hdr: *const u8) -> bool {
     vol_write_sectors(vol, lba as u64, hdr, 2) == 2
 }
 
+/// BCD to binary (`btoi` in `misc.c`).
+#[inline(always)]
+fn btoi(v: u8) -> u8 {
+    (v & 0x0F) + ((v >> 4) * 10)
+}
+
+/// `apaGetTime` (`misc.c`): read the RTC through cdvdman, retrying while
+/// the drive reports it is not ready. Keeps the last value (initially
+/// 2000-01-01 07:06:05) when the clock cannot be read.
+#[inline(never)]
+fn apa_get_time(tm: *mut u8) {
+    unsafe {
+        let d = inner();
+        let t = (*d).time.as_mut_ptr();
+        let mut cd = CdClock::default();
+        let mut i = 0;
+        while i < 20 {
+            let ret = sceCdReadClock(&mut cd);
+            if ret != 0 && cd.stat == 0 {
+                *t.add(1) = btoi(cd.second);
+                *t.add(2) = btoi(cd.minute);
+                *t.add(3) = btoi(cd.hour);
+                *t.add(4) = btoi(cd.day);
+                *t.add(5) = btoi(cd.month & 0x7F);
+                let year = btoi(cd.year) as u16 + 2000;
+                *t.add(6) = year as u8;
+                *t.add(7) = (year >> 8) as u8;
+                break;
+            } else if cd.stat & 0x80 == 0 {
+                break;
+            }
+            DelayThread(100000);
+            i += 1;
+        }
+        core::ptr::copy_nonoverlapping(t, tm, 8);
+    }
+}
+
 /// Parsed fields of one APA header (offsets per `apa_header_t`).
 #[derive(Clone, Copy)]
 struct HdrInfo {
@@ -780,6 +833,7 @@ fn make_empty(buf: *mut u8) {
         let prev = rd32(buf.add(H_PREV));
         let length = rd32(buf.add(H_LENGTH));
         header_set_empty(buf, start, next, prev, length);
+        apa_get_time(buf.add(H_CREATED));
     }
 }
 
@@ -987,6 +1041,8 @@ fn fill_partition_header(
     length: u32,
     ptype: u16,
     flags: u16,
+    main_start: u32,
+    number: u32,
 ) {
     unsafe {
         core::ptr::write_bytes(buf, 0, APA_HDR_BYTES);
@@ -1003,7 +1059,12 @@ fn fill_partition_header(
             *buf.add(H_ID + i) = *id.add(i);
             i += 1;
         }
+        if flags & APA_FLAG_SUB != 0 {
+            wd32(buf.add(H_MAIN), main_start);
+            wd32(buf.add(H_NUMBER), number);
+        }
         // rpwd/fpwd stay zero: passwords are not handled (crate docs).
+        apa_get_time(buf.add(H_CREATED));
     }
 }
 
@@ -1033,10 +1094,37 @@ fn write_partition_links(vol: *const Vol, this: *mut u8, nxt: *mut u8, new: *mut
 /// the header at `sector`, aligning the start and splitting off empty
 /// blocks when needed. Returns the new partition start or an errno.
 #[inline(never)]
-fn hdd_add_partition_here(vol: *mut Vol, id: *const u8, size: u32, sector: u32) -> i32 {
+fn hdd_add_partition_here(
+    vol: *mut Vol,
+    id: *const u8,
+    size: u32,
+    sector: u32,
+    ptype: u16,
+    flags: u16,
+    main_start: u32,
+    number: u32,
+    empty_blocks: *const u32,
+) -> i32 {
     unsafe {
         if size == 0 {
             return -EINVAL;
+        }
+        // Reuse a suitable empty block when one was recorded.
+        let mut e = 0usize;
+        while e < 32 {
+            if (1u32 << e) >= size && *empty_blocks.add(e) != 0 {
+                return insert_partition(
+                    vol,
+                    id,
+                    size,
+                    *empty_blocks.add(e),
+                    ptype,
+                    flags,
+                    main_start,
+                    number,
+                );
+            }
+            e += 1;
         }
         let d = inner();
         let this = (*d).hdr.0.as_mut_ptr();
@@ -1066,6 +1154,7 @@ fn hdd_add_partition_here(vol: *mut Vol, id: *const u8, size: u32, sector: u32) 
             while minsize < temp_size {
                 if part_end % temp_size == 0 {
                     header_set_empty(new, part_end, 0, rd32(this.add(H_START)), temp_size);
+                    apa_get_time(new.add(H_CREATED));
                     wd32(this.add(H_NEXT), part_end);
                     wd32(nxt.add(H_PREV), part_end);
                     if !write_partition_links(vol, this, nxt, new) {
@@ -1078,13 +1167,87 @@ fn hdd_add_partition_here(vol: *mut Vol, id: *const u8, size: u32, sector: u32) 
                 temp_size >>= 1;
             }
         }
-        fill_partition_header(new, id, part_end, 0, rd32(this.add(H_START)), size, APA_TYPE_PFS, 0);
+        fill_partition_header(
+            new,
+            id,
+            part_end,
+            0,
+            rd32(this.add(H_START)),
+            size,
+            ptype,
+            flags,
+            main_start,
+            number,
+        );
         wd32(this.add(H_NEXT), part_end);
         wd32(nxt.add(H_PREV), part_end);
         if !write_partition_links(vol, this, nxt, new) {
             return -EIO;
         }
         part_end as i32
+    }
+}
+
+/// `apaInsertPartition`: place a partition inside an existing empty
+/// block, halving it until the size matches. Returns the new start or
+/// an errno.
+#[inline(never)]
+fn insert_partition(
+    vol: *mut Vol,
+    id: *const u8,
+    size: u32,
+    sector: u32,
+    ptype: u16,
+    flags: u16,
+    main_start: u32,
+    number: u32,
+) -> i32 {
+    unsafe {
+        let d = inner();
+        let this = (*d).hdr.0.as_mut_ptr();
+        let nxt = (*d).hdr2.0.as_mut_ptr();
+        let empty = (*d).hdr3.0.as_mut_ptr();
+        if !read_header(vol, sector, this) {
+            return -EIO;
+        }
+        while rd32(this.add(H_LENGTH)) != size {
+            let next_lba = rd32(this.add(H_NEXT));
+            if !read_header(vol, next_lba, nxt) {
+                return -EIO;
+            }
+            let half = rd32(this.add(H_LENGTH)) >> 1;
+            wd32(this.add(H_LENGTH), half);
+            header_set_empty(
+                empty,
+                rd32(this.add(H_START)) + half,
+                next_lba,
+                rd32(this.add(H_START)),
+                half,
+            );
+            apa_get_time(empty.add(H_CREATED));
+            wd32(this.add(H_NEXT), rd32(this.add(H_START)) + half);
+            wd32(nxt.add(H_PREV), rd32(this.add(H_START)) + half);
+            if !write_partition_links(vol, this, nxt, empty) {
+                return -EIO;
+            }
+        }
+        fill_partition_header(
+            this,
+            id,
+            rd32(this.add(H_START)),
+            rd32(this.add(H_NEXT)),
+            rd32(this.add(H_PREV)),
+            size,
+            ptype,
+            flags,
+            main_start,
+            number,
+        );
+        let start = rd32(this.add(H_START));
+        if !journal_write1(vol, start, this) {
+            return -EIO;
+        }
+        start as i32
     }
 }
 
@@ -1133,7 +1296,8 @@ fn hdd_format(vol: *mut Vol) -> i32 {
             core::ptr::copy_nonoverlapping(magic, buf.add(H_MBR), 32);
             wd32(buf.add(H_MBR + 32), APA_MBR_VERSION);
             wd32(buf.add(H_MBR + 36), 0);
-            // created times stay zero (no clock import; crate docs).
+            apa_get_time(buf.add(H_CREATED));
+            apa_get_time(buf.add(H_MBR + 40));
             #[cfg(feature = "gpt")]
             {
                 // protective MBR (apa_header_t.mbr.protective_mbr)
@@ -1170,7 +1334,18 @@ fn hdd_format(vol: *mut Vol) -> i32 {
                 return -ENOENT;
             }
             let common = b"__common\0";
-            let r = hdd_add_partition_here(vol, common.as_ptr(), APA_FORMAT_PART_SIZE, info.start);
+            let empty = [0u32; 32];
+            let r = hdd_add_partition_here(
+                vol,
+                common.as_ptr(),
+                APA_FORMAT_PART_SIZE,
+                info.start,
+                APA_TYPE_PFS,
+                0,
+                0,
+                0,
+                empty.as_ptr(),
+            );
             if r < 0 {
                 return r;
             }
@@ -1185,11 +1360,22 @@ fn hdd_format(vol: *mut Vol) -> i32 {
                 b"__common\0".as_ptr(),
             ];
             let names_ptr = names.as_ptr();
+            let empty = [0u32; 32];
             let mut size = APA_FORMAT_PART_SIZE;
             let mut sector = 0u32;
             let mut k = 0;
             while k < 4 {
-                let r = hdd_add_partition_here(vol, *names_ptr.add(k), size, sector);
+                let r = hdd_add_partition_here(
+                    vol,
+                    *names_ptr.add(k),
+                    size,
+                    sector,
+                    APA_TYPE_PFS,
+                    0,
+                    0,
+                    0,
+                    empty.as_ptr(),
+                );
                 if r < 0 {
                     return r;
                 }
@@ -1265,6 +1451,250 @@ fn hdd_remove(vol: *mut Vol, id: &[u8; APA_IDMAX]) -> i32 {
         } else {
             rv
         }
+    }
+}
+
+/// `apaAddEmptyBlock`: remember the first empty block of each power-of-two
+/// length.
+#[inline(always)]
+fn add_empty_block(header: *const u8, empty: *mut u32) {
+    unsafe {
+        if rd16(header.add(H_TYPE)) != APA_TYPE_FREE {
+            return;
+        }
+        let len = rd32(header.add(H_LENGTH));
+        let mut i = 0usize;
+        while i < 32 {
+            if len == (1u32 << i) {
+                if *empty.add(i) == APA_TYPE_FREE as u32 {
+                    *empty.add(i) = rd32(header.add(H_START));
+                }
+                return;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Walk the header chain from the MBR collecting empty blocks
+/// (`apaAddEmptyBlock` + `apaGetNextHeader`'s `prev` repair). Returns the
+/// last header lba, or `u32::MAX` on a read error.
+#[inline(never)]
+fn walk_empty_blocks(vol: *mut Vol, empty: *mut u32) -> u32 {
+    unsafe {
+        let d = inner();
+        let buf = (*d).hdr.0.as_mut_ptr();
+        let buf2 = (*d).hdr2.0.as_mut_ptr();
+        let mut cur = APA_SECTOR_MBR;
+        let mut guard = 0u32;
+        if !read_header(vol, cur, buf) {
+            return u32::MAX;
+        }
+        loop {
+            add_empty_block(buf, empty);
+            let next = rd32(buf.add(H_NEXT));
+            if next == 0 {
+                return cur;
+            }
+            if !read_header(vol, next, buf2) {
+                return u32::MAX;
+            }
+            if rd32(buf2.add(H_PREV)) != cur {
+                wd32(buf2.add(H_PREV), cur);
+                if !journal_write1(vol, next, buf2) {
+                    return u32::MAX;
+                }
+            }
+            core::ptr::copy_nonoverlapping(buf2, buf, APA_HDR_BYTES);
+            cur = next;
+            guard += 1;
+            if guard > 300 {
+                return u32::MAX;
+            }
+        }
+    }
+}
+
+/// NUL-terminated string equality.
+#[inline(never)]
+fn cstr_eq(a: *const u8, b: *const u8) -> bool {
+    unsafe {
+        let mut i = 0usize;
+        loop {
+            let x = *a.add(i);
+            let y = *b.add(i);
+            if x != y || x == 0 {
+                return x == y;
+            }
+            i += 1;
+        }
+    }
+}
+
+/// Match `name` against a size table and return `base << index` sectors.
+#[inline(never)]
+fn lookup_size(name: *const u8, names: *const *const u8, n: usize, base: u32) -> i32 {
+    unsafe {
+        let mut i = 0usize;
+        while i < n {
+            if cstr_eq(name, *names.add(i)) {
+                return (base << i) as i32;
+            }
+            i += 1;
+        }
+    }
+    -EINVAL
+}
+
+/// `fioPartitionSizeLookUp`: "128M".."32G" (the POSIX flavor uses the
+/// 8MB-based 13-entry table).
+#[inline(never)]
+fn partition_size_lookup(name: *const u8) -> i32 {
+    #[cfg(feature = "posix")]
+    {
+        let names: [*const u8; 13] = [
+            b"8M\0".as_ptr(),
+            b"16M\0".as_ptr(),
+            b"32M\0".as_ptr(),
+            b"64M\0".as_ptr(),
+            b"128M\0".as_ptr(),
+            b"256M\0".as_ptr(),
+            b"512M\0".as_ptr(),
+            b"1G\0".as_ptr(),
+            b"2G\0".as_ptr(),
+            b"4G\0".as_ptr(),
+            b"8G\0".as_ptr(),
+            b"16G\0".as_ptr(),
+            b"32G\0".as_ptr(),
+        ];
+        lookup_size(name, names.as_ptr(), 13, 2 * 8 * 1024)
+    }
+    #[cfg(not(feature = "posix"))]
+    {
+        let names: [*const u8; 9] = [
+            b"128M\0".as_ptr(),
+            b"256M\0".as_ptr(),
+            b"512M\0".as_ptr(),
+            b"1G\0".as_ptr(),
+            b"2G\0".as_ptr(),
+            b"4G\0".as_ptr(),
+            b"8G\0".as_ptr(),
+            b"16G\0".as_ptr(),
+            b"32G\0".as_ptr(),
+        ];
+        lookup_size(name, names.as_ptr(), 9, 2 * 128 * 1024)
+    }
+}
+
+/// `ioctl2AddSub`: append a sub-partition to the open partition.
+#[inline(never)]
+fn add_sub(file: *mut IopFile, size_name: *const u8) -> i32 {
+    unsafe {
+        let slot = slot_of(file);
+        if slot.is_null() {
+            return -ENOENT;
+        }
+        if (*file).mode & O_WRONLY == 0 {
+            return -EACCES;
+        }
+        if (*slot).nsub as usize >= APA_MAXSUB {
+            return -EFBIG;
+        }
+        let size = partition_size_lookup(size_name);
+        if size < 0 {
+            return size;
+        }
+        let size = size as u32;
+        let vol = vol_at((*slot).unit as i32);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        if (*vol).part_max < size {
+            return -EINVAL;
+        }
+        let mut empty = [0u32; 32];
+        let sector = walk_empty_blocks(vol, empty.as_mut_ptr());
+        if sector == u32::MAX {
+            return -EIO;
+        }
+        let main_start = (*slot).parts_start[0];
+        let number = (*slot).nsub as u32 + 1;
+        let zero_id = [0u8; APA_IDMAX];
+        let r = hdd_add_partition_here(
+            vol,
+            zero_id.as_ptr(),
+            size,
+            sector,
+            (*slot).ptype,
+            APA_FLAG_SUB,
+            main_start,
+            number,
+            empty.as_ptr(),
+        );
+        if r < 0 {
+            return r;
+        }
+        let new_start = r as u32;
+        let d = inner();
+        let main = (*d).hdr.0.as_mut_ptr();
+        if !read_header(vol, main_start, main) {
+            return -EIO;
+        }
+        let idx = rd32(main.add(H_NSUB)) as usize;
+        if idx >= APA_MAXSUB {
+            return -EFBIG;
+        }
+        wd32(main.add(H_SUBS + idx * 8), new_start);
+        wd32(main.add(H_SUBS + idx * 8 + 4), size);
+        wd32(main.add(H_NSUB), idx as u32 + 1);
+        if !journal_write1(vol, main_start, main) {
+            return -EIO;
+        }
+        let sidx = (*slot).nsub as usize + 1;
+        (*slot).nsub += 1;
+        if sidx <= APA_MAXSUB {
+            (*slot).parts_start[sidx] = new_start;
+            (*slot).parts_len[sidx] = size;
+        }
+        0
+    }
+}
+
+/// `ioctl2DeleteLastSub`: remove the last sub-partition.
+#[inline(never)]
+fn del_sub(file: *mut IopFile) -> i32 {
+    unsafe {
+        let slot = slot_of(file);
+        if slot.is_null() {
+            return -ENOENT;
+        }
+        if (*file).mode & O_WRONLY == 0 {
+            return -EACCES;
+        }
+        if (*slot).nsub == 0 {
+            return -ENOENT;
+        }
+        let vol = vol_at((*slot).unit as i32);
+        if vol.is_null() {
+            return -ENODEV;
+        }
+        let d = inner();
+        let main = (*d).hdr.0.as_mut_ptr();
+        let main_start = (*slot).parts_start[0];
+        if !read_header(vol, main_start, main) {
+            return -EIO;
+        }
+        let nsub = rd32(main.add(H_NSUB));
+        if nsub == 0 {
+            return -ENOENT;
+        }
+        let sub_start = rd32(main.add(H_SUBS + (nsub as usize - 1) * 8));
+        wd32(main.add(H_NSUB), nsub - 1);
+        (*slot).nsub -= 1;
+        if !journal_write1(vol, main_start, main) {
+            return -EIO;
+        }
+        apa_delete(vol, sub_start)
     }
 }
 
@@ -2047,6 +2477,14 @@ extern "C" fn apa_devctl(
                     rv
                 }
             }
+            HDIOC_GETTIME => {
+                if _buf.is_null() {
+                    -EINVAL
+                } else {
+                    apa_get_time(_buf as *mut u8);
+                    0
+                }
+            }
             HDIOC_SETOSDMBR => {
                 if vol.is_null() {
                     -ENODEV
@@ -2069,6 +2507,14 @@ extern "C" fn apa_ioctl2(
     _buflen: u32,
 ) -> i32 {
     unsafe {
+        if is_bhdd(file) {
+            match cmd {
+                HIOCADDSUB | HIOCDELSUB | HIOCFLUSH | HIOCSETPARTERROR | HIOCGETPARTERROR => {
+                    return -EACCES;
+                }
+                _ => {}
+            }
+        }
         let slot = slot_of(file);
         match cmd {
             HIOCGETSIZE => {
@@ -2088,16 +2534,14 @@ extern "C" fn apa_ioctl2(
                 (*slot).nsub as i32
             }
             HIOCFLUSH => {
-                let vol = vol_at((*slot).unit as i32);
-                if slot.is_null() || vol.is_null() {
+                if slot.is_null() {
                     return -ENXIO;
                 }
-                #[cfg(feature = "bdm")]
-                {
-                    if let Some(f) = (*(*vol).bd).flush {
-                        f((*vol).bd);
-                    }
+                let vol = vol_at((*slot).unit as i32);
+                if vol.is_null() {
+                    return -ENXIO;
                 }
+                vol_flush(vol);
                 0
             }
             HIOCTRANSFER => {
@@ -2143,7 +2587,20 @@ extern "C" fn apa_ioctl2(
                 }
                 0
             }
-            HIOCADDSUB | HIOCDELSUB => -EPERM,
+            HIOCADDSUB => {
+                if slot.is_null() || argp.is_null() {
+                    -ENXIO
+                } else {
+                    add_sub(file, argp as *const u8)
+                }
+            }
+            HIOCDELSUB => {
+                if slot.is_null() {
+                    -ENXIO
+                } else {
+                    del_sub(file)
+                }
+            }
             HIOCSETPARTERROR => {
                 let vol = vol_at((*file).unit);
                 if vol.is_null() {
@@ -2311,6 +2768,7 @@ extern "C" fn apa_rename(file: *mut IopFile, old: *const u8, new_: *const u8) ->
         }
         core::ptr::write_bytes(hdr.add(16), 0, APA_IDMAX);
         core::ptr::copy_nonoverlapping(new_id.as_ptr(), hdr.add(16), APA_IDMAX - 1);
+        apa_get_time(hdr.add(H_CREATED));
         if !journal_stage(vol, info.start, hdr) || !journal_commit(vol) {
             fs_unlock();
             return -EIO;

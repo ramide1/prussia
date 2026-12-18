@@ -1,5 +1,6 @@
-//! Rust PFS IOP sample: load `filexio-rs.irx`, `bdm-rs.irx`,
-//! `apa-rs.irx`, then `pfs-rs.irx` (PFS filesystem over APA
+//! Rust PFS IOP sample: load `filexio-rs.irx`, `cdvdman-rs.irx`
+//! (the clock source for APA/PFS timestamps), `bdm-rs.irx`, `apa-rs.irx`,
+//! then `pfs-rs.irx` (PFS filesystem over APA
 //! partitions), then drive the EE filexio client against
 //! `pfs0:` (PDIOC_ZONEFREE devctl). No mounted partition is
 //! present in this environment, so the devctl fails with a
@@ -27,6 +28,7 @@ fn main() -> ! {
 
     for (tag, bytes) in [
         ("filexio", include_bytes!("../../assets/filexio-rs.irx").as_slice()),
+        ("cdvdman", include_bytes!("../../assets/cdvdman-rs.irx").as_slice()),
         ("bdm", include_bytes!("../../assets/bdm-rs.irx").as_slice()),
         ("apa", include_bytes!("../../assets/apa-rs.irx").as_slice()),
         ("pfs", include_bytes!("../../assets/pfs-rs.irx").as_slice()),

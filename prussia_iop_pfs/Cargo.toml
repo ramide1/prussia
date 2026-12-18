@@ -14,11 +14,11 @@ name = "prussia_iop_pfs"
 version = "0.1.0"
 authors = ["Dan Ravensloft <dan.ravensloft@gmail.com>"]
 edition = "2018"
-description = "Rust IOP pfs (PFS filesystem over APA partitions, read-only)"
+description = "Rust IOP pfs (PFS filesystem over APA partitions)"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-prussia_iop_rt = { path = "../prussia_iop_rt" }
+prussia_iop_rt = { path = "../prussia_iop_rt", features = ["cdvdman-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
 panic-halt = "0.2"
 
