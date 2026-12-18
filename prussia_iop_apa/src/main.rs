@@ -41,10 +41,8 @@
 //!   written through the in-memory APA journal
 //!   (`apaJournalWrite`/`Flush`/`Reset`).
 //! Deviations from upstream (all documented behavior changes,
-//! no silent divergences): partition passwords are neither
-//! checked nor written (upstream would `-EACCES` on mismatch);
-//! journal replay at connect is replaced by validation-only (no
-//! writes to replay).
+//! no silent divergences): journal replay at connect is replaced
+//! by validation-only (no writes to replay).
 //!
 //! Build (from this directory): `cargo build --release`, then
 //! `srxfixup --irx1 --rb --allow-zero-text -e _start -o
@@ -68,10 +66,11 @@ use prussia_iop_kernel::ioman::{
     IOP_DT_FSEXT,
 };
 use prussia_iop_kernel::sema::IopSema;
+use prussia_iop_libapa::apa_encrypt_password;
 #[cfg(feature = "bdm")]
 use prussia_iop_rt::imports::{bdm_connect_fs, BlockDevice, FileSystem};
 #[cfg(feature = "atad")]
-use prussia_iop_rt::imports::{sceAtaDmaTransfer, sceAtaFlushCache, sceAtaInit};
+use prussia_iop_rt::imports::{sceAtaDmaTransfer, sceAtaFlushCache, sceAtaInit, sceAtaSmartSaveAttr};
 use prussia_iop_rt::imports::{sceCdReadClock, CdClock};
 /// Mirror of upstream `ata_devinfo_t` (atad.h) — the rt import
 /// table returns it opaque, consumers mirror the layout.
@@ -176,6 +175,9 @@ const H_MBR: usize = 256;
 const H_SUBS: usize = 512;
 /// APA_IDMAX.
 const APA_IDMAX: usize = 32;
+
+/// APA_PASSMAX.
+const APA_PASSMAX: usize = 8;
 /// APA_MAXSUB.
 const APA_MAXSUB: usize = 64;
 /// APA_FLAG_SUB.
@@ -1286,6 +1288,14 @@ fn hdd_format(vol: *mut Vol) -> i32 {
             wd16(buf.add(H_TYPE), APA_TYPE_MBR);
             let id = b"__mbr\0";
             copy_id(buf.add(H_ID), id.as_ptr());
+            // APA_FORMAT_LOCK_MBR: the OSD/POSIX flavors lock the MBR
+            // with the official "sce_mbr" passwords.
+            #[cfg(any(feature = "posix", feature = "osd"))]
+            {
+                let mbr_pw = *b"sce_mbr\0";
+                apa_encrypt_password(buf.add(H_ID), buf.add(48), mbr_pw.as_ptr());
+                apa_encrypt_password(buf.add(H_ID), buf.add(56), mbr_pw.as_ptr());
+            }
             let magic = core::hint::black_box(APA_MBR_MAGIC.as_ptr());
             core::ptr::copy_nonoverlapping(magic, buf.add(H_MBR), 32);
             wd32(buf.add(H_MBR + 32), APA_MBR_VERSION);
@@ -1387,7 +1397,7 @@ fn hdd_format(vol: *mut Vol) -> i32 {
 
 /// `hddRemove`: delete a partition (and its sub-partitions).
 #[inline(never)]
-fn hdd_remove(vol: *mut Vol, id: &[u8; APA_IDMAX]) -> i32 {
+fn hdd_remove(vol: *mut Vol, id: &[u8; APA_IDMAX], fpwd: *const u8) -> i32 {
     unsafe {
         let d = inner();
         let unit = (*vol).unit;
@@ -1409,7 +1419,9 @@ fn hdd_remove(vol: *mut Vol, id: &[u8; APA_IDMAX]) -> i32 {
         if !find_main_partition(vol, id, &mut info) {
             return -ENOENT;
         }
-        // Password check omitted (crate docs).
+        if apa_pass_cmp((*d).hdr.0.as_ptr().add(48), fpwd) != 0 {
+            return -EACCES;
+        }
         let main_start = info.start;
         let nsub = info.nsub as u32;
         let buf = (*d).hdr.0.as_mut_ptr();
@@ -2005,8 +2017,115 @@ fn parse_fs_type(name: *const u8) -> Option<u16> {
     None
 }
 
+/// Parsed open name (`apa_params_t` subset, `fioGetInput`).
+struct NameParams {
+    id: [u8; APA_IDMAX],
+    fpwd: [u8; APA_PASSMAX],
+    rpwd: [u8; APA_PASSMAX],
+    size: u32,
+    ptype: u16,
+}
+
+const NAME_EMPTY: NameParams = NameParams {
+    id: [0; APA_IDMAX],
+    fpwd: [0; APA_PASSMAX],
+    rpwd: [0; APA_PASSMAX],
+    size: 0,
+    ptype: 0,
+};
+
+/// Parse `id[,fpwd[,rpwd[,size[,fstype]]]]` (`fioGetInput`). Passwords are
+/// DES-encrypted with the id; empty password fields stay zero.
+#[inline(never)]
+fn parse_name(name: *const u8, out: *mut NameParams) -> i32 {
+    unsafe {
+        core::ptr::write_bytes(out as *mut u8, 0, core::mem::size_of::<NameParams>());
+        if parse_id(name, (*out).id.as_mut_ptr()) < 0 {
+            return -EINVAL;
+        }
+        let mut p = name;
+        while *p == b'/' || *p == b'\\' {
+            p = p.add(1);
+        }
+        while *p != 0 && *p != b',' {
+            p = p.add(1);
+        }
+        let mut tok = [0u8; 32];
+        if *p != 0 {
+            p = p.add(1);
+            // fpwd
+            core::ptr::write_bytes(tok.as_mut_ptr(), 0, 32);
+            if !next_field(&mut p, tok.as_mut_ptr(), APA_PASSMAX + 1) {
+                return -EINVAL;
+            }
+            core::ptr::copy_nonoverlapping(tok.as_ptr(), (*out).fpwd.as_mut_ptr(), APA_PASSMAX);
+            if (*out).fpwd[0] != 0 {
+                apa_encrypt_password((*out).id.as_ptr(), (*out).fpwd.as_mut_ptr(), (*out).fpwd.as_ptr());
+            }
+            if *p != 0 {
+                // rpwd
+                core::ptr::write_bytes(tok.as_mut_ptr(), 0, 32);
+                if !next_field(&mut p, tok.as_mut_ptr(), APA_PASSMAX + 1) {
+                    return -EINVAL;
+                }
+                core::ptr::copy_nonoverlapping(tok.as_ptr(), (*out).rpwd.as_mut_ptr(), APA_PASSMAX);
+                if (*out).rpwd[0] != 0 {
+                    apa_encrypt_password((*out).id.as_ptr(), (*out).rpwd.as_mut_ptr(), (*out).rpwd.as_ptr());
+                }
+                if *p != 0 {
+                    // size
+                    core::ptr::write_bytes(tok.as_mut_ptr(), 0, 32);
+                    if !next_field(&mut p, tok.as_mut_ptr(), 32) {
+                        return -EINVAL;
+                    }
+                    let sz = partition_size_lookup(tok.as_ptr());
+                    if sz < 0 {
+                        return sz;
+                    }
+                    (*out).size = sz as u32;
+                    if *p != 0 {
+                        // fstype
+                        core::ptr::write_bytes(tok.as_mut_ptr(), 0, 32);
+                        if !next_field(&mut p, tok.as_mut_ptr(), 32) {
+                            return -EINVAL;
+                        }
+                        match parse_fs_type(tok.as_ptr()) {
+                            Some(t) => (*out).ptype = t,
+                            None => return -EINVAL,
+                        }
+                    }
+                }
+            }
+        }
+        0
+    }
+}
+
+/// `apaPassCmp`: compare two 8-byte encrypted passwords. The OSD/POSIX
+/// flavors are built without `APA_ENABLE_PASSWORDS` upstream, so there it
+/// always passes.
+#[inline(never)]
+fn apa_pass_cmp(pw1: *const u8, pw2: *const u8) -> i32 {
+    #[cfg(any(feature = "posix", feature = "osd"))]
+    {
+        let _ = (pw1, pw2);
+        0
+    }
+    #[cfg(not(any(feature = "posix", feature = "osd")))]
+    unsafe {
+        let mut i = 0;
+        while i < APA_PASSMAX {
+            if *pw1.add(i) != *pw2.add(i) {
+                return -EACCES;
+            }
+            i += 1;
+        }
+        0
+    }
+}
+
 /// `hddOpen`: open (or create) a main partition by id. The name syntax is
-/// `id[,fpwd[,rpwd[,size[,fstype]]]]`; passwords are parsed but ignored.
+/// `id[,fpwd[,rpwd[,size[,fstype]]]]`.
 fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i32 {
     unsafe {
         let unit = (*file).unit;
@@ -2019,71 +2138,19 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
         }
         let d = inner();
         fs_lock();
-        let mut id32 = [0u8; APA_IDMAX];
+        let mut np = NAME_EMPTY;
         let mut slot: *mut Slot = core::ptr::null_mut();
-        let mut size = 0u32;
-        let mut ptype = 0u16;
         if !is_dir {
-            if parse_id(name, id32.as_mut_ptr()) < 0 {
+            let r = parse_name(name, &mut np);
+            if r < 0 {
                 fs_unlock();
-                return -EINVAL;
-            }
-            // Split the optional fields after the id.
-            let mut p = name;
-            while *p == b'/' || *p == b'\\' {
-                p = p.add(1);
-            }
-            while *p != 0 && *p != b',' {
-                p = p.add(1);
-            }
-            if *p == b',' {
-                p = p.add(1);
-                let mut tok = [0u8; 32];
-                // fpwd (ignored: passwords are not handled)
-                if !next_field(&mut p, tok.as_mut_ptr(), 32) {
-                    fs_unlock();
-                    return -EINVAL;
-                }
-                if *p != 0 {
-                    // rpwd
-                    if !next_field(&mut p, tok.as_mut_ptr(), 32) {
-                        fs_unlock();
-                        return -EINVAL;
-                    }
-                    if *p != 0 {
-                        // size
-                        if !next_field(&mut p, tok.as_mut_ptr(), 32) {
-                            fs_unlock();
-                            return -EINVAL;
-                        }
-                        let sz = partition_size_lookup(tok.as_ptr());
-                        if sz < 0 {
-                            fs_unlock();
-                            return sz;
-                        }
-                        size = sz as u32;
-                        if *p != 0 {
-                            // filesystem type
-                            if !next_field(&mut p, tok.as_mut_ptr(), 32) {
-                                fs_unlock();
-                                return -EINVAL;
-                            }
-                            match parse_fs_type(tok.as_ptr()) {
-                                Some(t) => ptype = t,
-                                None => {
-                                    fs_unlock();
-                                    return -EINVAL;
-                                }
-                            }
-                        }
-                    }
-                }
+                return r;
             }
             // EBUSY on the same unit+id, EMFILE when full.
             let mut i = 0;
             while i < MAX_OPEN {
                 let s = (*d).slots.as_mut_ptr().add(i);
-                if (*s).used && (*s).unit as i32 == unit && !(*s).is_dir && &(*s).id == &id32 {
+                if (*s).used && (*s).unit as i32 == unit && !(*s).is_dir && &(*s).id == &np.id {
                     fs_unlock();
                     return -EBUSY;
                 }
@@ -2114,16 +2181,16 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
             return 0;
         }
         let mut info = HDR_EMPTY;
-        if !find_main_partition(vol, &id32, &mut info) {
+        if !find_main_partition(vol, &np.id, &mut info) {
             if flags & O_CREAT == 0 {
                 fs_unlock();
                 return -ENOENT;
             }
-            if size == 0 {
+            if np.size == 0 {
                 fs_unlock();
                 return -EINVAL;
             }
-            if (*vol).part_max < size {
+            if (*vol).part_max < np.size {
                 fs_unlock();
                 return -EINVAL;
             }
@@ -2135,10 +2202,10 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
             }
             let r = hdd_add_partition_here(
                 vol,
-                id32.as_ptr(),
-                size,
+                np.id.as_ptr(),
+                np.size,
                 sector,
-                ptype,
+                np.ptype,
                 0,
                 0,
                 0,
@@ -2158,15 +2225,30 @@ fn apa_open(file: *mut IopFile, name: *const u8, flags: i32, is_dir: bool) -> i3
                 fs_unlock();
                 return -EIO;
             }
-            if !find_main_partition(vol, &id32, &mut info) {
+            if !find_main_partition(vol, &np.id, &mut info) {
                 fs_unlock();
                 return -EIO;
             }
         }
+        // apaOpen: forward password first, then the read password for
+        // read-only opens.
+        let hbuf = (*d).hdr.0.as_ptr();
+        let mut rv = apa_pass_cmp(hbuf.add(48), np.fpwd.as_ptr());
+        if rv != 0 {
+            rv = if flags & O_WRONLY != 0 {
+                -EACCES
+            } else {
+                apa_pass_cmp(hbuf.add(56), np.rpwd.as_ptr())
+            };
+        }
+        if rv != 0 {
+            fs_unlock();
+            return rv;
+        }
         *slot = SLOT_EMPTY;
         (*slot).used = true;
         (*slot).unit = unit as u8;
-        (*slot).id = id32;
+        (*slot).id = np.id;
         (*slot).ptype = info.ptype;
         (*slot).nsub = info.nsub;
         (*slot).parts_start[0] = info.start;
@@ -2384,9 +2466,10 @@ extern "C" fn apa_getstat(file: *mut IopFile, name: *const u8, stat: *mut IoxSta
         if vol.is_null() {
             return -ENODEV;
         }
-        let mut id32 = [0u8; APA_IDMAX];
-        if parse_id(name, id32.as_mut_ptr()) < 0 {
-            return -EINVAL;
+        let mut np = NAME_EMPTY;
+        let pr = parse_name(name, &mut np);
+        if pr < 0 {
+            return pr;
         }
         let d = inner();
         fs_lock();
@@ -2402,11 +2485,19 @@ extern "C" fn apa_getstat(file: *mut IopFile, name: *const u8, stat: *mut IoxSta
             main: 0,
             number: 0,
         };
-        if !find_main_partition(vol, &id32, &mut info) {
+        if !find_main_partition(vol, &np.id, &mut info) {
             fs_unlock();
             return -ENOENT;
         }
         let buf = (*d).hdr.0.as_ptr();
+        let mut rv = apa_pass_cmp(buf.add(48), np.fpwd.as_ptr());
+        if rv != 0 {
+            rv = apa_pass_cmp(buf.add(56), np.rpwd.as_ptr());
+        }
+        if rv != 0 {
+            fs_unlock();
+            return rv;
+        }
         let mut subs_total: u64 = info.length as u64;
         let mut si = 0usize;
         while si < APA_MAXSUB && (si as u32) < info.nsub as u32 {
@@ -2629,7 +2720,26 @@ extern "C" fn apa_devctl(
                     devctl_set_osd_mbr(vol, arg as *const u32)
                 }
             }
-            HDIOC_DEV9OFF => -EPERM,
+            HDIOC_DEV9OFF => {
+                if vol.is_null() {
+                    -ENODEV
+                } else {
+                    #[cfg(feature = "atad")]
+                    unsafe {
+                        sceAtaSmartSaveAttr((*vol).unit);
+                    }
+                    #[cfg(all(feature = "bdm", not(feature = "atad")))]
+                    unsafe {
+                        let bd = (*vol).bd;
+                        if !bd.is_null() {
+                            if let Some(stop) = (*bd).stop {
+                                stop(bd);
+                            }
+                        }
+                    }
+                    0
+                }
+            }
             _ => -EINVAL,
         }
     }
@@ -2821,15 +2931,16 @@ extern "C" fn apa_remove(file: *mut IopFile, name: *const u8) -> i32 {
         if vol.is_null() {
             return -ENODEV;
         }
-        let mut id = [0u8; APA_IDMAX];
-        if parse_id(name, id.as_mut_ptr()) < 0 {
-            return -EINVAL;
+        let mut np = NAME_EMPTY;
+        let pr = parse_name(name, &mut np);
+        if pr < 0 {
+            return pr;
         }
         if is_bhdd(file) {
             return -EACCES;
         }
         fs_lock();
-        let r = hdd_remove(vol, &id);
+        let r = hdd_remove(vol, &np.id, np.fpwd.as_ptr());
         fs_unlock();
         r
     }
@@ -3049,11 +3160,12 @@ fn devctl_swap_temp(vol: *mut Vol, argp: *const u8) -> i32 {
         if argp.is_null() {
             return -EINVAL;
         }
-        let mut id = [0u8; APA_IDMAX];
-        if parse_id(argp, id.as_mut_ptr()) < 0 {
-            return -EINVAL;
+        let mut np = NAME_EMPTY;
+        let pr = parse_name(argp, &mut np);
+        if pr < 0 {
+            return pr;
         }
-        if id[0] == b'_' && id[1] == b'_' {
+        if np.id[0] == b'_' && np.id[1] == b'_' {
             return -EINVAL;
         }
         let mut tmp_id = [0u8; APA_IDMAX];
@@ -3067,7 +3179,7 @@ fn devctl_swap_temp(vol: *mut Vol, argp: *const u8) -> i32 {
         let rv;
         if !find_main_partition(vol, &tmp_id, &mut tmp_info) {
             rv = -ENOENT;
-        } else if !find_main_partition(vol, &id, &mut new_info) {
+        } else if !find_main_partition(vol, &np.id, &mut new_info) {
             rv = -ENOENT;
         } else {
             let d = inner();
@@ -3075,6 +3187,8 @@ fn devctl_swap_temp(vol: *mut Vol, argp: *const u8) -> i32 {
             let b = (*d).hdr2.0.as_mut_ptr();
             if !read_header(vol, tmp_info.start, a) || !read_header(vol, new_info.start, b) {
                 rv = -EIO;
+            } else if apa_pass_cmp(b.add(48), np.fpwd.as_ptr()) != 0 {
+                rv = -EACCES;
             } else {
                 core::ptr::copy_nonoverlapping(b.add(16), a.add(16), APA_IDMAX);
                 core::ptr::copy_nonoverlapping(b.add(48), a.add(48), 16);

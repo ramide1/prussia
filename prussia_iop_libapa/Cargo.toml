@@ -1,5 +1,13 @@
 [workspace]
 
+[features]
+# The full APA library (hdck/hdsk).
+default = ["full"]
+full = []
+# Only the DES password helpers, for the apa driver (no ATA/journal
+# code is linked in this configuration).
+password-only = []
+
 [package]
 name = "prussia_iop_libapa"
 version = "0.1.0"

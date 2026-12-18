@@ -39,6 +39,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt", features = ["cdvdman-imports"] }
 prussia_iop_kernel = { path = "../prussia_iop_kernel" }
+prussia_iop_libapa = { path = "../prussia_iop_libapa", default-features = false, features = ["password-only"] }
 panic-halt = "0.2"
 
 [profile.dev]

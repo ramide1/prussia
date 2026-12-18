@@ -2789,6 +2789,8 @@ extern "C" {
     pub fn sceAtaDmaTransfer(device: i32, buf: *mut c_void, lba: u32, nsectors: u32, dir: i32) -> i32;
     /// `sceAtaSecurityUnLock` (11).
     pub fn sceAtaSecurityUnLock(device: i32, password: *const c_void) -> i32;
+    /// `sceAtaSmartSaveAttr` (16).
+    pub fn sceAtaSmartSaveAttr(device: i32) -> i32;
     /// `sceAtaFlushCache` (17).
     pub fn sceAtaFlushCache(device: i32) -> i32;
 }
@@ -2800,7 +2802,7 @@ extern "C" {
 // sceAtaGetSceId=14, sceAtaSmartReturnStatus=15,
 // sceAtaSmartSaveAttr=16, sceAtaFlushCache=17, sceAtaIdleImmediate=18,
 // ata_device_sector_io64=19, ata_set_command_type=20. Only the
-// four functions libapa/hdck use get extern declarations; the
+// five functions libapa/hdck/apa use get extern declarations; the
 // other slots are bare stubs preserving ordinal positions.
 #[cfg(feature = "atad-imports")]
 core::arch::global_asm!(
@@ -2843,6 +2845,8 @@ core::arch::global_asm!(
     ".word 0x2400000e\n",
     ".word 0x03e00008\n",
     ".word 0x2400000f\n",
+    ".globl sceAtaSmartSaveAttr\n",
+    "sceAtaSmartSaveAttr:\n",
     ".word 0x03e00008\n",
     ".word 0x24000010\n",
     ".globl sceAtaFlushCache\n",

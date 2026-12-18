@@ -14,6 +14,7 @@ version = "0.1.0"
 dependencies = [
  "panic-halt",
  "prussia_iop_kernel",
+ "prussia_iop_libapa",
  "prussia_iop_rt",
 ]
 
@@ -21,6 +22,15 @@ dependencies = [
 name = "prussia_iop_kernel"
 version = "0.1.0"
 dependencies = [
+ "prussia_iop_rt",
+]
+
+[[package]]
+name = "prussia_iop_libapa"
+version = "0.1.0"
+dependencies = [
+ "panic-halt",
+ "prussia_iop_kernel",
  "prussia_iop_rt",
 ]
 

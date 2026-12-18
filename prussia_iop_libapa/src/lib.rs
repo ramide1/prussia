@@ -10,21 +10,33 @@
 //! the 126-slot journal buffer (upstream increments unchecked);
 //! the cache pool allocation failure path frees the header pool
 //! (upstream leaks it). Password support follows the hdck build
-//! (`APA_ENABLE_PASSWORDS` off: `apa_pass_cmp` always passes).
+//! (`APA_ENABLE_PASSWORDS` off: `apa_pass_cmp` always passes); the
+//! `password-only` feature builds just the DES helpers for consumers
+//! such as the apa driver.
 
 #![no_std]
 
+#[cfg(not(feature = "password-only"))]
 pub mod apa;
+#[cfg(not(feature = "password-only"))]
 pub mod cache;
+#[cfg(not(feature = "password-only"))]
 pub mod free;
+#[cfg(not(feature = "password-only"))]
 pub mod journal;
+#[cfg(not(feature = "password-only"))]
 pub mod misc;
 pub mod password;
 
+#[cfg(not(feature = "password-only"))]
 pub use apa::*;
+#[cfg(not(feature = "password-only"))]
 pub use cache::*;
+#[cfg(not(feature = "password-only"))]
 pub use free::*;
+#[cfg(not(feature = "password-only"))]
 pub use journal::*;
+#[cfg(not(feature = "password-only"))]
 pub use misc::*;
 pub use password::*;
 
