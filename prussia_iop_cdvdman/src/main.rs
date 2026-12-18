@@ -18,13 +18,14 @@
 //! `g_cdvdman_pathtbl`/`CDIOC_FSCACHE*`) are ported. Not ported:
 //! the `CDVD_VARIANT_XOSD`/`CDVD_VARIANT_OSD` paths (excluded:
 //! no ATAPI recording hardware in the homebrew context),
-//! DVD9 seek-time layer adaptation (`sceCdLsnDualChg` in the
-//! read engine — `sceCdReadDvdDualInfo` detection IS ported,
-//! so dual-layer discs report correctly, but parallel-track
-//! seeks across the layer boundary are not adjusted),
+//! the DVD9 two-disc emulation branch of `sceCdLsnDualChg`
+//! (the normal PTP/OTP seek-time layer adaptation IS ported:
+//! `DvdDual_infochk` + the 0x10 LSN shift in the read, seek and
+//! `sceCdSC(-23)` paths),
 //! read-retry accounting and decryption
 //! (`sceCdDecSet` is a no-op in the non-DNAS build upstream too),
-//! and `sceCdReadChain`'s chained DMA (sequential reads).
+//! and `sceCdReadChain`'s chained DMA (ps2sdk stubs it out; this
+//! port walks the chain with sequential reads and returns 1).
 //! Upstream's `disc_read` return convention (0 after a clean read,
 //! `size` on error or cache hit) is preserved verbatim, as is the
 //! `has_success` initialization that makes its path-cache lookup
@@ -990,6 +991,10 @@ pub extern "C" fn sceCdRead0(
 /// `sceCdRead`: blocking read of `sectors` 2048-byte sectors.
 #[no_mangle]
 pub extern "C" fn sceCdRead(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32 {
+    let lbn = match lsn_dual_prepare(lbn) {
+        Some(v) => v,
+        None => return 0,
+    };
     (sceCdRead0(lbn, sectors, buffer, mode, 0, core::ptr::null_mut()) != 0
         && sceCdSync(0) == SCE_CD_ER_NO
         && sceCdSync(3) == SCE_CD_ER_NO) as i32
@@ -1003,6 +1008,10 @@ pub extern "C" fn sceCdRE(
     buf: *mut c_void,
     mode: *mut CdRMode,
 ) -> i32 {
+    let lsn = match lsn_dual_prepare(lsn) {
+        Some(v) => v,
+        None => return 0,
+    };
     if sceCdRead0(lsn, sectors, buf, mode, 0, core::ptr::null_mut()) == 0 {
         return 0;
     }
@@ -1071,6 +1080,10 @@ pub extern "C" fn sceCdReadChain(tag: *mut CdRChain, mode: *mut CdRMode) -> i32 
 /// `sceCdSeek`.
 #[no_mangle]
 pub extern "C" fn sceCdSeek(lbn: u32) -> i32 {
+    let lbn = match lsn_dual_prepare(lbn) {
+        Some(v) => v,
+        None => return 0,
+    };
     let mut ndata = [0u8; 4];
     ndata.copy_from_slice(&lbn.to_le_bytes());
     (cdvdman_send_ncmd(0x05, ndata.as_ptr(), 4, 4, core::ptr::null_mut(), 1) >= 0) as i32
@@ -2207,6 +2220,7 @@ pub extern "C" fn sceCdSC(code: i32, param: *mut i32) -> i32 {
                 }
                 (*d).stream_flag
             }
+            -23 => lsn_dual_chg(*param as u32) as i32,
             -26 => {
                 // poffsim query: *param = callback, return userdata (upstream 0xFFFFFFE6)
                 let mut state: i32 = 0;
@@ -2398,7 +2412,8 @@ pub extern "C" fn sceCdLayerSearchFile(file: *mut CdlFile, name: *const u8, laye
 /// replaced by the one-shot cache (a disc swap is not detected
 /// until module reload), and the dual-layer *emulation* branch
 /// is not ported. Seek-time layer adaptation
-/// (`sceCdLsnDualChg`) is NOT ported — see crate docs.
+/// (`sceCdLsnDualChg`) is ported in the read/seek paths; the
+/// two-disc emulation branch is not — see crate docs.
 #[no_mangle]
 pub extern "C" fn sceCdReadDvdDualInfo(on_dual: *mut i32, layer1_start: *mut u32) -> i32 {
     unsafe {
@@ -2444,6 +2459,77 @@ pub extern "C" fn sceCdReadDvdDualInfo(on_dual: *mut i32, layer1_start: *mut u32
     }
 }
 
+
+// --- dual-layer LSN mapping ---
+
+/// `cdvdman_l1start`: layer-1 start LSN from the TOC sector bytes.
+fn l1start(toc: *const u8) -> u32 {
+    unsafe {
+        let sum = (*toc.add(23)) as u32
+            + (((*toc.add(22)) as u32) << 8)
+            + (((*toc.add(21)) as u32) << 16);
+        sum.wrapping_sub(0x30000).wrapping_add(1)
+    }
+}
+
+/// `DvdDual_infochk` (non-OSD form): refresh the layer type/start from
+/// the TOC. The dual-layer-emulation (two-disc) branch is not ported;
+/// see the crate docs.
+#[inline(never)]
+fn dvd_dual_infochk() -> i32 {
+    unsafe {
+        let d = data();
+        if QueryIntrContext() != 0 || !(cdvdman_mediactl(4) != 0 || ((*d).dual_opo as u8) == 0xFF) {
+            return 1;
+        }
+        if cdvdman_readtoc((*d).ptoc.as_mut_ptr(), 0, 3) == 0 {
+            (*d).dual_opo = -1;
+            return 0;
+        }
+        let toc = (*d).ptoc.as_ptr();
+        (*d).dual_layer1 = l1start(toc);
+        let b14 = *toc.add(14);
+        (*d).dual_opo = if b14 & 0x60 != 0 {
+            if b14 & 0x10 != 0 {
+                2
+            } else {
+                1
+            }
+        } else {
+            0
+        };
+        1
+    }
+}
+
+/// `sceCdLsnDualChg`: on PTP dual-layer discs the second layer's LSNs
+/// are 16 sectors above the logical address, so subtract 0x10 once the
+/// read crosses the layer-1 start.
+#[inline(never)]
+fn lsn_dual_chg(lsn: u32) -> u32 {
+    unsafe {
+        let d = data();
+        if cdvdman_isdvd() != 0 && dvd_dual_infochk() != 0 && (*d).dual_opo != 0 && lsn >= (*d).dual_layer1 {
+            return lsn.wrapping_sub(0x10);
+        }
+        lsn
+    }
+}
+
+/// Upstream `cdvdman_read` prologue: on DVD, abort the read when the
+/// dual-layer info cannot be refreshed, otherwise map the LSN.
+#[inline(never)]
+fn lsn_dual_prepare(lsn: u32) -> Option<u32> {
+    unsafe {
+        if cdvdman_isdvd() != 0 {
+            if dvd_dual_infochk() == 0 {
+                return None;
+            }
+            return Some(lsn_dual_chg(lsn));
+        }
+        Some(lsn)
+    }
+}
 
 // --- `sceCdPOffCallback` ---
 
