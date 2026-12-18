@@ -16,8 +16,10 @@
 //! device (FSEXT, with the upstream open/read/cache/lseek ops,
 //! `ioctl2`/`devctl` and the host-side path/file cache of
 //! `g_cdvdman_pathtbl`/`CDIOC_FSCACHE*`) are ported. Not ported:
-//! the `CDVD_VARIANT_XOSD`/`CDVD_VARIANT_OSD` paths (excluded:
-//! no ATAPI recording hardware in the homebrew context),
+//! most `CDVD_VARIANT_XOSD`/`CDVD_VARIANT_OSD` paths (the `osd` and
+//! `xosd` cargo features port the player wrappers, the XOSD DEV5/ATAPI
+//! window and the shared-path branches; the ATAPI interrupt machinery
+//! and the writer-drive change functions are still pending),
 //! the DVD9 two-disc emulation branch of `sceCdLsnDualChg`
 //! (the normal PTP/OTP seek-time layer adaptation IS ported:
 //! `DvdDual_infochk` + the 0x10 LSN shift in the read, seek and
@@ -1416,11 +1418,21 @@ fn cdvdman_speedctl(spindlctrl: u32, dvdflag: i32, mut maxlsn: u32) -> u8 {
                 if (*d).minver_10700 {
                     return 131;
                 }
+                #[cfg(feature = "osd")]
+                let mut maxlsn_chk: u32 = 0x1C9000;
+                #[cfg(not(feature = "osd"))]
                 let mut maxlsn_chk: u32 = 0x128000;
                 if (*d).dual_opo != 0 {
                     let l1 = (*d).dual_layer1;
                     maxlsn -= if maxlsn >= l1 { l1 } else { 0 };
-                    maxlsn_chk = 0x165000;
+                    #[cfg(feature = "osd")]
+                    {
+                        maxlsn_chk = 0x197000;
+                    }
+                    #[cfg(not(feature = "osd"))]
+                    {
+                        maxlsn_chk = 0x165000;
+                    }
                 }
                 if maxlsn >= maxlsn_chk {
                     return 130;
@@ -2047,6 +2059,45 @@ pub extern "C" fn sceCdRV(
     }
 }
 
+/// `sceCdReadDVDV` (OSD): DVD-video read with the video sector sizes.
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdReadDVDV(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32 {
+    unsafe {
+        #[cfg(feature = "xosd")]
+        let disk = get_disk_type_ex();
+        #[cfg(not(feature = "xosd"))]
+        let disk = sceCdGetDiskType();
+        match disk {
+            SCE_CD_PS2DVD | SCE_CD_DVDVR | SCE_CD_DVDV => {}
+            _ => return 0,
+        }
+        let mut ndata = [0u8; 11];
+        ndata[9] = match (*mode).spindlctrl as i32 {
+            0 | 4 => 3,   // SCECdSpinMax / SCECdSpinX4
+            2 => 1,       // SCECdSpinX1
+            3 | 0xC => 4, // SCECdSpinX2 / 0xC
+            0xA => 0x40,
+            0xB => 2,
+            _ => 0x83,
+        };
+        core::ptr::copy_nonoverlapping(&lbn as *const u32 as *const u8, ndata.as_mut_ptr(), 4);
+        core::ptr::copy_nonoverlapping(&sectors as *const u32 as *const u8, ndata.as_mut_ptr().add(4), 4);
+        let dma3_param = Dma3Param {
+            blkwords: 12,
+            blkcount: 43u16.wrapping_mul(sectors as u16),
+            maddress: buffer,
+            callback: None,
+            csectors: 0,
+            howto: 140,
+            msectors: 0,
+        };
+        ndata[10] = 0;
+        ndata[8] = (*mode).trycount;
+        (cdvdman_send_ncmd(0x08, ndata.as_ptr(), 11, 9, &dma3_param, 1) >= 0) as i32
+    }
+}
+
 /// `sceCdRead`: blocking read of `sectors` 2048-byte sectors.
 #[no_mangle]
 pub extern "C" fn sceCdRead(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32 {
@@ -2620,17 +2671,21 @@ pub extern "C" fn sceCdRI(buffer: *mut u8, status: *mut u32) -> i32 {
 #[no_mangle]
 pub extern "C" fn sceCdMV(buffer: *mut u8, status: *mut u32) -> i32 {
     let mut rdata = [0u8; 4];
-    let wdata = [0x30u8];
+    let wdata = [0x00u8];
     let retval = set_prev_command(0x03, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 4, 1);
     unsafe {
-        *status = 0;
+        #[cfg(feature = "xosd")]
+        {
+            *status = SCE_CD_ER_NO as u32;
+        }
+        #[cfg(not(feature = "xosd"))]
+        {
+            *status = (rdata[0] & 0x80) as u32;
+            rdata[0] &= !0x80;
+        }
         core::ptr::copy_nonoverlapping(rdata.as_ptr(), buffer, 4);
     }
-    if retval != 0 {
-        1
-    } else {
-        0
-    }
+    (retval != 0) as i32
 }
 
 /// `M_NAME_UNKNOWN` bytes via an out-of-line accessor (keeps the
@@ -3235,7 +3290,24 @@ pub extern "C" fn sceCdGetToc(toc: *mut u8) -> i32 {
 /// `sceCdGetToc2` (upstream export alias path with param).
 #[no_mangle]
 pub extern "C" fn sceCdGetToc2(toc: *mut u8, param: i32) -> i32 {
-    cdvdman_readtoc(toc, param, 15)
+    #[cfg(feature = "osd")]
+    {
+        let dma3_param = Dma3Param {
+            blkwords: 12,
+            blkcount: 43,
+            maddress: toc as *mut c_void,
+            callback: None,
+            csectors: 0,
+            howto: 140,
+            msectors: 0,
+        };
+        let ndata = [param as u8; 1];
+        (cdvdman_send_ncmd(0x09, ndata.as_ptr(), 1, 0, &dma3_param, 1) >= 0) as i32
+    }
+    #[cfg(not(feature = "osd"))]
+    {
+        cdvdman_readtoc(toc, param, 15)
+    }
 }
 
 
