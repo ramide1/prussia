@@ -51,5 +51,7 @@ fn main() -> ! {
     let _ = writeln!(out, "[std_sample] vec={:?} len={}", v.as_slice(), v.len());
 
     let _ = writeln!(out, "[std_sample] OK");
+    // Deliberate: exercises the std panic handler (the sample has no
+    // panic_halt; std's runtime prints and aborts).
     std::panic!("std panic path");
 }

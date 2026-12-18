@@ -2,6 +2,9 @@
 *.elf
 target/
 spawn-sample/target/
+std-sample/target/
+# IOP module build outputs in the driver crate dirs (assets live in hello-rs/assets)
+/prussia_iop_*/*.irx
 
 # AI tooling local files (not tracked)
 AGENTS.md
