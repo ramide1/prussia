@@ -16,7 +16,8 @@ dnas = []
 osd = []
 # CDVD_VARIANT_XOSD flavor: extended OSD with ATAPI drive support
 # (DVD recorder hardware). Usually built together with `osd`.
-xosd = []
+# Needs the ssbusc imports (SetBaseAddress/SetDelay/...).
+xosd = ["prussia_iop_rt/ssbusc-imports"]
 
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt" }
