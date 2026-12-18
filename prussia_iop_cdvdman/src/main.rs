@@ -18,8 +18,9 @@
 //! `g_cdvdman_pathtbl`/`CDIOC_FSCACHE*`) are ported. Not ported:
 //! most `CDVD_VARIANT_XOSD`/`CDVD_VARIANT_OSD` paths (the `osd` and
 //! `xosd` cargo features port the player wrappers, the XOSD DEV5/ATAPI
-//! window and the shared-path branches; the ATAPI interrupt machinery
-//! and the writer-drive change functions are still pending),
+//! window, the ATAPI interrupt machinery, the writer-drive change
+//! (`sceCdChgSys`/`sceCdChgSpdlCtrl`/`cdvdman_change_drive`) and the
+//! shared-path branches),
 //! the DVD9 two-disc emulation branch of `sceCdLsnDualChg`
 //! (the normal PTP/OTP seek-time layer adaptation IS ported:
 //! `DvdDual_infochk` + the 0x10 LSN shift in the read, seek and
@@ -68,7 +69,7 @@ use prussia_iop_kernel::imports::{
     AddDrv, ClearEventFlag, CreateEventFlag, CpuResumeIntr, CpuSuspendIntr, DelayThread, DelDrv,
     DisableIntr, EnableIntr, FlushDcache, GetThreadId, PollEventFlag, QueryBootMode, QueryIntrContext,
     ReferEventFlagStatus, RegisterIntrHandler, ReleaseIntrHandler, SetAlarm, CancelAlarm, SetEventFlag, iSetAlarm, iCancelAlarm,
-    GetSystemTime, USec2SysClock, WaitEventFlag, iClearEventFlag, iSetEventFlag, iReferEventFlagStatus, SysClock,
+    DeleteEventFlag, GetSystemTime, USec2SysClock, WaitEventFlag, iClearEventFlag, iSetEventFlag, iReferEventFlagStatus, SysClock,
     AllocSysMemory, FreeSysMemory,
 };
 use prussia_iop_kernel::ioman::{IopDevice, IopDeviceOpsX, IopFile, IoxDirent, IoxStat, IOP_DT_FS, IOP_DT_FSEXT};
@@ -78,7 +79,7 @@ use prussia_iop_rt::imports::{
     iomanX_open, iomanX_read, iomanX_remove, iomanX_write,
 };
 #[cfg(feature = "xosd")]
-use prussia_iop_rt::imports::{GetBaseAddress, GetDelay, SetBaseAddress, SetDelay};
+use prussia_iop_rt::imports::{GetBaseAddress, SetBaseAddress, SetDelay};
 use prussia_iop_kernel::imports::RegisterLibraryEntries;
 use prussia_iop_rt::imports::IrxExportTable;
 use prussia_iop_rt::{irx_id, MODULE_NO_RESIDENT_END, MODULE_RESIDENT_END};
@@ -139,6 +140,7 @@ const SCE_CD_ER_IPI: i32 = 0x20;
 const SCE_CD_ER_READ: i32 = 0x30;
 const SCE_CD_ER_TRMOPN: i32 = 0x31;
 const SCE_CD_ER_EOM: i32 = 0x32;
+const SCE_CD_ER_PRM: i32 = 0x22;
 
 
 /// `iop_event_info_t` (`thevent.h`); only `curr_bits` is read here.
@@ -527,6 +529,13 @@ struct Inner {
     minver_60600: bool,
     /// `g_cdvdman_config_numblocks` (OSD config API).
     config_numblocks: i32,
+    /// `g_cdvdman_minver_50600/60200`.
+    minver_50600: bool,
+    minver_60200: bool,
+    /// `g_cdvdman_emudvd9` (bit 0 of the model byte).
+    emudvd9: i32,
+    /// `m_no_dec_flag` (BootMode based; never read upstream).
+    no_dec_flag: i32,
     /// `g_vernotxxx1x` / `g_debug_atapi_intr` (XOSD).
     vernotxxx1x: i32,
     debug_atapi_intr: i32,
@@ -541,6 +550,14 @@ struct Inner {
     cd_atapi_intr_callback: *mut c_void,
     atapi_eject_bs_power_callback: *mut c_void,
     atapi_eject_bs_power_callback_userdata: *mut c_void,
+    /// `m_chgsys_callback` and its disk-type scratch values.
+    chgsys_callback: *mut c_void,
+    chgsys_callback_next_disktype: i32,
+    chgsys_callback_next_disktype_last: i32,
+    /// `m_chgsys_writer_drive_shell_is_open`.
+    chgsys_writer_drive_shell_is_open: i32,
+    /// `m_var_sc_ffffffdb`.
+    var_sc_ffffffdb: i32,
     /// XOSD eventflag ids (`g_cdvdman_csys_evfid`, `g_cd_atapi_evfid`,
     /// `g_acmd_evfid`, `g_adma_evfid`; -1 = unused).
     csys_evfid: i32,
@@ -690,6 +707,10 @@ static mut DATA: Inner = Inner {
     minver_60000: false,
     minver_60600: false,
     config_numblocks: 0,
+    minver_50600: false,
+    minver_60200: false,
+    emudvd9: 0,
+    no_dec_flag: 0,
     vernotxxx1x: 0,
     debug_atapi_intr: 0,
     x_model_15: false,
@@ -699,6 +720,11 @@ static mut DATA: Inner = Inner {
     cd_atapi_intr_callback: core::ptr::null_mut(),
     atapi_eject_bs_power_callback: core::ptr::null_mut(),
     atapi_eject_bs_power_callback_userdata: core::ptr::null_mut(),
+    chgsys_callback: core::ptr::null_mut(),
+    chgsys_callback_next_disktype: 0,
+    chgsys_callback_next_disktype_last: 0,
+    chgsys_writer_drive_shell_is_open: 1,
+    var_sc_ffffffdb: 0,
     csys_evfid: -1,
     cd_atapi_evfid: -1,
     acmd_evfid: -1,
@@ -3612,6 +3638,83 @@ pub extern "C" fn sceCdSC(code: i32, param: *mut i32) -> i32 {
                 CpuResumeIntr(state);
                 ud
             }
+            #[cfg(feature = "xosd")]
+            -42 => {
+                // 0xFFFFFFD6: raw DEV5 register byte at *param.
+                let mut state: i32 = 0;
+                CpuSuspendIntr(&mut state);
+                set_cdvd_dev5_base_addr_atapi(2);
+                let regval = *((0xBF40_2000usize.wrapping_add(*param as usize)) as *const u8);
+                set_cdvd_dev5_base_addr_atapi(1);
+                CpuResumeIntr(state);
+                regval as i32
+            }
+            #[cfg(feature = "xosd")]
+            -41 => {
+                // 0xFFFFFFD7: address of m_chgsys_writer_drive_shell_is_open.
+                let mut state: i32 = 0;
+                CpuSuspendIntr(&mut state);
+                *param = core::ptr::addr_of_mut!((*d).chgsys_writer_drive_shell_is_open) as i32;
+                CpuResumeIntr(state);
+                1
+            }
+            #[cfg(feature = "xosd")]
+            -40 => sc_ffffffd8(param as *mut u32),
+            #[cfg(feature = "xosd")]
+            -39 => {
+                // 0xFFFFFFD9: address of m_atapi_disk_ejected.
+                let mut state: i32 = 0;
+                CpuSuspendIntr(&mut state);
+                *param = core::ptr::addr_of_mut!((*d).atapi_disk_ejected) as i32;
+                CpuResumeIntr(state);
+                1
+            }
+            #[cfg(feature = "xosd")]
+            -38 => get_disk_type_ex(),
+            #[cfg(feature = "xosd")]
+            -37 => {
+                // 0xFFFFFFDB: upstream stores the pointer itself.
+                let mut state: i32 = 0;
+                CpuSuspendIntr(&mut state);
+                (*d).var_sc_ffffffdb = param as i32;
+                CpuResumeIntr(state);
+                1
+            }
+            #[cfg(feature = "xosd")]
+            -36 => (*d).vernotxxx1x,
+            #[cfg(feature = "xosd")]
+            -35 => get_cdvd_register(*param),
+            #[cfg(feature = "xosd")]
+            -33 => {
+                (*d).adma_evfid = *param;
+                1
+            }
+            #[cfg(feature = "xosd")]
+            -32 => {
+                (*d).acmd_evfid = *param;
+                1
+            }
+            #[cfg(feature = "xosd")]
+            -31 => {
+                let mut state: i32 = 0;
+                CpuSuspendIntr(&mut state);
+                (*d).chgsys_callback = param as *mut c_void;
+                CpuResumeIntr(state);
+                1
+            }
+            #[cfg(feature = "xosd")]
+            -28 => {
+                (*d).cd_atapi_evfid = *param;
+                1
+            }
+            #[cfg(feature = "xosd")]
+            -27 => {
+                let mut state: i32 = 0;
+                CpuSuspendIntr(&mut state);
+                (*d).cd_atapi_intr_callback = param as *mut c_void;
+                CpuResumeIntr(state);
+                1
+            }
             _ => 0,
         }
     }
@@ -3956,21 +4059,44 @@ fn cdvdman_initcfg() -> i32 {
     while tries <= 100 {
         let mut eflag: u32 = 0;
         let r = sceCdMV(m_version.as_mut_ptr(), &mut eflag);
-        if r == 0 {
+        // Upstream has no `continue` here: a failed sceCdMV only delays
+        // and the first iteration always returns 1.
+        #[cfg(feature = "xosd")]
+        let failed = r == 0;
+        #[cfg(not(feature = "xosd"))]
+        let failed = r == 0 && (eflag & 0x80) != 0;
+        if failed {
             v_delay(2000);
-            tries += 1;
-            continue;
         }
         let mvored = (m_version[3] as u32) | ((m_version[2] as u32) << 8) | ((m_version[1] as u32) << 16);
-        unsafe { (*data()).minver_10700 = mvored >= 0x10700 };
-        unsafe { (*data()).minver_20200 = mvored >= 0x20200 };
-        unsafe { (*data()).minver_20400 = mvored >= 0x20400 };
-        unsafe { (*data()).minver_20800 = mvored >= 0x20800 };
-        unsafe { (*data()).minver_50000 = mvored >= 0x50000 };
-        unsafe { (*data()).minver_50200 = mvored >= 0x50200 };
-        unsafe { (*data()).minver_50400 = mvored >= 0x50400 };
-        unsafe { (*data()).minver_60000 = mvored >= 0x60000 };
-        unsafe { (*data()).minver_60600 = mvored >= 0x60600 };
+        unsafe {
+            let d = data();
+            (*d).emudvd9 = (m_version[2] & 1) as i32;
+            (*d).minver_10700 = mvored >= 0x10700;
+            (*d).minver_20200 = mvored >= 0x20200;
+            (*d).minver_20400 = mvored >= 0x20400;
+            (*d).minver_20800 = mvored >= 0x20800;
+            (*d).minver_50000 = mvored >= 0x50000;
+            (*d).minver_50200 = mvored >= 0x50200;
+            (*d).minver_50400 = mvored >= 0x50400;
+            (*d).minver_50600 = mvored >= 0x50600;
+            #[cfg(feature = "xosd")]
+            {
+                let _ = cdvdman_get_renewal_date(m_version.as_mut_ptr(), &mut eflag);
+                (*d).vernotxxx1x = 0;
+                if (*d).minver_50600 && mvored & 0xF0 == 0x10 {
+                    // principle prototype machine
+                    (*d).vernotxxx1x = 1;
+                }
+            }
+            (*d).x_model_15 = mvored & 0xF == 1;
+            (*d).minver_60000 = mvored >= 0x60000;
+            (*d).minver_60200 = mvored >= 0x60200;
+            #[cfg(feature = "osd")]
+            {
+                (*d).minver_60600 = mvored >= 0x60600;
+            }
+        }
         return 1;
     }
     0
@@ -3982,6 +4108,14 @@ fn cdvdman_initcfg() -> i32 {
 fn cdvdman_init() {
     unsafe {
         let d = data();
+        #[cfg(feature = "xosd")]
+        {
+            let mut state: i32 = 0;
+            CpuSuspendIntr(&mut state);
+            (*d).cd_mode_ps2_atapi = 2;
+            cdvdman_change_drive(2);
+            CpuResumeIntr(state);
+        }
         (*d).user_cb = None;
         (*d).cmdfunc = 0;
         (*d).drive_intr_req = false;
@@ -3993,17 +4127,86 @@ fn cdvdman_init() {
         sceCdSC(0xFFFF_FFF3u32 as i32, &mut unused);
         dmac_set_dpcr(dmac_get_dpcr() | 0x8000);
         dmac_ch_set_chcr(3, 0);
+        #[cfg(feature = "xosd")]
+        {
+            if rd8(REG_PWOFF) & 0x10 != 0 {
+                wr8(REG_PWOFF, 0x10);
+            }
+            if rd8(REG_PWOFF) & 0x08 != 0 {
+                wr8(REG_PWOFF, 0x08);
+            }
+        }
         if rd8(REG_PWOFF) & 0x04 != 0 {
             wr8(REG_PWOFF, 0x04);
         }
         if rd8(REG_PWOFF) & 0x01 != 0 {
             wr8(REG_PWOFF, 0x01);
         }
-        let mut clock = CdClock::default();
-        let r = sceCdReadClock(&mut clock);
-        (*d).clk_flg = r != 0 && clock.stat == 0;
+        #[cfg(not(feature = "xosd"))]
+        {
+            let mut clock = CdClock::default();
+            let r = sceCdReadClock(&mut clock);
+            (*d).clk_flg = r != 0 && clock.stat == 0;
+        }
         (*d).tray_is_open = rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 == 0;
+        #[cfg(feature = "xosd")]
+        {
+            let mut clock = CdClock::default();
+            let r = sceCdReadClock(&mut clock);
+            (*d).clk_flg = r != 0 && clock.stat == 0;
+        }
         cdvdman_initcfg();
+        let boot_mode = QueryBootMode(6);
+        (*d).no_dec_flag = if boot_mode.is_null() {
+            0
+        } else {
+            ((*(boot_mode as *const u16) & 0xFFFC) == 0x60) as i32
+        };
+        let mut argres: u32 = 0;
+        let mut i = 0;
+        while i <= 60 && (sceCdCancelPOffRdy(&mut argres) == 0 || argres != 0) {
+            v_delay(16000);
+            i += 1;
+        }
+        #[cfg(feature = "xosd")]
+        {
+            let mut medium_res: u32 = 0;
+            let mut medium_removal: i32 = 0;
+            let mut i = 0;
+            while i <= 60 && (sceCdSetMediumRemoval(0, &mut argres) == 0 || argres != 0) {
+                v_delay(16000);
+                i += 1;
+            }
+            i = 0;
+            while i <= 60 {
+                medium_removal = sceCdGetMediumRemoval(&mut medium_res, &mut argres);
+                if !(medium_removal == 0 || argres != 0) {
+                    break;
+                }
+                v_delay(16000);
+                i += 1;
+            }
+            (*d).medium_removal_state = if medium_removal != 0 && argres == 0 {
+                medium_res as u8
+            } else {
+                0
+            };
+            let mut state: i32 = 0;
+            CpuSuspendIntr(&mut state);
+            let chgsys_tmp = rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 != 0;
+            (*d).cd_mode_ps2_atapi = if chgsys_tmp
+                || (rd8(0x15) & 0x80 == 0 && rd8(0x0F) != 6)
+            {
+                2
+            } else {
+                1
+            };
+            cdvdman_change_drive((*d).cd_mode_ps2_atapi);
+            CpuResumeIntr(state);
+            if chgsys_tmp {
+                sceCdChgSys(1);
+            }
+        }
     }
 }
 
@@ -6197,9 +6400,57 @@ extern "C" fn cdrom_unsup_write(_file: *mut IopFile, _ptr: *const u8, _size: i32
 }
 
 extern "C" fn cdrom_init_op(_dev: *mut IopDevice) -> i32 {
+    // Upstream cdrom_init runs here. The port also runs the same reset
+    // from iop_main before AddDrv, so only recreate the resources when
+    // a previous deinit removed them.
+    unsafe {
+        if (*data()).intr_evfid == -1 {
+            cdrom_driver_init();
+        }
+    }
     0
 }
 extern "C" fn cdrom_deinit_op(_dev: *mut IopDevice) -> i32 {
+    unsafe {
+        let d = data();
+        let mut i = 0usize;
+        while i < (*d).fh.len() {
+            (*d).fh.as_mut_ptr().add(i).as_mut().unwrap().m_fd_flags = 0;
+            i += 1;
+        }
+        // DelDrv can run at module start, before our init created the
+        // eventflags, so only delete live ids.
+        if (*d).fio_fsv_evfid != -1 {
+            let _ = DeleteEventFlag((*d).fio_fsv_evfid);
+        }
+        if (*d).intr_evfid != -1 {
+            let _ = DeleteEventFlag((*d).intr_evfid);
+        }
+        if (*d).ncmd_evfid != -1 {
+            let _ = DeleteEventFlag((*d).ncmd_evfid);
+        }
+        if (*d).scmd_evfid != -1 {
+            let _ = DeleteEventFlag((*d).scmd_evfid);
+        }
+        if (*d).sfile_evfid != -1 {
+            let _ = DeleteEventFlag((*d).sfile_evfid);
+        }
+        #[cfg(feature = "xosd")]
+        if (*d).csys_evfid != -1 {
+            let _ = DeleteEventFlag((*d).csys_evfid);
+        }
+        // The upstream globals keep the stale ids; resetting them lets a
+        // later AddDrv recreate the eventflags.
+        (*d).fio_fsv_evfid = -1;
+        (*d).intr_evfid = -1;
+        (*d).ncmd_evfid = -1;
+        (*d).scmd_evfid = -1;
+        (*d).sfile_evfid = -1;
+        #[cfg(feature = "xosd")]
+        {
+            (*d).csys_evfid = -1;
+        }
+    }
     0
 }
 
@@ -6270,6 +6521,10 @@ fn cdrom_driver_init() {
         (*d).ncmd_evfid = create_ef(2);
         (*d).sfile_evfid = create_ef(2);
         (*d).fio_fsv_evfid = create_ef(2);
+        #[cfg(feature = "xosd")]
+        {
+            (*d).csys_evfid = create_ef(2);
+        }
         v_clear_event((*d).intr_evfid, !0x04u32);
         v_clear_event((*d).intr_evfid, !0x10u32);
         v_set_event((*d).intr_evfid, 0x29);
@@ -6277,12 +6532,34 @@ fn cdrom_driver_init() {
         v_set_event((*d).scmd_evfid, 1);
         v_set_event((*d).sfile_evfid, 1);
         v_set_event((*d).fio_fsv_evfid, 1);
+        #[cfg(feature = "xosd")]
+        {
+            v_set_event((*d).csys_evfid, 1);
+        }
         let mut unused: i32 = 0;
         sceCdSC(0xFFFF_FFF3u32 as i32, &mut unused);
         let mut i = 0usize;
         while i < (*d).fh.len() {
             (*d).fh.as_mut_ptr().add(i).write(FhInfo::new());
             i += 1;
+        }
+        #[cfg(feature = "xosd")]
+        {
+            set_cdvd_dev5_base_addr_atapi(2);
+            let mut i = 0;
+            while i < 600 && rd8(0x15) == 0 {
+                v_delay(16000);
+                i += 1;
+            }
+            (*d).cd_mode_ps2_atapi = if rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 == 0
+                && rd8(0x15) & 0x80 == 0
+                && rd8(0x0F) != 6
+            {
+                2
+            } else {
+                1
+            };
+            set_cdvd_dev5_base_addr_atapi((*d).cd_mode_ps2_atapi);
         }
     }
 }
@@ -6499,6 +6776,313 @@ fn get_cdvd_register(regnr: i32) -> i32 {
             v_set_event((*d).csys_evfid, 1);
         }
         regval
+    }
+}
+
+/// `cdvdman_get_renewal_date` (XOSD): model renewal date.
+#[cfg(feature = "xosd")]
+#[inline(never)]
+fn cdvdman_get_renewal_date(buffer: *mut u8, status: *mut u32) -> i32 {
+    unsafe {
+        let mut rdata = [0u8; 6];
+        let wdata = [0xFDu8];
+        *status = SCE_CD_ER_NO as u32;
+        let retval = set_prev_command(0x03, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 6, 1);
+        if retval != 0 {
+            *status = rdata[0] as u32;
+        }
+        core::ptr::copy_nonoverlapping(rdata.as_ptr().add(1), buffer, 5);
+        retval
+    }
+}
+
+/// `cdvdman_change_drive` (XOSD): reset/prime the eventflags and the
+/// DEV5 window for the requested drive mode (1 = ATAPI writer).
+#[cfg(feature = "xosd")]
+#[inline(never)]
+fn cdvdman_change_drive(mode: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let _ = ClearEventFlag((*d).csys_evfid, !1u32);
+        if mode == 1 {
+            let _ = ClearEventFlag((*d).fio_fsv_evfid, !1u32);
+            let _ = ClearEventFlag((*d).sfile_evfid, !1u32);
+            let _ = ClearEventFlag((*d).scmd_evfid, !1u32);
+            let _ = ClearEventFlag((*d).ncmd_evfid, !1u32);
+            set_cdvd_dev5_base_addr_atapi(1);
+            if (*d).cd_atapi_evfid != -1 {
+                let _ = SetEventFlag((*d).cd_atapi_evfid, 3);
+            }
+            if (*d).adma_evfid != -1 {
+                let _ = SetEventFlag((*d).adma_evfid, 1);
+            }
+            if (*d).acmd_evfid != -1 {
+                let _ = SetEventFlag((*d).acmd_evfid, 1);
+            }
+            let _ = SetEventFlag((*d).scmd_evfid, 1);
+            let _ = SetEventFlag((*d).fio_fsv_evfid, 1);
+        } else {
+            let _ = ClearEventFlag((*d).scmd_evfid, !1u32);
+            if (*d).acmd_evfid != -1 {
+                let _ = ClearEventFlag((*d).acmd_evfid, !1u32);
+            }
+            if (*d).adma_evfid != -1 {
+                let _ = ClearEventFlag((*d).adma_evfid, !1u32);
+            }
+            if (*d).cd_atapi_evfid != -1 {
+                let _ = ClearEventFlag((*d).cd_atapi_evfid, !3u32);
+            }
+            set_cdvd_dev5_base_addr_atapi(mode);
+            let _ = SetEventFlag((*d).ncmd_evfid, 1);
+            let _ = SetEventFlag((*d).scmd_evfid, 1);
+            let _ = SetEventFlag((*d).sfile_evfid, 1);
+            let _ = SetEventFlag((*d).fio_fsv_evfid, 1);
+        }
+        let _ = SetEventFlag((*d).csys_evfid, 1);
+        1
+    }
+}
+
+/// `sceCdChgSpdlCtrl` (XOSD): spindle control for the writer drive.
+#[cfg(feature = "xosd")]
+#[inline(never)]
+fn sceCdChgSpdlCtrl(mode: i32) -> u32 {
+    let ndata = [mode as u8];
+    let retval = !(cdvdman_send_ncmd(0x0F, ndata.as_ptr(), 1, 0xF, core::ptr::null(), 0) as u32);
+    retval >> 31
+}
+
+/// XOSD drive-change callback (`m_chgsys_callback`).
+#[cfg(feature = "xosd")]
+type ChgsysCallback = extern "C" fn(*mut c_void, i32) -> i32;
+
+/// `sceCdChgSys` (XOSD): switch between the PS2 drive and the ATAPI
+/// writer drive, waiting for the in-flight commands and re-syncing the
+/// spindle. Returns the drive mode that was active on entry.
+#[cfg(feature = "xosd")]
+#[inline(never)]
+fn sceCdChgSys(use_writer_drive: u32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        if QueryIntrContext() != 0 {
+            return 0;
+        }
+        v_wait_event((*d).csys_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+        let current_mode = update_cd_mode_ps2_atapi();
+        if use_writer_drive == 0 {
+            (*d).cd_mode_ps2_atapi = current_mode;
+        }
+        if use_writer_drive != 0
+            && (use_writer_drive != current_mode as u32 || (*d).cd_mode_ps2_atapi != current_mode)
+        {
+            let mut disc_type: i32;
+            if use_writer_drive == 1 {
+                v_wait_event((*d).fio_fsv_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+                v_wait_event((*d).sfile_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+                sceCdSync(0);
+                v_wait_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+                v_wait_event((*d).ncmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+                set_cdvd_dev5_base_addr_atapi(2);
+                disc_type = rd8(0x0F) as i32;
+                if (*d).vernotxxx1x != 0 {
+                    if rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 != 0 {
+                        (*d).chgsys_writer_drive_shell_is_open = 1;
+                    }
+                    if (!(rd8(0x15) & 0x80 != 0) && rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 == 0)
+                        || rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 != 0
+                    {
+                        let mut last_err = 2;
+                        while last_err != SCE_CD_ER_NO && last_err != SCE_CD_ER_ABRT {
+                            while sceCdChgSpdlCtrl(0) == 0 {
+                                v_delay(16000);
+                            }
+                            sceCdSync(3);
+                            last_err = sceCdGetError();
+                            if last_err != SCE_CD_ER_NO {
+                                v_delay(250000);
+                            }
+                        }
+                    }
+                }
+                set_cdvd_dev5_base_addr_atapi(1);
+                (*d).cd_mode_ps2_atapi = 1;
+                if (*d).vernotxxx1x != 0
+                    && disc_type != SCE_CD_NODISC
+                    && (*d).chgsys_callback_next_disktype_last != 0
+                    && !(*d).chgsys_callback.is_null()
+                {
+                    let cb: ChgsysCallback =
+                        core::mem::transmute::<*mut c_void, ChgsysCallback>((*d).chgsys_callback);
+                    let mut i = 0;
+                    while i < 10
+                        && cb(
+                            core::ptr::addr_of_mut!((*d).chgsys_callback_next_disktype) as *mut c_void,
+                            1,
+                        ) != 0
+                    {
+                        v_delay(16000);
+                        i += 1;
+                    }
+                    (*d).chgsys_callback_next_disktype_last = SCE_CD_NODISC;
+                }
+                if (*d).cd_atapi_evfid != -1 {
+                    let _ = SetEventFlag((*d).cd_atapi_evfid, 3);
+                }
+                if (*d).adma_evfid != -1 {
+                    let _ = SetEventFlag((*d).adma_evfid, 1);
+                }
+                if (*d).acmd_evfid != -1 {
+                    let _ = SetEventFlag((*d).acmd_evfid, 1);
+                }
+                let _ = SetEventFlag((*d).scmd_evfid, 1);
+                let _ = SetEventFlag((*d).fio_fsv_evfid, 1);
+            } else {
+                v_wait_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+                if (*d).acmd_evfid != -1 {
+                    v_wait_event((*d).acmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+                }
+                if (*d).adma_evfid != -1 {
+                    v_wait_event((*d).adma_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits);
+                }
+                if (*d).cd_atapi_evfid != -1 {
+                    v_wait_event((*d).cd_atapi_evfid, 3, WEF_AND | WEF_CLEAR, &mut efbits);
+                }
+                set_cdvd_dev5_base_addr_atapi(1);
+                (*d).chgsys_callback_next_disktype = SCE_CD_DETCTDVDD;
+                if (*d).vernotxxx1x != 0 {
+                    set_cdvd_dev5_base_addr_atapi(2);
+                    disc_type = rd8(0x0F) as i32;
+                    set_cdvd_dev5_base_addr_atapi(1);
+                    if disc_type == 6 && !(*d).chgsys_callback.is_null() {
+                        let cb: ChgsysCallback =
+                            core::mem::transmute::<*mut c_void, ChgsysCallback>((*d).chgsys_callback);
+                        let mut i = 0;
+                        while i < 10
+                            && cb(
+                                core::ptr::addr_of_mut!((*d).chgsys_callback_next_disktype)
+                                    as *mut c_void,
+                                0,
+                            ) != 0
+                        {
+                            v_delay(16000);
+                            i += 1;
+                        }
+                        if i == 10 {
+                            (*d).chgsys_callback_next_disktype = SCE_CD_DETCTDVDD;
+                        }
+                        if (*d).chgsys_callback_next_disktype == 256 {
+                            (*d).chgsys_callback_next_disktype_last =
+                                (*d).chgsys_callback_next_disktype;
+                            (*d).chgsys_callback_next_disktype = SCE_CD_DETCTDVDD;
+                        }
+                    }
+                }
+                set_cdvd_dev5_base_addr_atapi(use_writer_drive as i32);
+                (*d).cd_mode_ps2_atapi = use_writer_drive as i32;
+                disc_type = rd8(0x0F) as i32;
+                if (*d).vernotxxx1x != 0 {
+                    if ((rd8(0x15) & 0x80 != 0) && rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 == 0)
+                        || rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 != 0
+                    {
+                        let mut last_err = 2;
+                        while last_err != SCE_CD_ER_NO
+                            && last_err != SCE_CD_ER_ABRT
+                            && last_err != SCE_CD_ER_PRM
+                        {
+                            if rd8(REG_STATUS) & SCE_CD_STAT_SHELL_OPEN as u8 != 0 {
+                                (*d).chgsys_callback_next_disktype = SCE_CD_DETCT;
+                            }
+                            while sceCdChgSpdlCtrl((*d).chgsys_callback_next_disktype) == 0 {
+                                v_delay(16000);
+                            }
+                            sceCdSync(3);
+                            last_err = sceCdGetError();
+                            if last_err != SCE_CD_ER_NO {
+                                v_delay(250000);
+                            }
+                        }
+                    }
+                } else {
+                    let _ = disc_type;
+                }
+                let _ = SetEventFlag((*d).ncmd_evfid, 1);
+                let _ = SetEventFlag((*d).scmd_evfid, 1);
+                let _ = SetEventFlag((*d).sfile_evfid, 1);
+                let _ = SetEventFlag((*d).fio_fsv_evfid, 1);
+            }
+        }
+        let _ = SetEventFlag((*d).csys_evfid, 1);
+        current_mode
+    }
+}
+
+/// `sc_ffffffd8` (XOSD, `sceCdSC(0xFFFFFFD8)`): reject the disk.
+#[cfg(feature = "xosd")]
+#[inline(never)]
+fn sc_ffffffd8(status: *mut u32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        let retval = set_prev_command(0x34, core::ptr::null(), 0, status as *mut u8, 1, 1);
+        if retval == 0 {
+            return 0;
+        }
+        (*data()).atapi_disk_ejected = 0;
+        retval
+    }
+}
+
+/// `sceCdSetMediumRemoval` (XOSD): arm/disarm medium removal handling.
+#[cfg(feature = "xosd")]
+#[inline(never)]
+fn sceCdSetMediumRemoval(wanted_val: u8, status: *mut u32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        let d = data();
+        let saved = (*d).medium_removal_state;
+        (*d).medium_removal_state = wanted_val;
+        let wdata = [wanted_val];
+        let retval = set_prev_command(0x31, wdata.as_ptr(), 1, status as *mut u8, 1, 1);
+        if retval == 0 || *status != 0 {
+            (*d).medium_removal_state = saved;
+        }
+        CpuResumeIntr(state);
+        retval
+    }
+}
+
+/// `sceCdGetMediumRemoval` (XOSD): query the drive's removal state.
+#[cfg(feature = "xosd")]
+#[inline(never)]
+fn sceCdGetMediumRemoval(param: *mut u32, status: *mut u32) -> i32 {
+    unsafe {
+        let mut rdata = [0u8; 2];
+        *param = 0;
+        if !(*data()).minver_50600 {
+            *status = 256;
+            return 1;
+        }
+        *status = SCE_CD_ER_NO as u32;
+        let retval = set_prev_command(0x32, core::ptr::null(), 0, rdata.as_mut_ptr(), 2, 1);
+        if retval == 0 {
+            return 0;
+        }
+        *status = rdata[0] as u32;
+        *param = rdata[1] as u32;
+        if rdata[0] == 0 {
+            (*data()).medium_removal_state = rdata[1];
+        }
+        retval
     }
 }
 
