@@ -17,8 +17,9 @@
 //! carries all 9 regs per phase. Phase 4 re-inits the display
 //! with the entry CMOD mode (SMODE1 bits 13..15: 3=PAL else
 //! NTSC), draws the readout with an embedded 3x5 font, holds
-//! 10 s for a photo, then flushes mc0 once and restores the
-//! entry registers before exiting. Watchdog-guarded (started
+//! 10 s for a photo, and rewrites mc0:/T28.TXT after every phase
+//! (a later phase may hang), then restores the entry registers
+//! before exiting. Watchdog-guarded (started
 //! before FileIo::init so an init wedge exits cleanly).
 
 #![no_std]
@@ -348,6 +349,9 @@ fn main() -> ! {
     let e_bgcolor = regs::read_reg(regs::REG_BGCOLOR);
     let entry = read_regs();
     log_regs("entry regs:", 0, &entry);
+    // Flush after every phase: a later GIF send may hang, and the
+    // mc0 file must already hold the readbacks collected so far.
+    log_flush_once();
 
     let fb = match vram_allocate(640, 512, Psm::Ps32, ALIGN_PAGE_WORDS) {
         Some(address) => Framebuffer {
@@ -367,6 +371,7 @@ fn main() -> ! {
     let display = Display::init(fb, VideoMode::PAL);
     let after_pal = read_regs();
     log_regs("after PAL init:", 1, &after_pal);
+    log_flush_once();
     display.clear_finish_flag();
     let mut packet = Packet::new();
     packet.setup_environment(&fb);
@@ -383,6 +388,7 @@ fn main() -> ! {
     let display = Display::init(fb, VideoMode::NTSC);
     let after_ntsc = read_regs();
     log_regs("after NTSC init:", 2, &after_ntsc);
+    log_flush_once();
     display.clear_finish_flag();
     let mut packet = Packet::new();
     packet.setup_environment(&fb);
@@ -410,6 +416,7 @@ fn main() -> ! {
     regs::write_reg(regs::REG_PMODE, e_pmode);
     let after_restore = read_regs();
     log_regs("after restore:", 3, &after_restore);
+    log_flush_once();
     hold_ms(2000);
 
     // Phase 4: on-screen readout in the entry CMOD timing.
