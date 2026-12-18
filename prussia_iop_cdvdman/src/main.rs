@@ -558,6 +558,8 @@ struct Inner {
     chgsys_writer_drive_shell_is_open: i32,
     /// `m_var_sc_ffffffdb`.
     var_sc_ffffffdb: i32,
+    /// `g_cdvdman_apply_scmd_sema` (OSD serialization of ApplySCmd).
+    apply_scmd_sema: i32,
     /// XOSD eventflag ids (`g_cdvdman_csys_evfid`, `g_cd_atapi_evfid`,
     /// `g_acmd_evfid`, `g_adma_evfid`; -1 = unused).
     csys_evfid: i32,
@@ -725,6 +727,7 @@ static mut DATA: Inner = Inner {
     chgsys_callback_next_disktype_last: 0,
     chgsys_writer_drive_shell_is_open: 1,
     var_sc_ffffffdb: 0,
+    apply_scmd_sema: -1,
     csys_evfid: -1,
     cd_atapi_evfid: -1,
     acmd_evfid: -1,
@@ -2149,8 +2152,16 @@ pub extern "C" fn sceCdRV(
     unsafe {
         let d = data();
         let mut efbits: u32 = 0;
-        if sceCdGetDiskType() != SCE_CD_PS2DVD
-            || ((*d).mmode != 2 && (*d).mmode != 0xFF)
+        #[cfg(feature = "xosd")]
+        let disk = get_disk_type_ex();
+        #[cfg(not(feature = "xosd"))]
+        let disk = sceCdGetDiskType();
+        let mut bad = disk != SCE_CD_PS2DVD;
+        #[cfg(not(feature = "osd"))]
+        {
+            bad = bad || ((*d).mmode != 2 && (*d).mmode != 0xFF);
+        }
+        if bad
             || v_poll_event((*d).ncmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND
         {
             return 0;
@@ -2298,12 +2309,23 @@ fn cdvdman_readfull(lsn: u32, sectors: u32, buf: *mut c_void, mode: *const CdRMo
                 dma3_param.howto = 140;
             }
         }
-        match sceCdGetDiskType() {
-            SCE_CD_PSCDDA | SCE_CD_PS2CDDA | SCE_CD_CDDA => {}
-            _ => return 0,
+        #[cfg(feature = "osd")]
+        {
+            (*d).dvd_flag = cdvdman_isdvd();
         }
-        if (*d).mmode != 1 && (*d).mmode != 0xFF {
-            return 0;
+        #[cfg(not(feature = "osd"))]
+        {
+            #[cfg(feature = "xosd")]
+            let disk = get_disk_type_ex();
+            #[cfg(not(feature = "xosd"))]
+            let disk = sceCdGetDiskType();
+            match disk {
+                SCE_CD_PSCDDA | SCE_CD_PS2CDDA | SCE_CD_CDDA => {}
+                _ => return 0,
+            }
+            if (*d).mmode != 1 && (*d).mmode != 0xFF {
+                return 0;
+            }
         }
         let mut ndata = [0u8; 11];
         core::ptr::copy_nonoverlapping(&lsn as *const u32 as *const u8, ndata.as_mut_ptr(), 4);
@@ -2750,32 +2772,161 @@ fn set_prev_command(
     }
 }
 
-/// `sceCdApplySCmd`: synchronous S command (upstream parks the
-/// command when a read is in flight; ported via `set_prev_command`).
-#[no_mangle]
-pub extern "C" fn sceCdApplySCmd(cmd_num: u8, in_buff: *const c_void, in_size: u16, out_buff: *mut c_void) -> i32 {
-    let r = set_prev_command(cmd_num as i32, in_buff as *const u8, in_size as i32, out_buff as *mut u8, 16, 1);
-    (r != 0) as i32
+/// `cdvdman_send_scmd2`: S command writer on the raw DEV5 port.
+#[allow(dead_code)]
+#[inline(never)]
+fn cdvdman_send_scmd2(
+    cmd: i32,
+    sdata: *const u8,
+    sdlen: i32,
+    rdata: *mut u8,
+    rdlen: i32,
+    check_sef: i32,
+) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        let mut rdstart = [0u8; 64];
+        if check_sef == 1
+            && v_poll_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND
+        {
+            return 0;
+        }
+        let mut i = 0;
+        while i <= 0 {
+            if rd8(REG_SDATAIN) & 0x80 != 0 {
+                if check_sef == 1 {
+                    v_set_event((*d).scmd_evfid, 1);
+                }
+                return 0;
+            }
+            while rd8(REG_SDATAIN) & 0x40 == 0 {}
+            let mut j = 0;
+            while j < sdlen {
+                wr8(REG_SDATAIN, *sdata.add(j as usize));
+                j += 1;
+            }
+            wr8(REG_SCOMMAND, cmd as u8);
+            while rd8(REG_SDATAIN) & 0x80 != 0 {
+                #[cfg(not(feature = "xosd"))]
+                v_delay(100);
+            }
+            let mut cmdresoverflow = 0;
+            let mut j = 0;
+            while rd8(REG_SDATAIN) & 0x40 == 0 {
+                if j >= rdlen {
+                    cmdresoverflow = 1;
+                    break;
+                }
+                rdstart[j as usize] = rd8(REG_SDATAOUT);
+                j += 1;
+            }
+            if (cmdresoverflow == 0 && j >= rdlen) || rdlen == 16 {
+                break;
+            }
+            while rd8(REG_SDATAIN) & 0x20 == 0 {}
+            i += 1;
+        }
+        if i == 1 {
+            if check_sef == 1 {
+                v_set_event((*d).scmd_evfid, 1);
+            }
+            return 0;
+        }
+        let mut j = 0;
+        while j < rdlen {
+            *rdata.add(j as usize) = rdstart[j as usize];
+            j += 1;
+        }
+        if check_sef == 1 {
+            v_set_event((*d).scmd_evfid, 1);
+        }
+        1
+    }
 }
 
-/// `sceCdApplySCmd2` (upstream variant with a separate result size).
+/// `signal_sema_timeout_callback` (OSD): release the apply-SCmd sema
+/// when the 0x9000-tick alarm fires.
+#[cfg(feature = "osd")]
+extern "C" fn signal_sema_timeout_callback(userdata: *mut c_void) -> u32 {
+    unsafe { prussia_iop_kernel::imports::iSignalSema(userdata as i32) };
+    0
+}
+
+/// `sceCdApplySCmd`: synchronous S command with upstream's retry loop
+/// (OSD builds serialize through `apply_scmd_sema`).
 #[no_mangle]
-pub extern "C" fn sceCdApplySCmd2(
-    cmd_num: u8,
-    in_buff: *const c_void,
-    in_size: u32,
-    out_buff: *mut c_void,
-    out_size: u32,
-) -> i32 {
-    let r = set_prev_command(
-        cmd_num as i32,
-        in_buff as *const u8,
-        in_size as i32,
-        out_buff as *mut u8,
-        out_size as i32,
-        1,
-    );
-    (r != 0) as i32
+pub extern "C" fn sceCdApplySCmd(cmd_num: u8, in_buff: *const c_void, in_size: u16, out_buff: *mut c_void) -> i32 {
+    #[cfg(feature = "osd")]
+    unsafe {
+        if (*data()).minver_50000 {
+            prussia_iop_kernel::imports::WaitSema((*data()).apply_scmd_sema);
+        }
+    }
+    let mut i = 0;
+    while i <= 2500 {
+        if set_prev_command(cmd_num as i32, in_buff as *const u8, in_size as i32, out_buff as *mut u8, 16, 1) != 0 {
+            #[cfg(feature = "osd")]
+            unsafe {
+                if (*data()).minver_50000 {
+                    let mut sysclk = SysClock { hi: 0, lo: 0x9000 };
+                    SetAlarm(
+                        &mut sysclk,
+                        signal_sema_timeout_callback,
+                        (*data()).apply_scmd_sema as *mut c_void,
+                    );
+                } else {
+                    v_delay(2000);
+                }
+            }
+            #[cfg(not(feature = "osd"))]
+            v_delay(2000);
+            return 1;
+        }
+        v_delay(2000);
+        i += 1;
+    }
+    0
+}
+
+/// `sceCdApplySCmd2`: XOSD forwards to `sceCdApplySCmd`, otherwise the
+/// raw S command writer is used.
+#[no_mangle]
+pub extern "C" fn sceCdApplySCmd2(cmd_num: u8, in_buff: *const c_void, in_size: u32, out_buff: *mut c_void) -> i32 {
+    #[cfg(feature = "xosd")]
+    {
+        sceCdApplySCmd(cmd_num, in_buff, in_size as u16, out_buff)
+    }
+    #[cfg(not(feature = "xosd"))]
+    {
+        let mut i = 0;
+        while i <= 2500 {
+            if cdvdman_send_scmd2(cmd_num as i32, in_buff as *const u8, in_size as i32, out_buff as *mut u8, 16, 1) != 0 {
+                return 1;
+            }
+            v_delay(2000);
+            i += 1;
+        }
+        0
+    }
+}
+
+/// `sceCdApplySCmd3` (OSD): retrying S command with a delay before
+/// each attempt.
+#[cfg(feature = "osd")]
+#[allow(dead_code)]
+#[no_mangle]
+pub extern "C" fn sceCdApplySCmd3(cmd_num: u8, in_buff: *const c_void, in_size: u32, out_buff: *mut c_void) -> i32 {
+    let mut i = 0;
+    while i <= 2500 {
+        v_delay(2000);
+        if set_prev_command(cmd_num as i32, in_buff as *const u8, in_size as i32, out_buff as *mut u8, 16, 1) != 0 {
+            v_delay(2000);
+            return 1;
+        }
+        i += 1;
+    }
+    0
 }
 
 /// `sceCdApplyNCmd`.
@@ -3147,7 +3298,7 @@ fn cdvdman_read_id(mode: i32, buf: *mut i32) -> i32 {
     }
 }
 
-#[cfg(feature = "dnas")]
+#[cfg(any(feature = "dnas", feature = "osd"))]
 #[inline(never)]
 fn cdvdman_ncmd_sender_0c(arg1: i32, arg2: u32, arg3: u32) -> i32 {
     unsafe {
@@ -3581,14 +3732,20 @@ pub extern "C" fn sceCdSC(code: i32, param: *mut i32) -> i32 {
                 }
                 1
             }
-            -12 => match sceCdGetDiskType() {
-                SCE_CD_PSCD | SCE_CD_PSCDDA | SCE_CD_PS2CD | SCE_CD_PS2CDDA => {
-                    ((*d).mmode == 1 || (*d).mmode == 0xFF) as i32
+            -12 => {
+                if cfg!(feature = "osd") {
+                    1
+                } else {
+                    match sceCdGetDiskType() {
+                        SCE_CD_PSCD | SCE_CD_PSCDDA | SCE_CD_PS2CD | SCE_CD_PS2CDDA => {
+                            ((*d).mmode == 1 || (*d).mmode == 0xFF) as i32
+                        }
+                        SCE_CD_PS2DVD => ((*d).mmode == 2 || (*d).mmode == 0xFF) as i32,
+                        SCE_CD_CDDA => ((*d).mmode == 0xFF) as i32,
+                        _ => 0,
+                    }
                 }
-                SCE_CD_PS2DVD => ((*d).mmode == 2 || (*d).mmode == 0xFF) as i32,
-                SCE_CD_CDDA => ((*d).mmode == 0xFF) as i32,
-                _ => 0,
-            },
+            }
             -11 => (*d).intr_evfid,
             -10 => {
                 let mut efbits: u32 = 0;
@@ -3965,7 +4122,13 @@ fn l1start(toc: *const u8) -> u32 {
 fn dvd_dual_infochk() -> i32 {
     unsafe {
         let d = data();
-        if QueryIntrContext() != 0 || !(cdvdman_mediactl(4) != 0 || ((*d).dual_opo as u8) == 0xFF) {
+        #[cfg(feature = "osd")]
+        let mediactl_code = 3;
+        #[cfg(not(feature = "osd"))]
+        let mediactl_code = 4;
+        if QueryIntrContext() != 0
+            || !(cdvdman_mediactl(mediactl_code) != 0 || ((*d).dual_opo as u8) == 0xFF)
+        {
             return 1;
         }
         if cdvdman_readtoc(ptoc(), 0, 3) == 0 {
@@ -5056,6 +5219,11 @@ extern "C" fn cdrom_open(file: *mut IopFile, name: *const u8, mode: i32, _arg4: 
                     }
                 }
             }
+        } else if cfg!(feature = "osd")
+            && c_strcmp(filename.as_ptr(), b"sce_dev5;1\0".as_ptr()) == 0
+        {
+            fp.lsn = -1i32 as u32;
+            fp.size = 0;
         } else {
             devready_tmp = cdvdman_devready();
             if devready_tmp < 0 {
@@ -5387,6 +5555,29 @@ extern "C" fn cdrom_read(file: *mut IopFile, buf: *mut u8, nbytes: i32) -> i32 {
 /// spindle speed through the IOP path; everything else is `-EIO`.
 extern "C" fn cdrom_ioctl_op(_file: *mut IopFile, arg: i32, param: *mut c_void) -> i32 {
     match arg {
+        #[cfg(feature = "osd")]
+        0x6310 => cop0_prid() as i32,
+        #[cfg(feature = "osd")]
+        0x6311 => unsafe {
+            if cop0_prid() < 35 {
+                return -22; // -EINVAL
+            }
+            let p = 0xBF80_8284usize as *mut u32;
+            if *(param as *const u32) != 0 {
+                core::ptr::write_volatile(p, core::ptr::read_volatile(p) | 1);
+            } else {
+                core::ptr::write_volatile(p, core::ptr::read_volatile(p) & !1);
+            }
+            0
+        },
+        #[cfg(feature = "osd")]
+        0x6312 => unsafe {
+            if cop0_prid() >= 35 {
+                (core::ptr::read_volatile(0xBF80_8284usize as *const u32) & 1) as i32
+            } else {
+                -22
+            }
+        },
         0x10000 => {
             unsafe {
                 (*data()).spinnom = -1;
@@ -5394,6 +5585,23 @@ extern "C" fn cdrom_ioctl_op(_file: *mut IopFile, arg: i32, param: *mut c_void) 
             sceCdSpinCtrlIOP(param as u32);
             0
         }
+        #[cfg(feature = "osd")]
+        0x10008 => unsafe {
+            let p = param as *const u32;
+            sceCdDecSet(*p as u8, *p.add(1) as u8, *p.add(2) as u8);
+            0
+        },
+        #[cfg(feature = "osd")]
+        0x10020 => unsafe {
+            let p = param as *const u32;
+            if sceCdReadKey(*p as u8, *p.add(1) as u8, *p.add(2), (param as *mut u8).add(12)) != 0 {
+                1
+            } else {
+                -16 // -EBUSY
+            }
+        },
+        #[cfg(feature = "osd")]
+        0x10030 => sceCdGetDiskType(),
         _ => -EIO_,
     }
 }
@@ -6524,6 +6732,18 @@ fn cdrom_driver_init() {
         #[cfg(feature = "xosd")]
         {
             (*d).csys_evfid = create_ef(2);
+        }
+        #[cfg(feature = "osd")]
+        {
+            let sema = prussia_iop_kernel::sema::IopSema {
+                attr: 1,
+                option: 0,
+                initial: 1,
+                max: 1,
+            };
+            (*d).apply_scmd_sema = prussia_iop_kernel::imports::CreateSema(
+                core::ptr::addr_of!(sema) as *const c_void,
+            );
         }
         v_clear_event((*d).intr_evfid, !0x04u32);
         v_clear_event((*d).intr_evfid, !0x10u32);
@@ -8130,6 +8350,121 @@ pub extern "C" fn sceCdSetHDMode(mode: u32) -> i32 {
         let wdata = [mode as u8; 1];
         let mut rdata = [0u8; 1];
         (set_prev_command(0x0C, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 1, 1) != 0 && rdata[0] == 0) as i32
+    }
+}
+
+/// `sceCdReadSUBQ` (OSD): sub-Q data from the drive.
+#[cfg(feature = "osd")]
+#[allow(dead_code)]
+#[no_mangle]
+pub extern "C" fn sceCdReadSUBQ(buffer: *mut c_void, status: *mut u32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        let mut rdata = [0u8; 11];
+        if v_poll_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND {
+            return 0;
+        }
+        wr8(0x09, 0);
+        let retval = cdvdman_send_scmd2(0x02, core::ptr::null(), 0, rdata.as_mut_ptr(), 11, 0);
+        core::ptr::copy_nonoverlapping(rdata.as_ptr().add(1), buffer as *mut u8, 10);
+        let mut dev5_reg_00e = 0u8;
+        let mut dev5_reg_00d = 0u8;
+        let mut dev5_reg_00c = 0u8;
+        let mut i = 0;
+        while i < 10 {
+            dev5_reg_00e = rd8(0x0E);
+            dev5_reg_00d = rd8(0x0D);
+            dev5_reg_00c = rd8(0x0C);
+            let tmp00e = rd8(0x0E);
+            let tmp00d = rd8(0x0D);
+            let tmp00c = rd8(0x0C);
+            if dev5_reg_00e == tmp00e && dev5_reg_00d == tmp00d && dev5_reg_00c == tmp00c {
+                break;
+            }
+            i += 1;
+        }
+        if i != 10 {
+            let b = buffer as *mut u8;
+            *b.add(9) = dev5_reg_00e;
+            *b.add(8) = dev5_reg_00d;
+            *b.add(7) = dev5_reg_00c;
+        }
+        *status = rdata[0] as u32;
+        v_set_event((*d).scmd_evfid, 1);
+        retval
+    }
+}
+
+/// `sceCdReadKey` (OSD): read and deobfuscate the drive's unique key.
+#[cfg(feature = "osd")]
+#[allow(dead_code)]
+#[no_mangle]
+pub extern "C" fn sceCdReadKey(arg1: u8, arg2: u8, command: u32, key: *mut u8) -> i32 {
+    unsafe {
+        let d = data();
+        let mut rmode = CdRMode {
+            spindlctrl: 0x12,
+            datapattern: 0,
+            trycount: 0,
+            pad: 0,
+        };
+        let mut sectorbuf = [0u8; 0x800];
+        let mut efbits: u32 = 0;
+        let mut command = command;
+        if cdvdman_isdvd() != 0 && arg1 == 0 {
+            if dvd_dual_infochk() == 0 {
+                return 0;
+            }
+            command = lsn_dual_chg(command);
+        }
+        sceCdRead0(
+            command,
+            1,
+            sectorbuf.as_mut_ptr() as *mut c_void,
+            &mut rmode,
+            0,
+            core::ptr::null_mut(),
+        );
+        sceCdSync(3);
+        let mut i = 0;
+        while i < 300 {
+            if cdvdman_ncmd_sender_0c(arg1 as i32, arg2 as u32, command.wrapping_add(i)) == 0 {
+                return 0;
+            }
+            sceCdSync(3);
+            if (*d).last_error as i32 == SCE_CD_ER_NO {
+                break;
+            }
+            i += 1;
+        }
+        v_wait_event((*d).scmd_evfid, 1, WEF_AND, &mut efbits);
+        core::ptr::write_bytes(key, 0, 16);
+        let dev5_reg_038 = rd8(0x38);
+        if dev5_reg_038 & 1 != 0 {
+            *key.add(0) = rd8(0x20) ^ rd8(0x39);
+            *key.add(1) = rd8(0x21) ^ rd8(0x39);
+            *key.add(2) = rd8(0x22) ^ rd8(0x39);
+            *key.add(3) = rd8(0x23) ^ rd8(0x39);
+            *key.add(4) = rd8(0x24) ^ rd8(0x39);
+        }
+        if dev5_reg_038 & 2 != 0 {
+            *key.add(5) = rd8(0x28) ^ rd8(0x39);
+            *key.add(6) = rd8(0x29) ^ rd8(0x39);
+            *key.add(7) = rd8(0x2A) ^ rd8(0x39);
+            *key.add(8) = rd8(0x2B) ^ rd8(0x39);
+            *key.add(9) = rd8(0x2C) ^ rd8(0x39);
+        }
+        if dev5_reg_038 & 4 != 0 {
+            *key.add(10) = rd8(0x30) ^ rd8(0x39);
+            *key.add(11) = rd8(0x31) ^ rd8(0x39);
+            *key.add(12) = rd8(0x32) ^ rd8(0x39);
+            *key.add(13) = rd8(0x33) ^ rd8(0x39);
+            *key.add(14) = rd8(0x34) ^ rd8(0x39);
+        }
+        *key.add(15) = dev5_reg_038 & 7;
+        v_set_event((*d).scmd_evfid, 1);
+        1
     }
 }
 
