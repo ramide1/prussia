@@ -140,9 +140,18 @@ impl VideoMode {
     /// EE-side file reads of ROMVER wedge on hardware after a
     /// launcher exec (IOP->EE read path), which hung display
     /// init before the GS was ever programmed.
+    /// Video mode of the console, without any SIF I/O.
+    ///
+    /// Reads the GS SMODE1 CMOD field (2 = NTSC, 3 = PAL), which the
+    /// BIOS/launcher already programmed for this console. Reading
+    /// `rom0:ROMVER` here would be an IOP->EE bulk read before the
+    /// display is up: that wedge on hardware after a
+    /// uLaunchELF/OPL launch (see HW_T26/HW_T29 notes) and leaves a
+    /// black screen. Falls back to NTSC when the field is 0/unexpected.
     pub fn for_console() -> Self {
-        match romver() {
-            Some(bytes) if bytes[4] == b'E' => Self::PAL,
+        let smode1 = regs::read_reg(regs::REG_SMODE1);
+        match (smode1 >> 13) & 0x7 {
+            3 => Self::PAL,
             _ => Self::NTSC,
         }
     }
