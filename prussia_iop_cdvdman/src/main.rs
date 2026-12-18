@@ -22,10 +22,13 @@
 //! (the normal PTP/OTP seek-time layer adaptation IS ported:
 //! `DvdDual_infochk` + the 0x10 LSN shift in the read, seek and
 //! `sceCdSC(-23)` paths),
-//! read-retry accounting and decryption
-//! (`sceCdDecSet` is a no-op in the non-DNAS build upstream too),
-//! and `sceCdReadChain`'s chained DMA (ps2sdk stubs it out; this
+//! `sceCdReadChain`'s chained DMA (ps2sdk stubs it out; this
 //! port walks the chain with sequential reads and returns 1).
+//! The read2 machine IS ported: `cdvdman_read` chunks reads through
+//! the ptoc bounce buffer, `read_cdvd_cb` verifies every sector
+//! header, `Read2intrCDVD` continues/retries chunks, the read-timeout
+//! alarm aborts stuck reads and `cdvdman_intr_cb` runs the recovery
+//! state machine.
 //! Upstream's `disc_read` return convention (0 after a clean read,
 //! `size` on error or cache hit) is preserved verbatim, as is the
 //! `has_success` initialization that makes its path-cache lookup
@@ -62,7 +65,7 @@ use prussia_iop_kernel::eventflag::IopEvent;
 use prussia_iop_kernel::imports::{
     AddDrv, ClearEventFlag, CreateEventFlag, CpuResumeIntr, CpuSuspendIntr, DelayThread, DelDrv,
     DisableIntr, EnableIntr, FlushDcache, GetThreadId, PollEventFlag, QueryBootMode, QueryIntrContext,
-    ReferEventFlagStatus, RegisterIntrHandler, ReleaseIntrHandler, SetAlarm, CancelAlarm, SetEventFlag,
+    ReferEventFlagStatus, RegisterIntrHandler, ReleaseIntrHandler, SetAlarm, CancelAlarm, SetEventFlag, iSetAlarm, iCancelAlarm,
     GetSystemTime, USec2SysClock, WaitEventFlag, iClearEventFlag, iSetEventFlag, SysClock,
     AllocSysMemory, FreeSysMemory,
 };
@@ -125,6 +128,27 @@ pub const SCE_CD_ILLEGAL_MEDIA: i32 = 0xFF;
 
 /// Error (`SCECdErNO`).
 pub const SCE_CD_ER_NO: i32 = 0x00;
+// Other SCECdEr* codes used by the read-recovery machine.
+const SCE_CD_ER_ABRT: i32 = 0x01;
+const SCE_CD_ER_NORDY: i32 = 0x13;
+const SCE_CD_ER_IPI: i32 = 0x20;
+const SCE_CD_ER_READ: i32 = 0x30;
+const SCE_CD_ER_TRMOPN: i32 = 0x31;
+const SCE_CD_ER_EOM: i32 = 0x32;
+
+
+/// `iop_event_info_t` (`thevent.h`); only `curr_bits` is read here.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EventInfo {
+    attr: u32,
+    option: u32,
+    init_bits: u32,
+    curr_bits: u32,
+    num_threads: i32,
+    reserved1: i32,
+    reserved2: i32,
+}
 
 fn reg8(off: usize) -> *mut u8 {
     (DEV5_BASE + off) as *mut u8
@@ -195,6 +219,10 @@ const O_TRUNC: i32 = 0x0400;
 /// `PIOCALLOC` (`hdd-ioctl.h`): preallocate space for the cache file.
 const PIOCALLOC: i32 = 0x7001;
 
+/// `g_cdvdman_cache_sector_count` (a `const int` upstream): sectors
+/// per read chunk in the read2 machine.
+const CACHE_SECTOR_COUNT: i32 = 16;
+
 /// `sceCdRMode` (`libcdvd-common.h`), 4 bytes.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -208,6 +236,14 @@ pub struct CdRMode {
     /// Padding.
     pub pad: u8,
 }
+
+/// Zeroed `sceCdRMode`.
+const CDRMODE_EMPTY: CdRMode = CdRMode {
+    trycount: 0,
+    spindlctrl: 0,
+    datapattern: 0,
+    pad: 0,
+};
 
 /// `sceCdlFILE` (`libcdvd-common.h`), 32 bytes.
 #[repr(C)]
@@ -424,8 +460,62 @@ struct Inner {
     minver_20400: bool,
     cd36key: i32,
     ee_rpc_fno: i32,
-    dec_state: bool,
-    dec_shift: u8,
+    /// Decryption state (upstream `m_dec_state`: 0 off, 1 on, 2 done).
+    dec_state: i32,
+    /// Decryption shift (upstream `m_dec_shift`).
+    dec_shift: i32,
+    /// `m_dvd_flag`: disk is DVD (set by sceCdRead0/sceCdRV).
+    dvd_flag: i32,
+    /// `m_recover_status`: read-recovery state (0 none, 1/2/3 retry).
+    recover_status: i32,
+    /// `m_read_lsn`.
+    read_lsn: i32,
+    /// `m_read_sectors`.
+    read_sectors: i32,
+    /// `m_read_mode` (mode of the in-flight read).
+    read_mode: CdRMode,
+    /// `m_read_callback` (DMA chunk callback for the in-flight read).
+    read_callback: *mut c_void,
+    /// `m_read_chunk_reprocial_32`.
+    read_chunk_reprocial_32: i32,
+    /// `m_dintrlsn`.
+    dintrlsn: i32,
+    /// `m_sync_error`: sector header mismatch counter.
+    sync_error: i32,
+    /// `m_interupt_read_state` (sector header flags of the last chunk).
+    interupt_read_state: i32,
+    /// `m_dec_mode_set` / `m_dec_mode_last_set`.
+    dec_mode_set: u16,
+    dec_mode_last_set: u16,
+    /// `m_last_read_timeout`: last read timed out.
+    last_read_timeout: i32,
+    /// `m_check_version`: decryption XOR byte.
+    check_version: i32,
+    /// `m_waf_set_test`: wait flag snapshot taken by the interrupt.
+    waf_set_test: i32,
+    /// `m_ncmd_intr_count` (incremented per N command interrupt;
+    /// read through the istruct by cdvdfsv upstream).
+    ncmd_intr_count: i32,
+    /// `g_cdvdman_read_alarm_cb_timeout`.
+    read_alarm: SysClock,
+    /// `g_cdvdman_retries`.
+    read_retries: i32,
+    /// `g_cdvdman_rtindex`.
+    read_rtindex: i32,
+    /// `g_cdvdman_last_cmdfunc` (function of the previous command).
+    last_cmdfunc: i32,
+    /// `g_cdvdman_minver_20200`.
+    minver_20200: bool,
+    /// `g_cdvdman_minver_20800`.
+    minver_20800: bool,
+    /// `m_cdvdman_lsn/csec/nsec/rsec/rbuffer/pattern/cdrmode`: the
+    /// in-flight multi-chunk read.
+    cdvdman_lsn: i32,
+    cdvdman_csec: i32,
+    cdvdman_nsec: i32,
+    cdvdman_rsec: i32,
+    cdvdman_rbuffer: i32,
+    cdvdman_cdrmode: CdRMode,
     /// Registered power-off callback (`g_cdvdman_power_off_callback`,
     /// as raw address; 0 = none) and its userdata.
     poff_cb: u32,
@@ -528,8 +618,36 @@ static mut DATA: Inner = Inner {
     minver_20400: false,
     cd36key: 0,
     ee_rpc_fno: 0,
-    dec_state: false,
+    dec_state: 0,
     dec_shift: 0,
+    dvd_flag: 0,
+    recover_status: 0,
+    read_lsn: 0,
+    read_sectors: 0,
+    read_mode: CDRMODE_EMPTY,
+    read_callback: core::ptr::null_mut(),
+    read_chunk_reprocial_32: 0,
+    dintrlsn: 0,
+    sync_error: 0,
+    interupt_read_state: 0,
+    dec_mode_set: 0,
+    dec_mode_last_set: 0,
+    last_read_timeout: 0,
+    check_version: 0,
+    waf_set_test: 0,
+    ncmd_intr_count: 0,
+    read_alarm: SysClock { lo: 0, hi: 0 },
+    read_retries: 0,
+    read_rtindex: 0,
+    last_cmdfunc: 0,
+    minver_20200: false,
+    minver_20800: false,
+    cdvdman_lsn: 0,
+    cdvdman_csec: 0,
+    cdvdman_nsec: 0,
+    cdvdman_rsec: 0,
+    cdvdman_rbuffer: 0,
+    cdvdman_cdrmode: CDRMODE_EMPTY,
     poff_cb: 0,
     poff_userdata: 0,
     st_bufmax: 0,
@@ -603,6 +721,23 @@ fn ptoc() -> *mut u8 {
     unsafe { fsvrbuf_ptr().add(0x924) }
 }
 
+/// `cdvdman_syncdec`: undo the sector scrambling when decryption is on.
+#[inline(never)]
+fn cdvdman_syncdec(decflag: i32, decxor: i32, shift: i32, data: u32) -> i32 {
+    if decflag != 0 {
+        let b = data as u8;
+        let sh = (shift % 8) as u32;
+        (((b << sh) | (b >> (8 - sh))) ^ (decxor as u8)) as i32
+    } else {
+        data as u8 as i32
+    }
+}
+
+/// `optimized_memcpy` (upstream: word-aligned copy helper).
+fn optimized_memcpy(dst: *mut u8, src: *const u8, len: usize) {
+    unsafe { core::ptr::copy_nonoverlapping(src, dst, len) }
+}
+
 /// Filesystem read buffer (`g_cdvdman_fsvrbuf`, 42128 bytes).
 #[repr(C, align(16))]
 struct FsvRbuf([u8; 42128]);
@@ -650,6 +785,48 @@ fn v_wait_event(ef: i32, bits: u32, wait_type: i32, resbits: *mut u32) -> i32 {
 #[inline(never)]
 fn v_delay(usec: u32) {
     unsafe { DelayThread(usec) };
+}
+
+/// `vSetAlarm` (upstream: iSetAlarm in interrupt context, SetAlarm otherwise).
+#[inline(never)]
+fn v_set_alarm(clk: *mut SysClock, cb: extern "C" fn(*mut c_void) -> u32, arg: *mut c_void) -> i32 {
+    unsafe {
+        if v_query_intr() {
+            iSetAlarm(clk, cb, arg)
+        } else {
+            SetAlarm(clk, cb, arg)
+        }
+    }
+}
+
+/// `vCancelAlarm`.
+#[inline(never)]
+fn v_cancel_alarm(cb: extern "C" fn(*mut c_void) -> u32, arg: *mut c_void) -> i32 {
+    unsafe {
+        if v_query_intr() {
+            iCancelAlarm(cb, arg)
+        } else {
+            CancelAlarm(cb, arg)
+        }
+    }
+}
+
+/// `sync_timeout_alarm_cb`: sceCdSync's watchdog aborts the command.
+extern "C" fn sync_timeout_alarm_cb(userdata: *mut c_void) -> u32 {
+    let clk = userdata as *const SysClock;
+    let _ms = unsafe { (*clk).lo / 0x9000 };
+    // KPRINTF("Cdvd Time Out %d(msec)\n", ms) - the port stays silent.
+    (!(sceCdBreak() != 0)) as u32
+}
+
+/// `read_timeout_alarm_cb`: read watchdog; aborts the read.
+extern "C" fn read_timeout_alarm_cb(userdata: *mut c_void) -> u32 {
+    let clk = userdata as *const SysClock;
+    let read_timeout = unsafe { (*clk).lo / 0x9000 } as i32;
+    let mut rt = read_timeout;
+    let _ = sceCdSC(-18, &mut rt); // 0xFFFFFFEE
+    // KPRINTF("Read Time Out %d(msec)\n", read_timeout) - silent port.
+    (!(sceCdBreak() != 0)) as u32
 }
 
 // --- DMA3 (upstream cdvdman_setdma3 / intrh_dma_3) ---
@@ -727,22 +904,213 @@ extern "C" fn intrh_dma_3(_userdata: *mut c_void) -> i32 {
             }
         }
         if (*d).dma3.msectors == 0 && (*d).drive_intr_req {
-            cdvdman_intr_cb(d);
+            let _ = cdvdman_intr_cb(d);
             (*d).drive_intr_req = false;
         }
     }
     1
 }
 
-/// Upstream `cdvdman_intr_cb` (non-XOSD core): latch the drive error
-/// and flag command completion; invoke the user callback when the
-/// completed command was a read/seek class command.
+/// `cdvdman_intr_cb`: command-completion interrupt body, including the
+/// read-recovery state machine and the read2 continuation.
 #[inline(never)]
-fn cdvdman_intr_cb(d: *mut Inner) {
+fn cdvdman_intr_cb(d: *mut Inner) -> i32 {
     unsafe {
-        (*d).wait_flag = 1;
-        let _ = iSetEventFlag((*d).intr_evfid, 1);
+        let mut ext_passthrough = 0;
+        (*d).wait_flag = (*d).waf_set_test;
+        let _ = iSetEventFlag((*d).intr_evfid, 0x29);
+        let _ = DisableIntr(IRQ_DMA_CDVD);
+        if (*d).cur_ncmd == 5 && (*d).last_error as i32 == SCE_CD_ER_TRMOPN {
+            (*d).last_error = if sceCdStatus() == -1 {
+                SCE_CD_ER_TRMOPN as u8
+            } else {
+                SCE_CD_ER_NO as u8
+            };
+        }
+        if (*d).last_error as i32 == SCE_CD_ER_EOM {
+            (*d).last_error = SCE_CD_ER_NO as u8;
+        }
+        if (*d).scmd_flag == 0 {
+            cdvdman_write_scmd(d);
+        }
+        if ((((*d).last_error as i32 == SCE_CD_ER_READ && (*d).cmdfunc == 1)
+            || ((*d).last_error as i32 == SCE_CD_ER_ABRT
+                && (*d).last_read_timeout != 0
+                && (*d).last_cmdfunc == 1))
+            && !(*d).minver_20200
+            && (*d).stream_flag == 0
+            && (*d).dvd_flag == 0
+            && (*d).recover_status == 0
+            && (*d).read_mode.trycount != 1)
+        {
+            (*d).sync_error = 0;
+            (*d).interupt_read_state = 0;
+            if (*d).dec_mode_set != 0 {
+                (*d).dec_mode_last_set = 1;
+            } else {
+                let chunk = if (*d).read_chunk == 0 {
+                    (*d).read_sectors
+                } else {
+                    (*d).read_chunk
+                };
+                (*d).read_chunk_reprocial_32 = 1 + (0x20 / chunk);
+                (*d).dintrlsn = if (*d).read_lsn < 0x61 {
+                    (*d).read_lsn + (*d).read_sectors + 48
+                } else {
+                    (*d).read_lsn - 80
+                };
+                (*d).read_mode.spindlctrl = 16;
+                if sce_cd_read0_rty(
+                    (*d).dintrlsn as u32,
+                    chunk as u32,
+                    (*d).read_buf,
+                    core::ptr::addr_of!((*d).read_mode),
+                    (*d).cur_ncmd,
+                    0,
+                    core::ptr::null_mut(),
+                ) != 0
+                {
+                    ext_passthrough = 1;
+                } else {
+                    (*d).last_error = SCE_CD_ER_READ as u8;
+                    (*d).recover_status = 0;
+                }
+            }
+        }
+        if ext_passthrough == 0 {
+            let dev5_reg_013_masked = rd8(0x13) & 0xF;
+            if dev5_reg_013_masked != 0
+                && (((*d).last_error as i32 == SCE_CD_ER_READ)
+                    || ((*d).last_error as i32 == SCE_CD_ER_ABRT && (*d).last_read_timeout != 0))
+                && (*d).recover_status == 0
+                && (*d).stream_flag == 0
+                && (*d).cmdfunc != 9
+                && (*d).cmdfunc != 2
+                && ((*d).read_mode.trycount as u32).wrapping_sub(1) >= 4
+            {
+                (*d).sync_error = 0;
+                (*d).interupt_read_state = 0;
+                if (*d).dec_mode_set != 0 {
+                    (*d).dec_mode_last_set = 2;
+                } else {
+                    let mut cdrmode = CDRMODE_EMPTY;
+                    cdrmode.trycount = (*d).read_mode.trycount;
+                    cdrmode.spindlctrl = (dev5_reg_013_masked + 13) as u8;
+                    cdrmode.datapattern = (*d).read_mode.datapattern;
+                    if sce_cd_read0_rty(
+                        (*d).read_lsn as u32,
+                        (*d).read_sectors as u32,
+                        (*d).read_buf,
+                        &cdrmode,
+                        (*d).cur_ncmd,
+                        (*d).read_chunk,
+                        (*d).read_callback,
+                    ) != 0
+                    {
+                        (*d).last_error = SCE_CD_ER_NO as u8;
+                        return 1;
+                    }
+                    (*d).last_error = SCE_CD_ER_READ as u8;
+                }
+            }
+            (*d).last_read_timeout = 0;
+            match (*d).recover_status {
+                1 => {
+                    (*d).sync_error = 0;
+                    (*d).interupt_read_state = 0;
+                    let chunk = if (*d).read_chunk == 0 {
+                        (*d).read_sectors
+                    } else {
+                        (*d).read_chunk
+                    };
+                    if (*d).last_error as i32 != SCE_CD_ER_NO
+                        || sce_cd_read0_rty(
+                            (*d).dintrlsn as u32,
+                            chunk as u32,
+                            (*d).read_buf,
+                            core::ptr::addr_of!((*d).read_mode),
+                            (*d).cur_ncmd,
+                            0,
+                            core::ptr::null_mut(),
+                        ) == 0
+                    {
+                        (*d).last_error = SCE_CD_ER_READ as u8;
+                        (*d).recover_status = 0;
+                    } else {
+                        ext_passthrough = 1;
+                    }
+                }
+                2 => {
+                    (*d).sync_error = 0;
+                    (*d).interupt_read_state = 0;
+                    if sceCdRead0(
+                        (*d).read_lsn as u32,
+                        (*d).read_sectors as u32,
+                        (*d).read_buf,
+                        core::ptr::addr_of_mut!((*d).read_mode),
+                        (*d).read_chunk,
+                        (*d).read_callback,
+                    ) != 0
+                    {
+                        (*d).last_error = SCE_CD_ER_NO as u8;
+                        (*d).recover_status = 3;
+                        return 1;
+                    }
+                    (*d).last_error = SCE_CD_ER_READ as u8;
+                    (*d).recover_status = 0;
+                }
+                3 => (*d).recover_status = 0,
+                _ => {}
+            }
+        }
+        if ext_passthrough != 0 {
+            (*d).last_error = SCE_CD_ER_NO as u8;
+            (*d).dintrlsn += (*d).read_sectors;
+            (*d).read_chunk_reprocial_32 -= 1;
+            (*d).recover_status = if (*d).read_chunk_reprocial_32 == 0 { 2 } else { 1 };
+            return 1;
+        }
+        if (*d).dec_state != 0 {
+            sceCdDecSet(0, 0, 0);
+        }
+        if ((*d).read2_flag == 1 || (*d).read2_flag == 3) && !(*d).use_toc {
+            let r2 = (*d).read2_flag;
+            read2_intr_cdvd(r2);
+        }
+        (*d).sync_error = 0;
+        (*d).interupt_read_state = 0;
+        if (*d).dec_state == 2 {
+            (*d).dec_state = 0;
+        }
+        if (*d).stream_flag == 1 && !(*d).use_toc && (*d).read2_flag == 0 {
+            if let Some(cb) = (*d).stm0_cb {
+                cb(1);
+            }
+        }
+        if (*d).read2_flag == 0 {
+            if (*d).stream_flag == 2 && !(*d).use_toc {
+                if let Some(cb) = (*d).stm1_cb {
+                    cb(1);
+                }
+            } else {
+                (*d).read_ptr = 0;
+            }
+        }
+        if ((*d).user_cb).is_some() && (*d).cmdfunc != 0 && (*d).read2_flag == 0 && !(*d).use_toc {
+            let mut cmdfunc_tmp = (*d).cmdfunc;
+            (*d).cmdfunc = 0;
+            if cmdfunc_tmp == 14 || cmdfunc_tmp == 9 {
+                cmdfunc_tmp = 1; // SCECdFuncRead
+            }
+            if let Some(cb) = (*d).user_cb {
+                cb(cmdfunc_tmp);
+            }
+        }
+        if ((*d).user_cb).is_none() {
+            (*d).cmdfunc = 0;
+        }
     }
+    1
 }
 
 /// CDVD interrupt handler (simplified upstream `intrh_cdrom`,
@@ -751,16 +1119,22 @@ fn cdvdman_intr_cb(d: *mut Inner) {
 extern "C" fn intrh_cdrom(_userdata: *mut c_void) -> i32 {
     unsafe {
         let d = data();
+        let mut conds1 = 0;
+        (*d).waf_set_test = (*d).wait_flag;
+        if (*d).last_error as i32 != SCE_CD_ER_ABRT {
+            (*d).last_error = rd8(REG_ERROR);
+        }
         let reason = rd8(REG_PWOFF);
         if reason & 0x01 != 0 {
+            (*d).waf_set_test = if rd8(REG_READY) & 1 != 0 { -1 } else { 1 };
             wr8(REG_PWOFF, 0x01);
-            (*d).last_error = rd8(REG_ERROR);
+            conds1 = 1;
         }
         if reason & 0x04 != 0 {
             wr8(REG_PWOFF, 0x04);
-            // power-off interrupt (upstream intrh_cdrom): set
-            // evfid bits 4+0x10 (cdvdfsv's poffloop waits on
-            // them) and invoke the registered callback.
+            // power-off interrupt: set evfid bits 4+0x10
+            // (cdvdfsv's poffloop waits on them) and invoke the
+            // registered callback.
             let _ = iSetEventFlag((*d).intr_evfid, 0x04);
             let _ = iSetEventFlag((*d).intr_evfid, 0x10);
             if (*d).poff_cb != 0 {
@@ -768,31 +1142,35 @@ extern "C" fn intrh_cdrom(_userdata: *mut c_void) -> i32 {
                     core::mem::transmute::<u32, extern "C" fn(*mut c_void)>((*d).poff_cb);
                 cb((*d).poff_userdata as *mut c_void);
             }
-        }
-        if reason & 0x08 != 0 {
-            wr8(REG_PWOFF, 0x08);
-        }
-        if reason & 0x10 != 0 {
-            wr8(REG_PWOFF, 0x10);
-        }
-        if reason & 0x40 != 0 {
-            wr8(REG_PWOFF, 0x40);
-        }
-        (*d).drive_intr_req = true;
-        if reason & 0x01 != 0 {
-            // command completion: release sceCdSync waiters and run
-            // a parked S command (upstream intrh_cdrom behaviour).
-            (*d).wait_flag = 1;
-            let _ = iSetEventFlag((*d).intr_evfid, 1);
-            if (*d).scmd_flag == 0 {
-                cdvdman_write_scmd(d);
+            if conds1 == 0 {
+                return 1;
             }
-            if let Some(cb) = (*d).user_cb {
-                cb((*d).last_cmd as i32);
+        } else {
+            (*d).waf_set_test = 1;
+            (*d).ncmd_intr_count += 1;
+            wr8(REG_PWOFF, 0x02);
+        }
+        let mut efinfo = EventInfo {
+            attr: 0,
+            option: 0,
+            init_bits: 0,
+            curr_bits: 0,
+            num_threads: 0,
+            reserved1: 0,
+            reserved2: 0,
+        };
+        let _ = ReferEventFlagStatus((*d).intr_evfid, &mut efinfo as *mut EventInfo as *mut c_void);
+        if efinfo.curr_bits & 0x20 == 0 {
+            if (*d).last_error as i32 == SCE_CD_ER_NO {
+                (*d).drive_intr_req = true;
+                return 1;
+            }
+            if (*d).last_error as i32 == SCE_CD_ER_EOM {
+                intrh_dma_3(core::ptr::null_mut());
             }
         }
+        cdvdman_intr_cb(d)
     }
-    1
 }
 
 
@@ -848,31 +1226,107 @@ fn cdvdman_send_ncmd(
     }
 }
 
-/// Wait for the in-flight N command (upstream `sceCdSync`).
+/// Wait for the in-flight command (upstream `sceCdSync`).
 #[no_mangle]
 pub extern "C" fn sceCdSync(mode: i32) -> i32 {
     unsafe {
         let d = data();
         let mut efbits: u32 = 0;
-        let mut timeout = get_i32(core::ptr::addr_of_mut!((*d).sync_timeout));
-        if timeout <= 0 {
-            timeout = 15000;
-        }
-        // mode 3: wait for DMA completion only.
-        if mode == 3 {
-            v_wait_event((*d).intr_evfid, 0x20, WEF_AND, &mut efbits);
-            return (*d).last_error as i32;
-        }
-        if mode == 0 {
-            // wait_flag becomes 1 via the CDVD interrupt callback.
-            let mut waited: i32 = 0;
-            while (*d).wait_flag == 0 && waited < timeout {
-                v_wait_event((*d).intr_evfid, 1, WEF_AND, &mut efbits);
-                waited += 1000;
-                v_delay(1000);
+        match mode {
+            0 => {
+                while sceCdCheckCmd() == 0 || (*d).read2_flag != 0 {
+                    v_wait_event((*d).intr_evfid, 1, WEF_AND, &mut efbits);
+                }
+            }
+            1 => {
+                return (sceCdCheckCmd() == 0 || (*d).read2_flag != 0) as i32;
+            }
+            3 => {
+                let mut clk = SysClock {
+                    hi: 0,
+                    lo: 0x9000u32.wrapping_mul((*d).sync_timeout as u32),
+                };
+                let clk_p = &mut clk as *mut SysClock;
+                v_set_alarm(clk_p, sync_timeout_alarm_cb, clk_p as *mut c_void);
+                while sceCdCheckCmd() == 0 || (*d).read2_flag != 0 {
+                    v_wait_event((*d).intr_evfid, 1, WEF_AND, &mut efbits);
+                }
+                v_cancel_alarm(sync_timeout_alarm_cb, clk_p as *mut c_void);
+            }
+            4 => {
+                let mut clk = SysClock {
+                    hi: 0,
+                    lo: 0x41EB0000,
+                };
+                let clk_p = &mut clk as *mut SysClock;
+                v_set_alarm(clk_p, sync_timeout_alarm_cb, clk_p as *mut c_void);
+                while sceCdCheckCmd() == 0 || (*d).read2_flag != 0 {
+                    v_wait_event((*d).intr_evfid, 1, WEF_AND, &mut efbits);
+                }
+                v_cancel_alarm(sync_timeout_alarm_cb, clk_p as *mut c_void);
+            }
+            5 => {
+                while sceCdCheckCmd() == 0 {
+                    v_wait_event((*d).intr_evfid, 1, WEF_AND, &mut efbits);
+                }
+            }
+            6 => {
+                let mut clk = SysClock {
+                    hi: 0,
+                    lo: 0x9000u32.wrapping_mul((*d).sync_timeout as u32),
+                };
+                let clk_p = &mut clk as *mut SysClock;
+                v_set_alarm(clk_p, sync_timeout_alarm_cb, clk_p as *mut c_void);
+                while sceCdCheckCmd() == 0 || (*d).read2_flag != 0 {
+                    v_wait_event((*d).intr_evfid, 1, WEF_AND, &mut efbits);
+                }
+                v_cancel_alarm(sync_timeout_alarm_cb, clk_p as *mut c_void);
+            }
+            16 => {
+                while sceCdCheckCmd() == 0
+                    || (*d).read2_flag != 0
+                    || (*d).ee_rpc_fno != 0
+                    || (*d).stream_flag != 0
+                {
+                    v_wait_event((*d).intr_evfid, 1, WEF_AND, &mut efbits);
+                    if (*d).ee_rpc_fno != 0 {
+                        v_delay(8000);
+                    }
+                }
+            }
+            17 => {
+                return (sceCdCheckCmd() == 0
+                    || (*d).read2_flag != 0
+                    || (*d).ee_rpc_fno != 0
+                    || (*d).stream_flag != 0) as i32;
+            }
+            32 => {
+                v_wait_event((*d).intr_evfid, 0x21, WEF_OR, &mut efbits);
+                let mut efinfo = EventInfo {
+                    attr: 0,
+                    option: 0,
+                    init_bits: 0,
+                    curr_bits: 0,
+                    num_threads: 0,
+                    reserved1: 0,
+                    reserved2: 0,
+                };
+                let _ = ReferEventFlagStatus((*d).intr_evfid, &mut efinfo as *mut EventInfo as *mut c_void);
+                if efinfo.curr_bits & 0x20 == 0 {
+                    if (*d).last_error != SCE_CD_ER_NO as u8 {
+                        let _ = SetEventFlag((*d).intr_evfid, 0x20);
+                    } else {
+                        v_wait_event((*d).intr_evfid, 0x20, WEF_AND, &mut efbits);
+                    }
+                }
+            }
+            _ => {
+                while sceCdCheckCmd() == 0 || (*d).read2_flag != 0 {
+                    v_wait_event((*d).intr_evfid, 1, WEF_AND, &mut efbits);
+                }
             }
         }
-        (*d).last_error as i32
+        0
     }
 }
 
@@ -882,14 +1336,98 @@ pub extern "C" fn sceCdCheckCmd() -> i32 {
     unsafe { ((*data()).wait_flag != 0) as i32 }
 }
 
+/// `cdvdman_speedctl`: map a spin control to the drive speed byte.
 #[inline(never)]
-fn cdvdman_speedctl(_spindlctrl: u32, _dvdflag: i32, _maxlsn: u32) -> u8 {
-    // Upstream maps spin controls to drive speed bytes; the port
-    // uses the requested control directly (1 = normal).
-    if _spindlctrl == 0 {
-        1
-    } else {
-        _spindlctrl as u8
+fn cdvdman_speedctl(spindlctrl: u32, dvdflag: i32, mut maxlsn: u32) -> u8 {
+    unsafe {
+        let d = data();
+        match spindlctrl {
+            0 => {
+                if dvdflag != 0 {
+                    2
+                } else {
+                    4
+                }
+            }
+            1 => {
+                if dvdflag == 0 {
+                    return 133;
+                }
+                if (*d).minver_10700 {
+                    return 131;
+                }
+                let mut maxlsn_chk: u32 = 0x128000;
+                if (*d).dual_opo != 0 {
+                    let l1 = (*d).dual_layer1;
+                    maxlsn -= if maxlsn >= l1 { l1 } else { 0 };
+                    maxlsn_chk = 0x165000;
+                }
+                if maxlsn >= maxlsn_chk {
+                    return 130;
+                }
+                133
+            }
+            2 => 1,
+            3 => 2,
+            4 => {
+                if dvdflag != 0 {
+                    2
+                } else {
+                    131
+                }
+            }
+            5 => {
+                if dvdflag != 0 {
+                    3
+                } else {
+                    4
+                }
+            }
+            6 => 64,
+            0xC => {
+                if dvdflag != 0 {
+                    4
+                } else {
+                    2
+                }
+            }
+            0xF => 130,
+            0x10 => {
+                if dvdflag != 0 {
+                    130
+                } else {
+                    131
+                }
+            }
+            0x11 => {
+                if dvdflag != 0 {
+                    130
+                } else {
+                    132
+                }
+            }
+            0x12 => {
+                if dvdflag != 0 {
+                    1
+                } else {
+                    131
+                }
+            }
+            20 => {
+                if dvdflag != 0 {
+                    3
+                } else {
+                    5
+                }
+            }
+            _ => {
+                if dvdflag != 0 {
+                    131
+                } else {
+                    133
+                }
+            }
+        }
     }
 }
 
@@ -902,8 +1440,8 @@ fn cdvdman_isdvd() -> i32 {
     }
 }
 
-/// `sceCdRead0_Rty` core: one read attempt (upstream wraps it in a
-/// retry loop with layer handling).
+/// `sceCdRead0_Rty`: low-level read/retry command used by the read
+/// recovery path (and by `Read2intrCDVD`).
 #[inline(never)]
 fn sce_cd_read0_rty(
     lsn: u32,
@@ -923,19 +1461,18 @@ fn sce_cd_read0_rty(
         ndata[8] = (*mode).trycount;
         ndata[9] = cdvdman_speedctl((*mode).spindlctrl as u32, cdvdman_isdvd(), lsn.wrapping_add(nsec));
         let mut dma3_param = Dma3Param {
-            blkwords: 32,
-            blkcount: 16,
+            blkwords: 0,
+            blkcount: if dintrsec as u16 == 0 { nsec as u16 } else { 1 },
             maddress: buf,
             callback: None,
-            csectors: 0,
-            howto: 128,
+            csectors: dintrsec as u16,
+            howto: 0,
             msectors: nsec,
         };
         // func is an optional extern "C" fn()->i32 chunk callback.
         if !func.is_null() {
             dma3_param.callback = Some(core::mem::transmute::<*mut c_void, Dma3Cb>(func));
         }
-        (*d).read_chunk = if dintrsec != 0 { dintrsec } else { nsec as i32 };
         match ncmd {
             0x06 => {
                 ndata[10] = (*mode).datapattern;
@@ -973,7 +1510,7 @@ fn sce_cd_read0_rty(
     }
 }
 
-/// `sceCdRead0`.
+/// `sceCdRead0`: raw read command (no sector-header checking).
 #[no_mangle]
 pub extern "C" fn sceCdRead0(
     lsn: u32,
@@ -985,25 +1522,486 @@ pub extern "C" fn sceCdRead0(
 ) -> i32 {
     unsafe {
         let d = data();
-        (*d).pattern = (*mode).datapattern as i32;
-        if sce_cd_read0_rty(lsn, sectors, buffer, mode, 0x06, csec, callback) != 0 {
-            1
-        } else {
-            0
+        let mut efbits: u32 = 0;
+        if v_poll_event((*d).ncmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND {
+            return 0;
         }
+        (*d).read_buf = buffer;
+        let mut dma3_param = Dma3Param {
+            blkwords: 0,
+            blkcount: if csec == 0 { sectors as u16 } else { 1 },
+            maddress: buffer,
+            callback: None,
+            csectors: if csec != 0 && sectors < csec as u32 {
+                sectors as u16
+            } else {
+                csec as u16
+            },
+            howto: 0,
+            msectors: sectors,
+        };
+        if !callback.is_null() {
+            dma3_param.callback = Some(core::mem::transmute::<*mut c_void, Dma3Cb>(callback));
+        }
+        match (*mode).datapattern {
+            1 => {
+                dma3_param.blkwords = 6;
+                dma3_param.blkcount = dma3_param.blkcount.wrapping_mul(97);
+                dma3_param.howto = 134;
+            }
+            2 => {
+                dma3_param.blkwords = 15;
+                dma3_param.blkcount = dma3_param.blkcount.wrapping_mul(39);
+                dma3_param.howto = 143;
+            }
+            _ => {
+                dma3_param.blkwords = 32;
+                dma3_param.blkcount = dma3_param.blkcount.wrapping_mul(16);
+                dma3_param.howto = 128;
+            }
+        }
+        // The disk must match the media mode (upstream mmode gate).
+        match sceCdGetDiskType() {
+            SCE_CD_PSCD | SCE_CD_PSCDDA | SCE_CD_PS2CD | SCE_CD_PS2CDDA => {
+                if (*d).mmode != 1 && (*d).mmode != 0xFF {
+                    v_set_event((*d).ncmd_evfid, 1);
+                    return 0;
+                }
+                (*d).dvd_flag = 0;
+            }
+            SCE_CD_PS2DVD => {
+                if (*d).mmode != 2 && (*d).mmode != 0xFF {
+                    v_set_event((*d).ncmd_evfid, 1);
+                    return 0;
+                }
+                (*d).dvd_flag = 1;
+            }
+            _ => {
+                v_set_event((*d).ncmd_evfid, 1);
+                return 0;
+            }
+        }
+        (*d).read_mode = *mode;
+        (*d).read_callback = callback;
+        (*d).read_chunk = dma3_param.csectors as i32;
+        (*d).read_lsn = lsn as i32;
+        (*d).read_sectors = sectors as i32;
+        let mut ndata = [0u8; 11];
+        core::ptr::copy_nonoverlapping(&lsn as *const u32 as *const u8, ndata.as_mut_ptr(), 4);
+        core::ptr::copy_nonoverlapping(&sectors as *const u32 as *const u8, ndata.as_mut_ptr().add(4), 4);
+        ndata[8] = (*mode).trycount;
+        ndata[9] = cdvdman_speedctl(
+            (*mode).spindlctrl as u32,
+            (*d).dvd_flag,
+            lsn.wrapping_add(sectors),
+        );
+        ndata[10] = (*mode).datapattern;
+        if cdvdman_send_ncmd(0x06, ndata.as_ptr(), 11, 1, &dma3_param, 0) < 0 {
+            v_set_event((*d).ncmd_evfid, 1);
+            return 0;
+        }
+        v_set_event((*d).ncmd_evfid, 1);
+        1
+    }
+}
+
+/// `read_cdvd_cb`: DMA chunk callback of the read2 machine. It checks
+/// each sector's header LSN (undoing decryption when enabled) and
+/// copies the payload from the ptoc bounce buffer to the destination.
+extern "C" fn read_cdvd_cb() -> i32 {
+    unsafe {
+        let d = data();
+        let mut sblock: i32 = 0;
+        let mut i: i32 = 0;
+        while i < (*d).dma3.csectors as i32 {
+            let mut syncdec_res_4: i32 = 0;
+            let mut cdreadlsn: u32;
+            if (*d).read2_flag == 3 {
+                sblock = 0x924;
+                let base = ptoc();
+                let mut loc = CdlLocCd::default();
+                loc.minute = cdvdman_syncdec((*d).dec_state, (*d).check_version, (*d).dec_shift, *base.add((i * sblock) as usize) as u32) as u8;
+                loc.second = cdvdman_syncdec((*d).dec_state, (*d).check_version, (*d).dec_shift, *base.add((i * sblock + 1) as usize) as u32) as u8;
+                loc.sector = cdvdman_syncdec((*d).dec_state, (*d).check_version, (*d).dec_shift, *base.add((i * sblock + 2) as usize) as u32) as u8;
+                cdreadlsn = sceCdPosToInt(&loc);
+            } else {
+                sblock = 0x810;
+                let base = ptoc();
+                let mut syncdec_res_1 = cdvdman_syncdec((*d).dec_state, (*d).check_version, (*d).dec_shift, *base.add((i * sblock + 3) as usize) as u32) as u8 as i32;
+                syncdec_res_1 += (cdvdman_syncdec((*d).dec_state, (*d).check_version, (*d).dec_shift, *base.add((i * sblock + 2) as usize) as u32) as u8 as i32) << 8;
+                syncdec_res_1 += (cdvdman_syncdec((*d).dec_state, (*d).check_version, (*d).dec_shift, *base.add((i * sblock + 1) as usize) as u32) as u8 as i32) << 16;
+                syncdec_res_4 = cdvdman_syncdec((*d).dec_state, (*d).check_version, (*d).dec_shift, *base.add((i * sblock) as usize) as u32);
+                if (*d).dma3sec == 0 && (*d).interupt_read_state == 0 {
+                    (*d).interupt_read_state = (syncdec_res_4 & 0xC)
+                        | (((syncdec_res_4 & 0xC) != 0 && i != 0) as i32 * 0x80);
+                }
+                let layer_add = if (*d).dual_opo == 1
+                    && ((*d).cdvdman_lsn + (*d).cdvdman_csec + i) as u32 >= (*d).dual_layer1
+                {
+                    (*d).dual_layer1
+                } else {
+                    0
+                };
+                cdreadlsn = (syncdec_res_1 as u32).wrapping_sub(0x30000).wrapping_add(layer_add);
+            }
+            let errlsn = (*d).cdvdman_lsn + (*d).cdvdman_csec + (*d).dma3sec + i;
+            if cdreadlsn != errlsn as u32 {
+                // Sector-ID mismatch: counted as a sync error below.
+                break;
+            }
+            let _ = syncdec_res_4;
+            i += 1;
+        }
+        if i == (*d).dma3.csectors as i32 {
+            let mut size: u32 = 0;
+            match (*d).pattern {
+                0 => size = 0x800,
+                2 => {
+                    optimized_memcpy(
+                        ((*d).cdvdman_rbuffer as *mut u8).add(0x924 * (*d).dma3sec as usize),
+                        ptoc() as *const u8,
+                        0x924 * i as usize,
+                    );
+                }
+                _ => size = 0x918,
+            }
+            if size != 0 {
+                let mut j: i32 = 0;
+                while j < (*d).dma3.csectors as i32 {
+                    optimized_memcpy(
+                        ((*d).cdvdman_rbuffer as *mut u8)
+                            .add(((*d).dma3sec + j) as usize * size as usize),
+                        (ptoc() as *const u8).add((12 + j * sblock) as usize),
+                        size as usize,
+                    );
+                    j += 1;
+                }
+            }
+            (*d).read_ptr = (*d).cdvdman_csec + (*d).dma3sec;
+        } else {
+            (*d).sync_error += 1;
+        }
+    }
+    1
+}
+
+/// `Read2intrCDVD`: continue (or retry) the in-flight multi-chunk read
+/// when a chunk completes.
+#[inline(never)]
+fn read2_intr_cdvd(read2_flag: i32) {
+    unsafe {
+        let d = data();
+        iCancelAlarm(read_timeout_alarm_cb, core::ptr::addr_of_mut!((*d).read_alarm) as *mut c_void);
+        if (*d).last_error as i32 != SCE_CD_ER_NO || (*d).read_retries >= 5 {
+            if (*d).last_error as i32 == SCE_CD_ER_NO {
+                (*d).last_error = SCE_CD_ER_READCF as u8;
+            }
+            (*d).read2_flag = 0;
+            (*d).read_retries = 0;
+            (*d).read_rtindex = 0;
+            (*d).read_ptr = 0;
+            if (*d).dec_state != 0 {
+                (*d).dec_shift = 0;
+                (*d).check_version = 0;
+                (*d).dec_state = 0;
+            }
+            (*d).interupt_read_state = 0;
+        } else if (*d).interupt_read_state == 0 || (*d).cdvdman_csec != 0 {
+            let mut scres_unused: i32 = 0;
+            (*d).interupt_read_state = 0;
+            if (*d).sync_error != 0 {
+                let mut lsn_tmp: u32;
+                if (*d).read_rtindex == 0 {
+                    (*d).read_rtindex = 3;
+                    (*d).read_retries += 1;
+                }
+                (*d).sync_error = 0;
+                lsn_tmp = ((*d).cdvdman_lsn + (*d).cdvdman_csec) as u32;
+                if lsn_tmp >= 0x30 {
+                    lsn_tmp -= 0x10 * ((*d).read_rtindex - 1) as u32;
+                } else {
+                    lsn_tmp += 0x10 * ((*d).read_rtindex - 1) as u32;
+                }
+                let res = if read2_flag == 3 {
+                    sceCdRead0(lsn_tmp, (*d).cdvdman_rsec as u32, ptoc() as *mut c_void, core::ptr::addr_of_mut!((*d).cdvdman_cdrmode), CACHE_SECTOR_COUNT, read_cdvd_cb as *mut c_void)
+                } else {
+                    sceCdRV(lsn_tmp, (*d).cdvdman_rsec as u32, ptoc() as *mut c_void, core::ptr::addr_of_mut!((*d).cdvdman_cdrmode), CACHE_SECTOR_COUNT, read_cdvd_cb as *mut c_void)
+                };
+                if res != 0 {
+                    (*d).read_alarm.hi = 0;
+                    (*d).read_alarm.lo = 0x9000u32.wrapping_mul(sceCdSC(-15, &mut scres_unused) as u32);
+                    iSetAlarm(core::ptr::addr_of_mut!((*d).read_alarm), read_timeout_alarm_cb, core::ptr::addr_of_mut!((*d).read_alarm) as *mut c_void);
+                } else {
+                    (*d).last_error = SCE_CD_ER_NORDY as u8;
+                    (*d).read2_flag = 0;
+                    (*d).read_retries = 0;
+                    (*d).read_rtindex = 0;
+                    (*d).read_ptr = 0;
+                    if (*d).dec_state != 0 {
+                        (*d).dec_shift = 0;
+                        (*d).check_version = 0;
+                        (*d).dec_state = 0;
+                    }
+                }
+                (*d).read_rtindex -= ((*d).read_rtindex != 0) as i32;
+            } else {
+                let cdsectorsz: i32 = match (*d).pattern {
+                    0 => 0x800,
+                    2 => 0x924,
+                    _ => 0x918,
+                };
+                (*d).cdvdman_rbuffer += cdsectorsz * (*d).cdvdman_rsec;
+                (*d).cdvdman_csec += (*d).cdvdman_rsec;
+                if ((*d).cdvdman_csec as u32) < ((*d).cdvdman_nsec as u32) {
+                    (*d).cdvdman_rsec = if (((*d).cdvdman_csec + 0x40) as u32) < ((*d).cdvdman_nsec as u32) {
+                        0x40
+                    } else {
+                        (*d).cdvdman_nsec - (*d).cdvdman_csec
+                    };
+                    let res = if read2_flag == 3 {
+                        sceCdRead0((*d).cdvdman_lsn as u32 + (*d).cdvdman_csec as u32, (*d).cdvdman_rsec as u32, ptoc() as *mut c_void, core::ptr::addr_of_mut!((*d).cdvdman_cdrmode), CACHE_SECTOR_COUNT, read_cdvd_cb as *mut c_void)
+                    } else {
+                        sceCdRV((*d).cdvdman_lsn as u32 + (*d).cdvdman_csec as u32, (*d).cdvdman_rsec as u32, ptoc() as *mut c_void, core::ptr::addr_of_mut!((*d).cdvdman_cdrmode), CACHE_SECTOR_COUNT, read_cdvd_cb as *mut c_void)
+                    };
+                    if res != 0 {
+                        (*d).read_alarm.hi = 0;
+                        (*d).read_alarm.lo = 0x9000u32.wrapping_mul(sceCdSC(-15, &mut scres_unused) as u32);
+                        iSetAlarm(core::ptr::addr_of_mut!((*d).read_alarm), read_timeout_alarm_cb, core::ptr::addr_of_mut!((*d).read_alarm) as *mut c_void);
+                    } else {
+                        (*d).last_error = SCE_CD_ER_NORDY as u8;
+                        (*d).read2_flag = 0;
+                        (*d).read_ptr = 0;
+                        if (*d).dec_state != 0 {
+                            (*d).dec_shift = 0;
+                            (*d).check_version = 0;
+                            (*d).dec_state = 0;
+                        }
+                    }
+                } else {
+                    (*d).read2_flag = 0;
+                    (*d).read_ptr = 0;
+                    if (*d).dec_state != 0 {
+                        (*d).dec_shift = 0;
+                        (*d).check_version = 0;
+                        (*d).dec_state = 0;
+                    }
+                }
+            }
+        } else {
+            (*d).last_error = if (*d).interupt_read_state & 0x80 != 0 {
+                SCE_CD_ER_READCF as u8
+            } else {
+                SCE_CD_ER_IPI as u8
+            };
+            (*d).interupt_read_state = 0;
+            (*d).read2_flag = 0;
+            (*d).read_retries = 0;
+            (*d).read_rtindex = 0;
+            (*d).read_ptr = 0;
+            if (*d).dec_state != 0 {
+                (*d).dec_shift = 0;
+                (*d).check_version = 0;
+                (*d).dec_state = 0;
+            }
+        }
+    }
+}
+
+/// `cdvdman_read`: the read funnel behind sceCdRead/sceCdRE. Reads in
+/// chunks into the ptoc bounce buffer, checking sector headers, and
+/// drives the retry machine on errors.
+#[inline(never)]
+fn cdvdman_read(
+    mut lsn: u32,
+    sectors: u32,
+    buf: *mut c_void,
+    mode: *mut CdRMode,
+    decflag: i32,
+    shift: i32,
+    ef1: i32,
+    ef2: i32,
+) -> i32 {
+    unsafe {
+        let d = data();
+        let mut scres_unused: i32 = 0;
+        let dvd = cdvdman_isdvd();
+        if dvd != 0 {
+            if dvd_dual_infochk() == 0 {
+                if ef1 != 0 {
+                    v_set_event(ef1, ef2 as u32);
+                }
+                return 0;
+            }
+            lsn = lsn_dual_chg(lsn);
+        } else if (*mode).datapattern == 1 || ((*d).cd36key != 0 && (*d).dec_state == 0) {
+            if (*d).cd36key != 0 && (*d).dec_state == 0 && (*mode).spindlctrl == SCE_CD_SPIN_NOM as u8 {
+                (*mode).spindlctrl = SCE_CD_SPIN_STM as u8;
+            }
+            let mut state: i32 = 0;
+            CpuSuspendIntr(&mut state);
+            let read0_res = sceCdRead0(lsn, sectors, buf, mode, 0, core::ptr::null_mut());
+            if ef1 != 0 {
+                v_set_event(ef1, ef2 as u32);
+            }
+            CpuResumeIntr(state);
+            return read0_res;
+        }
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        let ready = sceCdDiskReady(8) & 0xC0;
+        if ready != 0x40 || (*d).read2_flag != 0 {
+            if ef1 != 0 {
+                v_set_event(ef1, ef2 as u32);
+            }
+            CpuResumeIntr(state);
+            return 0;
+        }
+        if decflag != 0 {
+            (*d).dec_shift = shift;
+            (*d).dec_state = 1;
+        }
+        (*d).read_buf = buf;
+        (*d).read_ptr = 0;
+        (*d).cdvdman_lsn = lsn as i32;
+        (*d).cdvdman_csec = 0;
+        (*d).cdvdman_nsec = sectors as i32;
+        (*d).cdvdman_rbuffer = buf as i32;
+        (*d).pattern = if dvd != 0 { 0 } else { (*mode).datapattern as i32 };
+        (*d).cdvdman_cdrmode.trycount = (*mode).trycount;
+        (*d).cdvdman_cdrmode.spindlctrl = (*mode).spindlctrl;
+        (*d).cdvdman_cdrmode.datapattern = if dvd != 0 { 0 } else { 2 };
+        (*d).read2_flag = if dvd != 0 { 1 } else { 3 };
+        (*d).sync_error = 0;
+        (*d).interupt_read_state = 0;
+        (*d).cdvdman_rsec = if sectors >= 0x41 {
+            if lsn & 0xF != 0 {
+                0x10 - (lsn & 0xF) as i32
+            } else {
+                0x40
+            }
+        } else {
+            sectors as i32
+        };
+        (*d).read_alarm.hi = 0;
+        (*d).read_alarm.lo = 0x9000u32.wrapping_mul(sceCdSC(-15, &mut scres_unused) as u32);
+        let alarm_p = core::ptr::addr_of_mut!((*d).read_alarm);
+        v_set_alarm(alarm_p, read_timeout_alarm_cb, alarm_p as *mut c_void);
+        let read_res = if dvd != 0 {
+            sceCdRV(
+                lsn,
+                (*d).cdvdman_rsec as u32,
+                ptoc() as *mut c_void,
+                mode,
+                CACHE_SECTOR_COUNT,
+                read_cdvd_cb as *mut c_void,
+            )
+        } else {
+            sceCdRead0(
+                lsn,
+                (*d).cdvdman_rsec as u32,
+                ptoc() as *mut c_void,
+                core::ptr::addr_of_mut!((*d).cdvdman_cdrmode),
+                CACHE_SECTOR_COUNT,
+                read_cdvd_cb as *mut c_void,
+            )
+        };
+        if read_res == 0 {
+            (*d).last_error = SCE_CD_ER_READCFR as u8;
+            (*d).cdvdman_rsec = 0;
+            (*d).read2_flag = 0;
+            if (*d).dec_state != 0 {
+                (*d).dec_shift = 0;
+                (*d).check_version = 0;
+                (*d).dec_state = 0;
+                sceCdDecSet(0, 0, 0);
+            }
+            v_cancel_alarm(read_timeout_alarm_cb, alarm_p as *mut c_void);
+        }
+        if ef1 != 0 {
+            v_set_event(ef1, ef2 as u32);
+        }
+        CpuResumeIntr(state);
+        (read_res != 0) as i32
+    }
+}
+
+/// `sceCdRV`: DVD read with a chunk callback (read2 path).
+#[no_mangle]
+pub extern "C" fn sceCdRV(
+    lsn: u32,
+    sectors: u32,
+    buf: *mut c_void,
+    mode: *mut CdRMode,
+    arg5: i32,
+    cb: *mut c_void,
+) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        if sceCdGetDiskType() != SCE_CD_PS2DVD
+            || ((*d).mmode != 2 && (*d).mmode != 0xFF)
+            || v_poll_event((*d).ncmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND
+        {
+            return 0;
+        }
+        (*d).read_buf = buf;
+        (*d).dvd_flag = cdvdman_isdvd();
+        (*d).read_mode = *mode;
+        (*d).read_lsn = lsn as i32;
+        (*d).read_sectors = sectors as i32;
+        let mut ndata = [0u8; 11];
+        core::ptr::copy_nonoverlapping(&lsn as *const u32 as *const u8, ndata.as_mut_ptr(), 4);
+        core::ptr::copy_nonoverlapping(&sectors as *const u32 as *const u8, ndata.as_mut_ptr().add(4), 4);
+        ndata[8] = (*mode).trycount;
+        ndata[9] = cdvdman_speedctl((*mode).spindlctrl as u32, 1, lsn.wrapping_add(sectors));
+        ndata[10] = 0;
+        let csectors = if arg5 != 0 && sectors < arg5 as u32 { sectors } else { arg5 as u32 } as u16;
+        (*d).read_chunk = csectors as i32;
+        (*d).read_buf = buf;
+        let dma3_param = Dma3Param {
+            blkwords: 12,
+            blkcount: (if arg5 == 0 { sectors } else { 1 } as u16).wrapping_mul(43),
+            maddress: buf,
+            callback: if cb.is_null() { None } else { Some(core::mem::transmute::<*mut c_void, Dma3Cb>(cb)) },
+            csectors,
+            howto: 140,
+            msectors: sectors,
+        };
+        (*d).read_callback = cb;
+        if cdvdman_send_ncmd(0x08, ndata.as_ptr(), 11, 14, &dma3_param, 0) < 0 {
+            v_set_event((*d).ncmd_evfid, 1);
+            return 0;
+        }
+        v_set_event((*d).ncmd_evfid, 1);
+        1
     }
 }
 
 /// `sceCdRead`: blocking read of `sectors` 2048-byte sectors.
 #[no_mangle]
 pub extern "C" fn sceCdRead(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32 {
-    let lbn = match lsn_dual_prepare(lbn) {
-        Some(v) => v,
-        None => return 0,
-    };
-    (sceCdRead0(lbn, sectors, buffer, mode, 0, core::ptr::null_mut()) != 0
-        && sceCdSync(0) == SCE_CD_ER_NO
-        && sceCdSync(3) == SCE_CD_ER_NO) as i32
+    unsafe {
+        let d = data();
+        let mut efinfo = EventInfo {
+            attr: 0,
+            option: 0,
+            init_bits: 0,
+            curr_bits: 0,
+            num_threads: 0,
+            reserved1: 0,
+            reserved2: 0,
+        };
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        let _ = ReferEventFlagStatus((*d).fio_fsv_evfid, &mut efinfo as *mut EventInfo as *mut c_void);
+        if efinfo.curr_bits & 1 == 0 {
+            CpuResumeIntr(state);
+            return 0;
+        }
+        v_clear_event((*d).fio_fsv_evfid, !1u32);
+        CpuResumeIntr(state);
+        cdvdman_read(lbn, sectors, buffer, mode, 0, 0, (*d).fio_fsv_evfid, 1)
+    }
 }
 
 /// `sceCdRE` (upstream: read with error reporting; same core path).
@@ -1014,48 +2012,83 @@ pub extern "C" fn sceCdRE(
     buf: *mut c_void,
     mode: *mut CdRMode,
 ) -> i32 {
-    let lsn = match lsn_dual_prepare(lsn) {
-        Some(v) => v,
-        None => return 0,
-    };
-    if sceCdRead0(lsn, sectors, buf, mode, 0, core::ptr::null_mut()) == 0 {
-        return 0;
+    cdvdman_read(lsn, sectors, buf, mode, 0, 0, 0, 0)
+}
+
+/// `cdvdman_readfull`: full-sector (raw) read used by CDDA and
+/// `sceCdReadFull` (N command 0x07, or 0x0E with the 20800+ flag).
+#[inline(never)]
+fn cdvdman_readfull(lsn: u32, sectors: u32, buf: *mut c_void, mode: *const CdRMode, flag: i32) -> i32 {
+    unsafe {
+        let d = data();
+        (*d).read_buf = buf;
+        let mut dma3_param = Dma3Param {
+            blkwords: 0,
+            blkcount: sectors as u16,
+            maddress: buf,
+            callback: None,
+            csectors: 0,
+            howto: 0,
+            msectors: 0,
+        };
+        match (*mode).datapattern {
+            1 => {
+                dma3_param.blkwords = 8;
+                dma3_param.blkcount = dma3_param.blkcount.wrapping_mul(74);
+                dma3_param.howto = 136;
+            }
+            2 => {
+                dma3_param.blkwords = 12;
+                dma3_param.blkcount = dma3_param.blkcount.wrapping_mul(51);
+                dma3_param.howto = 140;
+            }
+            _ => {
+                dma3_param.blkwords = 12;
+                dma3_param.blkcount = dma3_param.blkcount.wrapping_mul(49);
+                dma3_param.howto = 140;
+            }
+        }
+        match sceCdGetDiskType() {
+            SCE_CD_PSCDDA | SCE_CD_PS2CDDA | SCE_CD_CDDA => {}
+            _ => return 0,
+        }
+        if (*d).mmode != 1 && (*d).mmode != 0xFF {
+            return 0;
+        }
+        let mut ndata = [0u8; 11];
+        core::ptr::copy_nonoverlapping(&lsn as *const u32 as *const u8, ndata.as_mut_ptr(), 4);
+        core::ptr::copy_nonoverlapping(&sectors as *const u32 as *const u8, ndata.as_mut_ptr().add(4), 4);
+        ndata[8] = (*mode).trycount;
+        ndata[9] = cdvdman_speedctl((*mode).spindlctrl as u32, 0, lsn.wrapping_add(sectors));
+        ndata[10] = (*mode).datapattern;
+        (cdvdman_send_ncmd(
+            if flag == 0 { 0x07 } else { 0x0E },
+            ndata.as_ptr(),
+            11,
+            if flag == 0 { 2 } else { 12 },
+            &dma3_param,
+            1,
+        ) >= 0) as i32
     }
-    (sceCdSync(0) == SCE_CD_ER_NO && sceCdSync(3) == SCE_CD_ER_NO) as i32
 }
 
 /// `sceCdReadCDDA`.
 #[no_mangle]
 pub extern "C" fn sceCdReadCDDA(lbn: u32, sectors: u32, buffer: *mut c_void, mode: *mut CdRMode) -> i32 {
-    // CDDA uses the 2328/2340 patterns; the core read path is shared.
-    sceCdRead(lbn, sectors, buffer, mode)
+    cdvdman_readfull(lbn, sectors, buffer, mode, 0)
 }
 
-/// `sceCdReadFull` (upstream: chunked reads through the stream
-/// buffer throttle; ported as sequential reads).
+/// `sceCdReadFull`.
 #[no_mangle]
 pub extern "C" fn sceCdReadFull(lsn: u32, sectors: u32, buf: *mut c_void, mode: *mut CdRMode) -> i32 {
-    sceCdRead(lsn, sectors, buf, mode)
-}
-
-/// `sceCdRV`: async read with a completion callback (upstream
-/// registers the callback for the read2 path; ported as a
-/// synchronous read + callback invocation).
-#[no_mangle]
-pub extern "C" fn sceCdRV(
-    lsn: u32,
-    sectors: u32,
-    buf: *mut c_void,
-    mode: *mut CdRMode,
-    _arg5: i32,
-    callback: *mut c_void,
-) -> i32 {
-    let ok = sceCdRead(lsn, sectors, buf, mode);
-    if ok != 0 && !callback.is_null() {
-        let cb: extern "C" fn() -> i32 = unsafe { core::mem::transmute(callback) };
-        let _ = cb();
+    unsafe {
+        let d = data();
+        if (*d).minver_20800 {
+            cdvdman_readfull(lsn, sectors, buf, mode, 1)
+        } else {
+            cdvdman_readfull(lsn, sectors, buf, mode, 0)
+        }
     }
-    ok
 }
 
 /// `sceCdReadChain`: sequential port of the chained DMA walker
@@ -1134,7 +2167,49 @@ pub extern "C" fn sceCdPause() -> i32 {
 /// `sceCdBreak`.
 #[no_mangle]
 pub extern "C" fn sceCdBreak() -> i32 {
-    wr8(REG_ABORT, 1);
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        if v_poll_event((*d).ncmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND {
+            return 0;
+        }
+        let mut state: i32 = 0;
+        CpuSuspendIntr(&mut state);
+        if (*d).last_read_timeout != 0 {
+            (*d).read2_flag = 0;
+        }
+        (*d).last_error = SCE_CD_ER_ABRT as u8;
+        // m_thread_id / m_break_cdvdfsv_readchain are only consumed by
+        // cdvdfsv upstream; not modelled here.
+        if (*d).dec_state != 0 {
+            (*d).dec_shift = 0;
+            (*d).check_version = 0;
+            (*d).dec_state = 0;
+            sceCdDecSet(0, 0, 0);
+        }
+        (*d).recover_status = 0;
+        if v_query_intr() {
+            let _ = iSetEventFlag((*d).intr_evfid, 0x29);
+            iCancelAlarm(read_timeout_alarm_cb, core::ptr::addr_of_mut!((*d).read_alarm) as *mut c_void);
+        } else {
+            let _ = SetEventFlag((*d).intr_evfid, 0x29);
+            CancelAlarm(read_timeout_alarm_cb, core::ptr::addr_of_mut!((*d).read_alarm) as *mut c_void);
+        }
+        if (*d).wait_flag == 0 || (*d).last_read_timeout != 0 {
+            if rd8(REG_READY) & 0xC0 == 0x40 {
+                (*d).wait_flag = 1;
+            }
+            (*d).last_cmdfunc = (*d).cmdfunc;
+            (*d).cmdfunc = 8; // SCECdFuncBreak
+            wr8(REG_ABORT, 1);
+            if (*d).last_read_timeout != 0 {
+                let _ = DisableIntr(IRQ_DMA_CDVD);
+            }
+            (*d).drive_intr_req = false;
+        }
+        v_set_event((*d).ncmd_evfid, 1);
+        CpuResumeIntr(state);
+    }
     1
 }
 
@@ -1558,6 +2633,9 @@ pub extern "C" fn sceCdCallback(function: Option<CdCbFunc>) -> Option<CdCbFunc> 
 pub extern "C" fn sceCdGetReadPos() -> u32 {
     unsafe {
         let d = data();
+        if (*d).recover_status != 0 && (*d).recover_status != 3 {
+            return 0;
+        }
         match (*d).cmdfunc {
             1 | 12 => dmac_ch_get_madr(3).wrapping_sub((*d).read_buf as u32),
             _ => {
@@ -2227,6 +3305,12 @@ pub extern "C" fn sceCdSC(code: i32, param: *mut i32) -> i32 {
                 (*d).stream_flag
             }
             -23 => lsn_dual_chg(*param as u32) as i32,
+            -18 => {
+                // 0xFFFFFFEE: store the last-read-timeout flag.
+                (*d).last_read_timeout = *param;
+                0
+            }
+            -15 => (*d).sync_timeout,
             -26 => {
                 // poffsim query: *param = callback, return userdata (upstream 0xFFFFFFE6)
                 let mut state: i32 = 0;
@@ -2587,7 +3671,9 @@ fn cdvdman_initcfg() -> i32 {
         }
         let mvored = (m_version[3] as u32) | ((m_version[2] as u32) << 8) | ((m_version[1] as u32) << 16);
         unsafe { (*data()).minver_10700 = mvored >= 0x10700 };
+        unsafe { (*data()).minver_20200 = mvored >= 0x20200 };
         unsafe { (*data()).minver_20400 = mvored >= 0x20400 };
+        unsafe { (*data()).minver_20800 = mvored >= 0x20800 };
         return 1;
     }
     0
@@ -2642,7 +3728,7 @@ pub extern "C" fn sceCdInit(mode: i32) -> i32 {
             ReleaseIntrHandler(IRQ_DMA_CDVD, intrh_dma_3 as *const c_void, d as *mut c_void);
         } else {
             (*d).read2_flag = 0;
-            (*d).dec_state = false;
+            (*d).dec_state = 0;
             (*d).dec_shift = 0;
             let _ = sceCdDecSet(0, 0, 0);
             cdvdman_init();
@@ -4875,7 +5961,7 @@ fn cdrom_driver_init() {
         (*d).use_toc = false;
         (*d).power_flag = false;
         (*d).cd_inited = false;
-        (*d).dec_state = false;
+        (*d).dec_state = 0;
         (*d).dec_shift = 0;
         (*d).tray_is_open = false;
         (*d).ee_rpc_fno = 0;
