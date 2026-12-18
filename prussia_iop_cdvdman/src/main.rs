@@ -508,6 +508,14 @@ struct Inner {
     minver_20200: bool,
     /// `g_cdvdman_minver_20800`.
     minver_20800: bool,
+    /// `g_cdvdman_minver_50000/50200/50400/60000/60600`.
+    minver_50000: bool,
+    minver_50200: bool,
+    minver_50400: bool,
+    minver_60000: bool,
+    minver_60600: bool,
+    /// `g_cdvdman_config_numblocks` (OSD config API).
+    config_numblocks: i32,
     /// `m_cdvdman_lsn/csec/nsec/rsec/rbuffer/pattern/cdrmode`: the
     /// in-flight multi-chunk read.
     cdvdman_lsn: i32,
@@ -642,6 +650,12 @@ static mut DATA: Inner = Inner {
     last_cmdfunc: 0,
     minver_20200: false,
     minver_20800: false,
+    minver_50000: false,
+    minver_50200: false,
+    minver_50400: false,
+    minver_60000: false,
+    minver_60600: false,
+    config_numblocks: 0,
     cdvdman_lsn: 0,
     cdvdman_csec: 0,
     cdvdman_nsec: 0,
@@ -3674,6 +3688,11 @@ fn cdvdman_initcfg() -> i32 {
         unsafe { (*data()).minver_20200 = mvored >= 0x20200 };
         unsafe { (*data()).minver_20400 = mvored >= 0x20400 };
         unsafe { (*data()).minver_20800 = mvored >= 0x20800 };
+        unsafe { (*data()).minver_50000 = mvored >= 0x50000 };
+        unsafe { (*data()).minver_50200 = mvored >= 0x50200 };
+        unsafe { (*data()).minver_50400 = mvored >= 0x50400 };
+        unsafe { (*data()).minver_60000 = mvored >= 0x60000 };
+        unsafe { (*data()).minver_60600 = mvored >= 0x60600 };
         return 1;
     }
     0
@@ -5987,6 +6006,596 @@ fn cdrom_driver_init() {
             (*d).fh.as_mut_ptr().add(i).write(FhInfo::new());
             i += 1;
         }
+    }
+}
+
+// --- OSD (DVD player) variant -----------------------------------
+//
+// CDVD_VARIANT_OSD functions, enabled with the `osd` cargo feature.
+// They are the DVD-player S-command wrappers; most of them exist only
+// in SCE's player builds. Ported from cdvdman.c (ps2sdk f59ffda).
+
+/// `SCECdErNO` as written to the u32 status words.
+#[cfg(feature = "osd")]
+const OSD_NO: u32 = 0x00;
+#[cfg(feature = "osd")]
+const OSD_256: u32 = 256;
+
+/// COP0 PRId (`get_mips_cop_reg(0, COP0_REG_PRId)` upstream).
+#[cfg(feature = "osd")]
+fn cop0_prid() -> u32 {
+    let v: u32;
+    unsafe { core::arch::asm!("mfc0 {0}, $15", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdStatus2() -> i32 {
+    unsafe {
+        if !(*data()).power_flag {
+            rd8(REG_STATUS) as i32
+        } else {
+            -1
+        }
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdWI(buffer: *const u8, status: *mut u32) -> i32 {
+    unsafe {
+        v_delay(16000);
+        *status = OSD_NO;
+        let retres = set_prev_command(0x13, buffer, 8, status as *mut u8, 1, 1);
+        v_delay(16000);
+        retres
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdWM(buffer: *const u8, status: *mut u32) -> i32 {
+    unsafe {
+        let mut rdata = [0u8; 1];
+        let mut wdata = [0u8; 9];
+        *status = OSD_NO;
+        if sceCdMV(wdata.as_mut_ptr(), status) != 1
+            || (wdata[3] as u32 | ((wdata[2] as u32) << 8) | ((wdata[1] as u32) << 16)) < 0x10500
+        {
+            *status |= 0x40;
+            return 1;
+        }
+        v_delay(2000);
+        wdata[0] = 0;
+        core::ptr::copy_nonoverlapping(buffer, wdata.as_mut_ptr().add(1), 8);
+        let mut retres = set_prev_command(0x18, wdata.as_ptr(), 9, rdata.as_mut_ptr(), 1, 1);
+        *status = rdata[0] as u32;
+        v_delay(16000);
+        wdata[0] = 8;
+        core::ptr::copy_nonoverlapping(buffer.add(8), wdata.as_mut_ptr().add(1), 8);
+        let second = set_prev_command(0x18, wdata.as_ptr(), 9, rdata.as_mut_ptr(), 1, 1);
+        retres = (second != 0 && retres != 0) as i32;
+        *status |= rdata[0] as u32;
+        v_delay(16000);
+        retres
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdReadConsoleID(buffer: *mut u8, status: *mut u32) -> i32 {
+    unsafe {
+        let mut rdata = [0u8; 9];
+        let wdata = [0x45u8; 1];
+        let retval = set_prev_command(0x03, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 9, 1);
+        *status = rdata[0] as u32;
+        core::ptr::copy_nonoverlapping(rdata.as_ptr().add(1), buffer, 8);
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdWriteConsoleID(buffer: *const u8, status: *mut u32) -> i32 {
+    unsafe {
+        v_delay(16000);
+        *status = OSD_NO;
+        let mut wdata = [0u8; 9];
+        wdata[0] = 0x44;
+        core::ptr::copy_nonoverlapping(buffer, wdata.as_mut_ptr().add(1), 8);
+        let retval = set_prev_command(0x03, wdata.as_ptr(), 9, status as *mut u8, 1, 1);
+        v_delay(16000);
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdForbidDVDP(status: *mut u32) -> i32 {
+    unsafe {
+        let mut rdata = [0u8; 1];
+        let retval = set_prev_command(0x15, core::ptr::null(), 0, rdata.as_mut_ptr(), 1, 1);
+        *status = rdata[0] as u32;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdForbidRead(status: *mut u32) -> i32 {
+    unsafe {
+        *status = OSD_NO;
+        set_prev_command(0x19, core::ptr::null(), 0, status as *mut u8, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdBootCertify(romname: *const u8) -> i32 {
+    unsafe {
+        let mut rdata = [0u8; 1];
+        set_prev_command(0x1A, romname, 4, rdata.as_mut_ptr(), 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdBlueLEDCtl(control: u8, status: *mut u32) -> i32 {
+    unsafe {
+        *status = OSD_NO;
+        let wdata = [control; 1];
+        set_prev_command(0x1C, wdata.as_ptr(), 1, status as *mut u8, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdAutoAdjustCtrl(mode: i32, status: *mut u32) -> i32 {
+    unsafe {
+        *status = OSD_NO;
+        v_delay(2000);
+        let wdata = [mode as u8; 1];
+        set_prev_command(0x16, wdata.as_ptr(), 1, status as *mut u8, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdWriteWakeUpTime(clock: *const CdClock, userdata: u16, flags: i32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50000 {
+            return 0;
+        }
+        let clkmonth = 10 * ((*clock).month >> 4) as u32 + ((*clock).month & 0xF) as u32;
+        let clkday = 10 * ((*clock).day >> 4) as u32 + ((*clock).day & 0xF) as u32;
+        if (10 * ((*clock).second >> 4) as u32 + ((*clock).second & 0xF) as u32 >= 0x3C
+            || 10 * ((*clock).minute >> 4) as u32 + ((*clock).minute & 0xF) as u32 >= 0x3C
+            || 10 * ((*clock).hour >> 4) as u32 + ((*clock).hour & 0xF) as u32 >= 0x18
+            || 10 * ((*clock).year >> 4) as u32 + ((*clock).year & 0xF) as u32 >= 0x64
+            || clkmonth >= 0xD
+            || clkmonth == 0
+            || clkday >= 0x20
+            || clkday == 0)
+            && flags != 255
+            && (*clock).second & 0x80 == 0
+            && (*clock).minute & 0x80 == 0
+        {
+            return 0;
+        }
+        let mut wdata = [0u8; 8];
+        wdata[0] = if flags == 255 { 255 } else { (*clock).second };
+        wdata[1] = (*clock).minute | if flags == 1 { 0x80 } else { 0 };
+        wdata[2] = (*clock).hour;
+        wdata[3] = (*clock).day;
+        wdata[4] = (*clock).month;
+        wdata[5] = (*clock).year;
+        wdata[6] = userdata as u8;
+        wdata[7] = (userdata >> 8) as u8;
+        set_prev_command(0x21, wdata.as_ptr(), 8, core::ptr::addr_of!((*clock).stat) as *mut u8, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdReadWakeUpTime(
+    clock: *mut CdClock,
+    userdata: *mut u16,
+    wakeupreason: *mut u32,
+    flags: *mut i32,
+) -> i32 {
+    unsafe {
+        (*clock).year = 0;
+        (*clock).month = 0;
+        (*clock).day = 0;
+        (*clock).pad = 0;
+        (*clock).hour = 0;
+        (*clock).minute = 0;
+        (*clock).second = 0;
+        (*clock).stat = 0;
+        *userdata = 0;
+        *wakeupreason = 0;
+        *flags = 0;
+        if !(*data()).minver_50000 {
+            *wakeupreason = OSD_256;
+            return 1;
+        }
+        let mut rdata = [0u8; 10];
+        let retval = set_prev_command(0x22, core::ptr::null(), 0, rdata.as_mut_ptr(), 10, 1);
+        if retval == 0 {
+            return 0;
+        }
+        (*clock).stat = rdata[0];
+        (*clock).second = if rdata[2] == 255 { 0xFF } else { rdata[2] & 0x7F };
+        (*clock).minute = rdata[3] & 0x7F;
+        (*clock).pad = 0;
+        (*clock).hour = rdata[4];
+        (*clock).day = rdata[5];
+        (*clock).month = rdata[6];
+        (*clock).year = rdata[7];
+        *userdata = rdata[8] as u16 | ((rdata[9] as u16) << 8);
+        *wakeupreason = rdata[1] as u32;
+        *flags = (((rdata[2] >> 7) as i32) << 1) | ((rdata[3] & 0x80 != 0) as i32);
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdSendSCmd1D(arg1: *mut i32, arg2: *mut u32, arg3: *mut u32, status: *mut u32) -> i32 {
+    unsafe {
+        *arg3 = 0;
+        *arg2 = 0;
+        *arg1 = 0;
+        if !(*data()).minver_50000 {
+            *status = OSD_256;
+            return 1;
+        }
+        *status = OSD_NO;
+        let mut rdata = [0u8; 5];
+        let retval = set_prev_command(0x1D, core::ptr::null(), 0, rdata.as_mut_ptr(), 5, 1);
+        if retval != 1 {
+            return retval;
+        }
+        *status = rdata[0] as u32;
+        *arg1 = rdata[1] as i32;
+        let rdata2tmp = rdata[4] as u32 | ((rdata[3] as u32) << 8) | ((rdata[2] as u32) << 16);
+        match *arg1 {
+            12 => {
+                *arg2 = (rdata2tmp >> 17) & 0x7F;
+                *arg3 = (rdata2tmp >> 12) & 0x1F;
+                1
+            }
+            15 => {
+                *arg2 = (rdata2tmp >> 17) & 0x7F;
+                *arg3 = (rdata2tmp >> 9) & 0xFF;
+                1
+            }
+            20 => {
+                *arg2 = (rdata2tmp >> 17) & 0x7F;
+                *arg3 = (rdata2tmp >> 4) & 0x1FFF;
+                1
+            }
+            _ => 0,
+        }
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceRemote2_7(param: u16, status: *mut u32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50000 {
+            *status = OSD_256;
+            return 1;
+        }
+        *status = OSD_NO;
+        let wdata = [param as u8, (param >> 8) as u8];
+        set_prev_command(0x1F, wdata.as_ptr(), 2, status as *mut u8, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceRemote2_7Get(param: *mut u32, status: *mut u32) -> i32 {
+    unsafe {
+        *param = 0;
+        if !(*data()).minver_50000 {
+            *status = OSD_256;
+            return 1;
+        }
+        *status = OSD_NO;
+        let mut rdata = [0u8; 3];
+        let retval = set_prev_command(0x26, core::ptr::null(), 0, rdata.as_mut_ptr(), 3, 1);
+        *param = ((rdata[2] as u32) << 8) | rdata[1] as u32;
+        *status = rdata[0] as u32;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdReadPS1BootParam(out: *mut u8, status: *mut u32) -> i32 {
+    unsafe {
+        core::ptr::write_bytes(out, 0, 11);
+        if !(*data()).minver_50200 {
+            *status = OSD_256;
+            return 1;
+        }
+        *status = OSD_NO;
+        let mut rdata = [0u8; 13];
+        let retval = set_prev_command(0x27, core::ptr::null(), 0, rdata.as_mut_ptr(), 13, 1);
+        core::ptr::copy_nonoverlapping(rdata.as_ptr().add(1), out, 11);
+        *status = rdata[0] as u32;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdSetFanProfile(param: u8, status: *mut u32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50400 {
+            *status = OSD_256;
+            return 1;
+        }
+        *status = OSD_NO;
+        let wdata = [param; 1];
+        let mut rdata = [0u8; 1];
+        let retval = set_prev_command(0x28, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 1, 1);
+        *status = rdata[0] as u32;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn cdvdman_152_get_temperature(param: *mut u32, status: *mut u32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50400 {
+            *status = OSD_256;
+            *param = 0;
+            return 1;
+        }
+        *status = OSD_NO;
+        let wdata = [0xEFu8; 1];
+        let mut rdata = [0u8; 3];
+        let retval = set_prev_command(0x03, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 3, 1);
+        let raw = (rdata[2] as u32 | ((rdata[1] as u32) << 8)) << 16 >> 18;
+        *param = 3125 * raw / 100;
+        *status = rdata[0] as u32;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdRcBypassCtl(mode: i32, status: *mut u32) -> i32 {
+    unsafe {
+        if cop0_prid() >= 0x23 {
+            let p = 0xBF80_8284usize as *mut u32;
+            if mode & 0xFF != 0 {
+                core::ptr::write_volatile(p, core::ptr::read_volatile(p) | 1);
+            } else {
+                core::ptr::write_volatile(p, core::ptr::read_volatile(p) & !1);
+            }
+            *status = OSD_NO;
+            return 1;
+        }
+        if !(*data()).minver_50000 {
+            *status = OSD_256;
+            return 1;
+        }
+        *status = OSD_NO;
+        let wdata = [mode as u8; 1];
+        set_prev_command(0x24, wdata.as_ptr(), 1, status as *mut u8, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdReadRegionParams(param: *mut u32, status: *mut u32) -> i32 {
+    unsafe {
+        core::ptr::write_bytes(param as *mut u8, 0, 15);
+        if !(*data()).minver_60000 {
+            *status = OSD_256;
+            return 1;
+        }
+        *status = OSD_NO;
+        let mut rdata = [0u8; 15];
+        let retval = set_prev_command(0x36, core::ptr::null(), 0, rdata.as_mut_ptr(), 15, 1);
+        core::ptr::copy_nonoverlapping(rdata.as_ptr().add(1), param as *mut u8, 14);
+        *status = rdata[0] as u32;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdWriteRegionParams(arg1: u8, arg2: *mut u32, arg3: *mut u8, status: *mut u32) -> i32 {
+    unsafe {
+        *status = OSD_NO;
+        let mut wdata = [0u8; 15];
+        if !(*data()).minver_60600 {
+            *status = OSD_256;
+            return 1;
+        }
+        wdata[0] = arg1;
+        core::ptr::copy_nonoverlapping(arg2 as *const u8, wdata.as_mut_ptr().add(1), 12);
+        core::ptr::copy_nonoverlapping(arg3, wdata.as_mut_ptr().add(13), 2);
+        set_prev_command(0x3E, wdata.as_ptr(), 15, status as *mut u8, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdSetLEDsMode(param: u32, status: *mut u32) -> i32 {
+    unsafe {
+        if !(*data()).minver_50000 {
+            *status = OSD_256;
+            return 1;
+        }
+        *status = OSD_NO;
+        let wdata = [param as u8; 1];
+        set_prev_command(0x25, wdata.as_ptr(), 1, status as *mut u8, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdWriteClock(clock: *mut CdClock) -> i32 {
+    unsafe {
+        // Upstream passes `sizeof(clock) - 1`, i.e. 3 on the IOP (the
+        // size of the pointer, not of the struct): preserved verbatim.
+        set_prev_command(
+            0x09,
+            core::ptr::addr_of!((*clock).second),
+            3,
+            core::ptr::addr_of_mut!((*clock).stat),
+            1,
+            1,
+        )
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdReadNVM(address: u32, data: *mut u16, result: *mut u8) -> i32 {
+    unsafe {
+        let wdata = [(address >> 8) as u8, address as u8];
+        let mut rdata = [0u8; 3];
+        let retval = set_prev_command(0x0A, wdata.as_ptr(), 2, rdata.as_mut_ptr(), 3, 1);
+        *result = rdata[0];
+        *data = ((rdata[1] as u16) << 8) | rdata[2] as u16;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdWriteNVM(address: u32, data: u16, result: *mut u8) -> i32 {
+    unsafe {
+        let wdata = [(address >> 8) as u8, address as u8, (data >> 8) as u8, data as u8];
+        set_prev_command(0x0B, wdata.as_ptr(), 4, result, 1, 1)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdOpenConfig(block: i32, mode: i32, numblocks: i32, status: *mut u32) -> i32 {
+    unsafe {
+        v_delay(16000);
+        *status = OSD_NO;
+        let wdata = [mode as u8, block as u8, numblocks as u8];
+        let retval = set_prev_command(0x40, wdata.as_ptr(), 3, status as *mut u8, 1, 0);
+        (*data()).config_numblocks = numblocks;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdCloseConfig(status: *mut u32) -> i32 {
+    unsafe {
+        *status = OSD_NO;
+        v_delay(16000);
+        let retval = set_prev_command(0x43, core::ptr::null(), 0, status as *mut u8, 1, 1);
+        (*data()).config_numblocks = 0;
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+fn read_config_process(outval: *mut u8, status: *mut u32) -> i32 {
+    unsafe {
+        v_delay(2000);
+        let mut rdata = [0u8; 16];
+        let retval = set_prev_command(0x41, core::ptr::null(), 0, rdata.as_mut_ptr(), 16, 0);
+        let mut sum: u8 = 0;
+        let mut i = 0usize;
+        while i < 15 {
+            sum = sum.wrapping_add(rdata[i]);
+            i += 1;
+        }
+        *status = (sum != rdata[15]) as u32;
+        core::ptr::copy_nonoverlapping(rdata.as_ptr(), outval, 15);
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdReadConfig(buffer: *mut c_void, status: *mut u32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        if v_poll_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND {
+            return 0;
+        }
+        let mut retval: i32 = 0;
+        while retval < (*d).config_numblocks {
+            if read_config_process((buffer as *mut u8).add(15 * retval as usize), status) == 0 {
+                break;
+            }
+            if *status != 0 {
+                break;
+            }
+            retval += 1;
+        }
+        v_set_event((*d).scmd_evfid, 1);
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+fn write_config_process(inval: *const u8, status: *mut u32) -> i32 {
+    unsafe {
+        v_delay(2000);
+        *status = OSD_NO;
+        let mut wdata = [0u8; 16];
+        core::ptr::copy_nonoverlapping(inval, wdata.as_mut_ptr(), 15);
+        let mut sum: u8 = 0;
+        let mut i = 0usize;
+        while i < 15 {
+            sum = sum.wrapping_add(wdata[i]);
+            i += 1;
+        }
+        wdata[15] = sum;
+        set_prev_command(0x42, wdata.as_ptr(), 16, status as *mut u8, 1, 0)
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdWriteConfig(buffer: *const c_void, status: *mut u32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut efbits: u32 = 0;
+        if v_poll_event((*d).scmd_evfid, 1, WEF_AND | WEF_CLEAR, &mut efbits) == KE_EVF_COND {
+            return 0;
+        }
+        let mut retval: i32 = 0;
+        while retval < (*d).config_numblocks {
+            if write_config_process((buffer as *const u8).add(15 * retval as usize), status) == 0 {
+                break;
+            }
+            if *status != 0 {
+                break;
+            }
+            retval += 1;
+        }
+        v_set_event((*d).scmd_evfid, 1);
+        retval
+    }
+}
+
+#[cfg(feature = "osd")]
+#[no_mangle]
+pub extern "C" fn sceCdSetHDMode(mode: u32) -> i32 {
+    unsafe {
+        let wdata = [mode as u8; 1];
+        let mut rdata = [0u8; 1];
+        (set_prev_command(0x0C, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 1, 1) != 0 && rdata[0] == 0) as i32
     }
 }
 

@@ -12,6 +12,11 @@ license = "MIT OR Apache-2.0"
 # CDVD_VARIANT_DNAS flavor: real GUID/ModelID/DiskID/DoesUniqueKeyExist
 # and DNAS sceCdDecSet bodies (default build keeps _retzero semantics).
 dnas = []
+# CDVD_VARIANT_OSD flavor: DVD-player (DVR) build paths.
+osd = []
+# CDVD_VARIANT_XOSD flavor: extended OSD with ATAPI drive support
+# (DVD recorder hardware). Usually built together with `osd`.
+xosd = []
 
 [dependencies]
 prussia_iop_rt = { path = "../prussia_iop_rt" }
