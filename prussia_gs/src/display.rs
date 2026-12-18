@@ -130,13 +130,13 @@ impl VideoMode {
     /// Console region video mode (ps2sdk `graph_get_region`
     /// equivalent): PAL when ROMVER's region byte (index 4) is
     /// `'E'`, NTSC otherwise. ROMVER comes from the boot ROM ROMDIR
-    /// (see [`romver`]), so no SIF I/O happens before the display is
+    /// (see [`romver_from_boot_rom`]), so no SIF I/O happens before the display is
     /// up - EE-side `rom0:` reads wedge on hardware after a launcher
     /// exec (see HW_T26). If the boot ROM is not readable, fall back
     /// to the GS SMODE1 CMOD field (2 = NTSC, 3 = PAL) that the
     /// launcher left programmed, then to NTSC.
     pub fn for_console() -> Self {
-        if let Some(bytes) = romver() {
+        if let Some(bytes) = romver_from_boot_rom() {
             return if bytes[4] == b'E' { Self::PAL } else { Self::NTSC };
         }
         let smode1 = regs::read_reg(regs::REG_SMODE1);
@@ -312,7 +312,7 @@ static mut ROMVER_CACHE: Option<[u8; 14]> = None;
 /// entry's data offset is the sum of the aligned sizes of the
 /// previous entries. Returns `None` if the directory is not readable
 /// or the string does not look like a version.
-fn romver() -> Option<[u8; 14]> {
+pub fn romver_from_boot_rom() -> Option<[u8; 14]> {
     if let Some(cached) = unsafe { *core::ptr::addr_of!(ROMVER_CACHE) } {
         return Some(cached);
     }
@@ -392,7 +392,7 @@ fn romver() -> Option<[u8; 14]> {
 /// upstream `strtol`) predates 2.20; 576p is downgraded to PAL
 /// then, exactly as in `graph_set_mode`.
 fn bios_before_220() -> bool {
-    let Some(buf) = romver() else {
+    let Some(buf) = romver_from_boot_rom() else {
         return false;
     };
     let mut ver: u32 = 0;

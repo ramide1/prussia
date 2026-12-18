@@ -28,6 +28,12 @@ pub const REG_CSR: usize = 0x1200_1000;
 /// volatile u64 access on this mips32/o32 target compiles to two
 /// 32-bit halves — a sequence PCSX2 tolerates but real GS hardware
 /// is not documented to accept for the privileged register file.
+///
+/// Under PCSX2 the readback is NOT usable as evidence: every
+/// privileged address (PMODE, SMODE1, DISPLAY1, DISPFB1, CSR...)
+/// returns the same 64-bit value, and writes are not reflected
+/// (verified by writing known patterns to three registers and
+/// reading them back). Use it only on real hardware.
 pub fn read_reg(addr: usize) -> u64 {
     atomic::read_u64(addr)
 }
