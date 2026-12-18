@@ -21,10 +21,6 @@
 //! window, the ATAPI interrupt machinery, the writer-drive change
 //! (`sceCdChgSys`/`sceCdChgSpdlCtrl`/`cdvdman_change_drive`) and the
 //! shared-path branches),
-//! the DVD9 two-disc emulation branch of `sceCdLsnDualChg`
-//! (the normal PTP/OTP seek-time layer adaptation IS ported:
-//! `DvdDual_infochk` + the 0x10 LSN shift in the read, seek and
-//! `sceCdSC(-23)` paths),
 //! `sceCdReadChain`'s chained DMA (ps2sdk stubs it out; this
 //! port walks the chain with sequential reads and returns 1).
 //! The read2 machine IS ported: `cdvdman_read` chunks reads through
@@ -629,6 +625,12 @@ struct Inner {
     dual_opo: i32,
     /// Cached layer-1 LSN from the TOC.
     dual_layer1: u32,
+    /// `m_current_dvd` / `m_current_dvd_lsn`: which disc of the DVD9
+    /// two-disc emulation is inserted and where its layer starts.
+    current_dvd: i32,
+    current_dvd_lsn: u32,
+    /// `m_dual_layer_emulation`: the DVD9 disc is two physical discs.
+    dual_layer_emulation: bool,
 }
 
 static mut DATA: Inner = Inner {
@@ -796,6 +798,9 @@ static mut DATA: Inner = Inner {
     strmerr: 0,
     dual_opo: -1,
     dual_layer1: 0,
+    current_dvd: 0,
+    current_dvd_lsn: 0,
+    dual_layer_emulation: false,
 };
 
 #[inline(never)]
@@ -4059,45 +4064,75 @@ pub extern "C" fn sceCdLayerSearchFile(file: *mut CdlFile, name: *const u8, laye
 #[no_mangle]
 pub extern "C" fn sceCdReadDvdDualInfo(on_dual: *mut i32, layer1_start: *mut u32) -> i32 {
     unsafe {
-        if on_dual.is_null() || layer1_start.is_null() {
-            return 0;
-        }
+        let d = data();
         *on_dual = 0;
         *layer1_start = 0;
+        (*d).dual_layer_emulation = false;
+        #[cfg(not(feature = "xosd"))]
         if cdvdman_isdvd() == 0 {
             return 1;
         }
-        let d = data();
-        if (*d).dual_opo != -1 {
+        if (*d).emudvd9 == 0 {
+            if dvd_dual_infochk() == 0 {
+                return 0;
+            }
             *on_dual = ((*d).dual_opo != 0) as i32;
             *layer1_start = (*d).dual_layer1;
             return 1;
         }
-        let d = data();
-        let toc = ptoc();
-        if cdvdman_readtoc(toc, 0, 15) == 0 {
-            (*d).dual_opo = -1;
+        #[cfg(feature = "osd")]
+        if cdvdman_isdvd() == 0 {
+            return 1;
+        }
+        #[cfg(not(feature = "xosd"))]
+        if (*d).mmode != 2 && (*d).mmode != 0xFF {
             return 0;
         }
-        let b14 = *toc.add(14);
-        let opo: i32 = if b14 & 0x60 != 0 {
-            if b14 & 0x10 != 0 {
-                2
-            } else {
-                1
+        let mut cdrmode = CdRMode::default();
+        cdrmode.trycount = 0;
+        cdrmode.spindlctrl = SCE_CD_SPIN_STM as u8;
+        cdrmode.datapattern = 0; // SCECdSecS2048
+        let read0_result = sceCdRead0(
+            0xE,
+            1,
+            ptoc() as *mut c_void,
+            &mut cdrmode,
+            0,
+            core::ptr::null_mut(),
+        );
+        sceCdSync(3);
+        if (*d).last_error as i32 != SCE_CD_ER_NO && read0_result == 0 {
+            return 0;
+        }
+        let mut i = 0;
+        while i < 20 {
+            if *ptoc().add(i + 104) != *MASTERDISC_HEADER.get_unchecked(i) {
+                break;
             }
-        } else {
-            0
-        };
-        let l1 = ((*toc.add(23)) as u32)
-            .wrapping_add(((*toc.add(22)) as u32) << 8)
-            .wrapping_add(((*toc.add(21)) as u32) << 16)
-            .wrapping_sub(0x30000)
+            i += 1;
+        }
+        if i != 20 {
+            if dvd_dual_infochk() == 0 {
+                return 0;
+            }
+            *on_dual = ((*d).dual_opo != 0) as i32;
+            *layer1_start = (*d).dual_layer1;
+            return 1;
+        }
+        if *ptoc().add(131) != 2 || (*ptoc().add(132) & 2) == 0 {
+            return 1;
+        }
+        (*d).current_dvd = *ptoc().add(133) as i32;
+        (*d).current_dvd_lsn = (*ptoc().add(134) as u32)
+            .wrapping_add((*ptoc().add(135) as u32) << 8)
+            .wrapping_add((*ptoc().add(136) as u32) << 16)
+            .wrapping_add((*ptoc().add(137) as u32) << 24)
             .wrapping_add(1);
-        (*d).dual_opo = opo;
-        (*d).dual_layer1 = l1;
-        *on_dual = (opo != 0) as i32;
-        *layer1_start = l1;
+        (*d).dual_opo = 0;
+        (*d).dual_layer1 = (*d).current_dvd_lsn;
+        (*d).dual_layer_emulation = true;
+        *on_dual = 1;
+        *layer1_start = (*d).dual_layer1;
         1
     }
 }
@@ -4131,10 +4166,13 @@ fn dvd_dual_infochk() -> i32 {
         {
             return 1;
         }
+        (*d).use_toc = true;
         if cdvdman_readtoc(ptoc(), 0, 3) == 0 {
+            (*d).use_toc = false;
             (*d).dual_opo = -1;
             return 0;
         }
+        (*d).use_toc = false;
         let toc = ptoc() as *const u8;
         (*d).dual_layer1 = l1start(toc);
         let b14 = *toc.add(14);
@@ -4147,21 +4185,150 @@ fn dvd_dual_infochk() -> i32 {
         } else {
             0
         };
+        if (*d).dual_layer_emulation {
+            (*d).dual_layer1 = (*d).current_dvd_lsn;
+            (*d).dual_opo = 0;
+        }
         1
     }
 }
 
-/// `sceCdLsnDualChg`: on PTP dual-layer discs the second layer's LSNs
-/// are 16 sectors above the logical address, so subtract 0x10 once the
-/// read crosses the layer-1 start.
+/// `g_masterdisc_header`: marker at offset 104 of the master disc TOC.
+const MASTERDISC_HEADER: &[u8] = b"PlayStation Master Disc";
+
+/// `cdvdman_scmd_sender_3B`: tray-open style S command used by the
+/// DVD9 two-disc exchange. Upstream only defines it in OSD builds but
+/// declares it unconditionally, so the port defines it in every build.
+#[inline(never)]
+fn cdvdman_scmd_sender_3b(arg1: i32) -> i32 {
+    unsafe {
+        let d = data();
+        let mut rdata = [0u8; 1];
+        if (*d).x_model_15 && arg1 == 1 {
+            return 1;
+        }
+        (*d).iocache = 0;
+        let wdata = [arg1 as u8];
+        if set_prev_command(0x3B, wdata.as_ptr(), 1, rdata.as_mut_ptr(), 1, 1) != 0 && rdata[0] == 0 {
+            v_delay(11000);
+            return 1;
+        }
+        0
+    }
+}
+
+/// `sceCdLsnDualChg`: map a logical LSN to the physical disc. On normal
+/// PTP discs the second layer's LSNs are 16 sectors above the logical
+/// address; with `m_dual_layer_emulation` the disc is two physical
+/// discs and the user is asked to exchange them.
 #[inline(never)]
 fn lsn_dual_chg(lsn: u32) -> u32 {
     unsafe {
         let d = data();
-        if cdvdman_isdvd() != 0 && dvd_dual_infochk() != 0 && (*d).dual_opo != 0 && lsn >= (*d).dual_layer1 {
-            return lsn.wrapping_sub(0x10);
+        let mut layer_disk_needed: i32 = 2;
+        let mut has_change_lsn = false;
+        let mut change_lsn: u32 = 0;
+        if cdvdman_isdvd() != 0 && dvd_dual_infochk() != 0 {
+            if (*d).dual_layer_emulation {
+                if (*d).current_dvd == 0 && lsn >= (*d).current_dvd_lsn {
+                    layer_disk_needed = 1;
+                }
+                if (*d).current_dvd != 0 && lsn < (*d).current_dvd_lsn {
+                    layer_disk_needed = 0;
+                }
+                if layer_disk_needed == 2 {
+                    change_lsn = lsn.wrapping_sub(if (*d).current_dvd != 0 {
+                        (*d).current_dvd_lsn
+                    } else {
+                        0
+                    });
+                    has_change_lsn = true;
+                } else if !v_query_intr() {
+                    let mut traychk: u32 = 0;
+                    while if (*d).minver_60200 {
+                        cdvdman_scmd_sender_3b(0) == 0
+                    } else {
+                        sceCdTrayReq(SCE_CD_TRAY_OPEN, &mut traychk) == 0
+                    } {}
+                    let mut cdrmode = CdRMode::default();
+                    cdrmode.trycount = 0;
+                    cdrmode.spindlctrl = SCE_CD_SPIN_STM as u8;
+                    cdrmode.datapattern = 0; // SCECdSecS2048
+                    (*d).use_toc = true;
+                    while layer_disk_needed != 2 {
+                        if cdvdman_isdvd() != 0 {
+                            let read0_result = sceCdRead0(
+                                0xE,
+                                1,
+                                ptoc() as *mut c_void,
+                                &mut cdrmode,
+                                0,
+                                core::ptr::null_mut(),
+                            );
+                            sceCdSync(3);
+                            if (*d).last_error as i32 == SCE_CD_ER_NO || read0_result != 0 {
+                                let mut i = 0;
+                                while i < 20 {
+                                    if *ptoc().add(i + 104)
+                                        != *MASTERDISC_HEADER.get_unchecked(i)
+                                    {
+                                        break;
+                                    }
+                                    i += 1;
+                                }
+                                if i == 20
+                                    && *ptoc().add(131) == 2
+                                    && (*ptoc().add(132) & 2) != 0
+                                {
+                                    if layer_disk_needed == *ptoc().add(133) as i32 {
+                                        (*d).current_dvd = layer_disk_needed;
+                                        layer_disk_needed = 2;
+                                    } else {
+                                        if (*d).current_dvd == 0 && lsn >= (*d).current_dvd_lsn {
+                                            layer_disk_needed = 1;
+                                        }
+                                        while if (*d).minver_60200 {
+                                            cdvdman_scmd_sender_3b(0) == 0
+                                        } else {
+                                            sceCdTrayReq(SCE_CD_TRAY_OPEN, &mut traychk) == 0
+                                        } {}
+                                    }
+                                } else {
+                                    while if (*d).minver_60200 {
+                                        cdvdman_scmd_sender_3b(0) == 0
+                                    } else {
+                                        sceCdTrayReq(SCE_CD_TRAY_OPEN, &mut traychk) == 0
+                                    } {}
+                                }
+                            }
+                        } else {
+                            v_delay(16000);
+                        }
+                    }
+                    change_lsn = lsn.wrapping_sub(if (*d).current_dvd != 0 {
+                        (*d).current_dvd_lsn
+                    } else {
+                        0
+                    });
+                    (*d).use_toc = false;
+                    has_change_lsn = true;
+                }
+            } else {
+                change_lsn = lsn.wrapping_sub(
+                    if (*d).dual_opo != 0 && lsn >= (*d).dual_layer1 {
+                        0x10
+                    } else {
+                        0
+                    },
+                );
+                has_change_lsn = true;
+            }
         }
-        lsn
+        if has_change_lsn {
+            change_lsn
+        } else {
+            lsn
+        }
     }
 }
 
@@ -4728,11 +4895,13 @@ fn cdvdman_devready() -> i32 {
 }
 
 /// `cdvdman_l0check` (`cdvdman.c`): layer-0 read with dual-layer
-/// emulation or a PTP/OTP disc. Our port has no `m_dual_layer_emulation`
-/// flag; `dual_opo` carries `m_opo_or_para` (-1 unknown, 0 parallel,
-/// 1 PTP, 2 OTP).
+/// emulation or a PTP/OTP disc (`dual_opo` carries `m_opo_or_para`:
+/// -1 unknown, 0 parallel, 1 PTP, 2 OTP).
 fn cdvdman_l0check(layer: i32) -> bool {
-    unsafe { layer == 0 && ((*data()).dual_opo == 1 || (*data()).dual_opo == 2) }
+    unsafe {
+        let d = data();
+        layer == 0 && ((*d).dual_layer_emulation || (*d).dual_opo == 1 || (*d).dual_opo == 2)
+    }
 }
 
 /// `cdvdman_iormode` (`cdvdman.c`): fill a read mode from a file mode.
@@ -6716,6 +6885,11 @@ fn cdrom_driver_init() {
         (*d).last_error = SCE_CD_ER_NO as u8;
         (*d).use_toc = false;
         (*d).power_flag = false;
+        (*d).dual_opo = -1;
+        (*d).dual_layer1 = 0;
+        (*d).current_dvd = 0;
+        (*d).dual_layer_emulation = false;
+        (*d).no_dec_flag = 0;
         (*d).cd_inited = false;
         (*d).dec_state = 0;
         (*d).dec_shift = 0;
