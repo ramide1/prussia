@@ -145,6 +145,12 @@ const ET_FILENAME: u8 = 0xC1;
 struct Vol {
     mounted: bool,
     is_exfat: bool,
+    /// exFAT allocation bitmap (root entry 0x81); 0 = read-only.
+    bitmap_cluster: u32,
+    bitmap_len: u64,
+    /// exFAT upcase table (root entry 0x82); 0 = default algorithm.
+    upcase_cluster: u32,
+    upcase_len: u32,
     bd: *mut BlockDevice,
     bps: u32,
     spc: u32,
@@ -168,6 +174,10 @@ impl Vol {
         Self {
             mounted: false,
             is_exfat: false,
+            bitmap_cluster: 0,
+            bitmap_len: 0,
+            upcase_cluster: 0,
+            upcase_len: 0,
             bd: core::ptr::null_mut(),
             bps: 0,
             spc: 1,
@@ -545,6 +555,7 @@ fn vol_mount(vol: *mut Vol, bd: *mut BlockDevice) -> i32 {
             (*vol).cache_lba = u64::MAX;
             (*vol).is_exfat = true;
             (*vol).mounted = true;
+            exfat_load_root(vol);
             return 0;
         }
         let bps = rd16(boot.add(11)) as u32;
@@ -765,6 +776,119 @@ fn free_chain(vol: *mut Vol, first: u32) {
     if cl >= 2 {
         let _ = fat_put(vol, cl, 0);
     }
+}
+
+// --- exFAT allocation bitmap ---
+//
+// exFAT has no cluster-0/1 FAT entries: free space lives in the allocation
+// bitmap (root directory entry 0x81), a FAT-chained file of one bit per
+// cluster (cluster 2 = bit 0, 1 = used). The helpers here are the base for
+// the read-write support (see spec/SPEC-exfat-write-v4.md); the ioman ops
+// still reject writes while they are being wired.
+
+/// Scan the exFAT root directory for the allocation bitmap (0x81) and
+/// upcase table (0x82) entries.
+fn exfat_load_root(vol: *mut Vol) {
+    unsafe {
+        let total = dir_entry_count(vol, (*vol).root_cluster);
+        let mut raw = [0u8; 32];
+        let mut i = 0;
+        while i < total {
+            if read_dir_entry_at(vol, (*vol).root_cluster, i, raw.as_mut_ptr()) < 0 {
+                break;
+            }
+            match raw[0] {
+                0x00 => break,
+                0x81 => {
+                    (*vol).bitmap_cluster = rd32(raw.as_ptr().add(20));
+                    (*vol).bitmap_len = rd32(raw.as_ptr().add(24)) as u64;
+                }
+                0x82 => {
+                    (*vol).upcase_cluster = rd32(raw.as_ptr().add(20));
+                    (*vol).upcase_len = rd32(raw.as_ptr().add(24));
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        if (*vol).bitmap_cluster < 2 || (*vol).bitmap_len == 0 {
+            // No usable bitmap: keep the volume read-only.
+            (*vol).bitmap_cluster = 0;
+            (*vol).bitmap_len = 0;
+        }
+    }
+}
+
+/// Read (set = None) or update (set = Some) the bitmap bit of cluster
+/// `cl`. Returns the previous bit value (0/1) or -1 on error.
+fn exfat_bitmap_bit(vol: *mut Vol, cl: u32, set: Option<bool>) -> i32 {
+    unsafe {
+        if (*vol).bitmap_cluster < 2 || cl < 2 {
+            return -1;
+        }
+        let off = (cl - 2) as u64 / 8;
+        if off >= (*vol).bitmap_len {
+            return -1;
+        }
+        let cbytes = (*vol).cluster_bytes() as u64;
+        let bclus = chain_nth(vol, (*vol).bitmap_cluster, (off / cbytes) as u32);
+        if bclus < 2 || (*vol).is_eoc(bclus) {
+            return -1;
+        }
+        let in_cluster = off % cbytes;
+        let abs = (*vol).clst2sect(bclus) + in_cluster / (*vol).bps as u64;
+        let in_sec = (in_cluster % (*vol).bps as u64) as usize;
+        let bps = (*vol).bps as usize;
+        let buf = AllocSysMemory(1, bps as i32, core::ptr::null_mut()) as *mut u8;
+        if buf.is_null() {
+            return -1;
+        }
+        if vol_read_raw(vol, abs, buf) < 1 {
+            FreeSysMemory(buf as *mut c_void);
+            return -1;
+        }
+        (*vol).cache_lba = u64::MAX;
+        let byte = buf.add(in_sec);
+        let bit = 1u8 << ((cl - 2) & 7);
+        let used = (*byte & bit) != 0;
+        if let Some(v) = set {
+            if v {
+                *byte |= bit;
+            } else {
+                *byte &= !bit;
+            }
+            if vol_write_raw(vol, abs, buf) < 1 {
+                FreeSysMemory(buf as *mut c_void);
+                return -1;
+            }
+            (*vol).cache_lba = u64::MAX;
+        }
+        FreeSysMemory(buf as *mut c_void);
+        used as i32
+    }
+}
+
+/// Allocate one exFAT cluster from the bitmap; 0 on failure.
+fn exfat_alloc_cluster(vol: *mut Vol) -> u32 {
+    unsafe {
+        if (*vol).bitmap_cluster < 2 {
+            return 0;
+        }
+        let max_cl = (*vol).cluster_count + 2;
+        let mut cl = 2u32;
+        while cl < max_cl {
+            if exfat_bitmap_bit(vol, cl, None) == 0 && exfat_bitmap_bit(vol, cl, Some(true)) == 0 {
+                return cl;
+            }
+            cl += 1;
+        }
+    }
+    0
+}
+
+/// Release one exFAT cluster in the bitmap.
+fn exfat_free_cluster(vol: *mut Vol, cl: u32) {
+    let _ = exfat_bitmap_bit(vol, cl, Some(false));
 }
 
 // --- directory walking ---
