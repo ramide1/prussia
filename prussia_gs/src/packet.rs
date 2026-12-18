@@ -1364,6 +1364,32 @@ impl GifSender {
         self.gif = Some(gif);
     }
 
+    /// Like [`Self::send`] but bounds the DMA wait: returns `false` if the
+    /// transfer does not complete within `timeout_ticks` (COP0 count
+    /// units, see [`prussia_kernel::timers::cpu_ticks`]).
+    ///
+    /// Meant for hardware diagnostics: a stalled GIF (wrong path state,
+    /// stuck GS) would otherwise hang forever with no output. On timeout
+    /// the channel is abandoned - the transfer may still be in flight, so
+    /// the DMAC registers must not be reprogrammed - and every later call
+    /// returns `false` immediately.
+    pub fn try_send(&mut self, packet: &mut Packet, timeout_ticks: u32) -> bool {
+        let Some(gif) = self.gif.take() else {
+            return false;
+        };
+        let tx = Transfer::from_mem(gif, packet.as_aligned());
+        let start = prussia_kernel::timers::cpu_ticks();
+        while !tx.is_done() {
+            if prussia_kernel::timers::cpu_ticks().wrapping_sub(start) > timeout_ticks {
+                core::mem::forget(tx);
+                return false;
+            }
+        }
+        let (gif, _) = tx.wait();
+        self.gif = Some(gif);
+        true
+    }
+
     /// Send a chain-mode image over VIF1 (packet2-style, TTE=1:
     /// required for VIF1 REF/CNT payload marking to work; see
     /// `crate::vu::VuPacket`) and wait for completion (the packet
