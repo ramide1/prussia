@@ -551,7 +551,7 @@ pub struct Ztest {
 /// is not consulted by that function).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ZBuffer {
-    /// Byte address of the Z buffer.
+    /// VRAM word address of the Z buffer (32-bit words).
     pub address: u32,
     /// Z pixel storage mode (`GS_ZBUF_*`).
     pub zsm: u64,
@@ -575,7 +575,7 @@ pub struct TexInfo {
 /// `texbuffer_t` (`draw_texturebuffer`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TexBuffer {
-    /// Byte address.
+    /// VRAM word address (32-bit words; TBP0 is `address >> 6`).
     pub address: u32,
     /// Width in pixels.
     pub width: u32,
@@ -588,7 +588,7 @@ pub struct TexBuffer {
 /// `clutbuffer_t` (`draw_texturebuffer`/`draw_clutbuffer`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClutBuffer {
-    /// Byte address.
+    /// VRAM word address (32-bit words; CBP is `address >> 6`).
     pub address: u32,
     /// CLUT pixel storage mode.
     pub psm: u64,
@@ -1048,7 +1048,8 @@ impl Packet {
     }
 
     /// Write the TEX0_1 register for a direct-color texture upload
-    /// target (no CLUT): `vram_addr` and `width` in pixels.
+    /// target (no CLUT): `vram_addr` is a VRAM word address
+    /// (TBP0 is `vram_addr >> 6`), `width` in pixels.
     pub fn set_texture_psm32(&mut self, vram_addr: u32, width: u32, height: u32) {
         self.push(gif_set_tag(1, 0, 0, 0, 0, 1), gifreg::AD);
         self.push(
@@ -1194,7 +1195,7 @@ impl Packet {
 
     /// `draw_setup_environment` with a real Z-buffer (`z->enable`):
     /// like [`Packet::setup_environment`] but ZBUF points at
-    /// `zbuf_addr` (byte address) with pixel-storage mode `zsm`
+    /// `zbuf_addr` (VRAM word address) with pixel-storage mode `zsm`
     /// (`GS_ZBUF_*`) and mask 0, and TEST uses z-test method
     /// `zmethod` (`ZTEST_METHOD_*`).
     pub fn setup_environment_z(&mut self, fb: &Framebuffer, zbuf_addr: u32, zsm: u64, zmethod: u64) {
@@ -1228,18 +1229,30 @@ impl Packet {
 
     /// Fill the whole `w`x`h` area at the current XYOFFSET origin
     /// with a sprite primitive in relative coordinates
-    /// (`draw_clear` with x=y=0): RGBAQ sprite from (0,0) to
-    /// (w-0.9375, h-0.9375) in pixels, i.e. 12.4 coords
-    /// (0,0)..(w<<4 - 15, h<<4 - 15).
+    /// (`draw_clear` with x=y=0): PRMODECONT(enable) +
+    /// PRMODE(...,context=1,colorfix=1), then
+    /// [`crate::draw2d::rect_filled_strips`] with a sprite from
+    /// (0,0) to (w-0.9375, h-0.9375) (12.4 coords 0..w<<4-15,
+    /// 0..h<<4-15), then PRMODECONT(disable).
     pub fn clear_rect(&mut self, w: u32, h: u32, r: u8, g: u8, b: u8) {
-        self.push(gif_set_tag(4, 1, 0, 0, 0, 1), gifreg::AD);
-        self.push(gif_set_prim(6, 0, 0, 0, 0, 0, 0, 0, 0), gifreg::PRIM);
-        self.push(gif_set_rgbaq(r as u64, g as u64, b as u64, 0x80, 0x3f80_0000), gifreg::RGBAQ);
-        self.push(gif_set_xyz(0, 0, 0), gifreg::XYZ2);
-        self.push(
-            gif_set_xyz(((w as u64) << 4) - 15, ((h as u64) << 4) - 15, 0),
-            gifreg::XYZ2,
-        );
+        use crate::draw2d::{rect_filled_strips, DrawColor, DrawVertex, Rect};
+        let rect = Rect {
+            v0: DrawVertex { x: 0.0, y: 0.0, z: 0 },
+            v1: DrawVertex {
+                x: w as f32 - 0.9375,
+                y: h as f32 - 0.9375,
+                z: 0,
+            },
+            color: DrawColor::opaque(r, g, b),
+        };
+        // PRIM_OVERRIDE_ENABLE (0) = PRMODE values apply.
+        self.push(gif_set_tag(2, 0, 0, 0, 0, 1), gifreg::AD);
+        self.push(0, gsreg::PRMODECONT);
+        self.push(gs_set_prmode(0, 0, 0, 0, 0, 0, 1, 1), gsreg::PRMODE);
+        rect_filled_strips(self, 1, &rect);
+        // PRIM_OVERRIDE_DISABLE (1) = restore PRIM-register attributes.
+        self.push(gif_set_tag(1, 0, 0, 0, 0, 1), gifreg::AD);
+        self.push(1, gsreg::PRMODECONT);
     }
 
     /// Emit a Gouraud-shaded triangle stream in the

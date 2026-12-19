@@ -37,7 +37,7 @@ static mut ATLAS: AtlasBuf = AtlasBuf([0; (ATLAS_W * ATLAS_H) as usize]);
 /// Loaded bitmap font (glyphs in static storage; one font at a time,
 /// like the ps2sdk singleton usage).
 pub struct Font {
-    /// VRAM byte address of the uploaded atlas (set by `upload`).
+    /// VRAM word address of the uploaded atlas (set by `upload`).
     pub atlas_vram: u32,
 }
 

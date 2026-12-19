@@ -178,7 +178,8 @@ pub const ALIGN_PAGE_WORDS: u32 = 2048;
 /// A framebuffer allocation in GS VRAM.
 #[derive(Clone, Copy, Debug)]
 pub struct Framebuffer {
-    /// VRAM byte address.
+    /// VRAM word address (32-bit words, as ps2sdk's
+    /// `graph_vram_allocate`): FBP is `address >> 11`.
     pub address: u32,
     /// Width in pixels.
     pub width: u32,
@@ -212,7 +213,8 @@ pub fn vram_size_words(width: u32, height: u32, psm: Psm, alignment: u32) -> u32
 
 static mut VRAM_PTR_WORDS: u32 = 0;
 
-/// Bump-allocate a VRAM buffer (`graph_vram_allocate`); returns byte address.
+/// Bump-allocate a VRAM buffer (`graph_vram_allocate`); returns the
+/// VRAM word address (32-bit words), like upstream.
 pub fn vram_allocate(width: u32, height: u32, psm: Psm, alignment_words: u32) -> Option<u32> {
     let size = vram_size_words(width, height, psm, alignment_words);
     if size == 0 {
@@ -227,13 +229,13 @@ pub fn vram_allocate(width: u32, height: u32, psm: Psm, alignment_words: u32) ->
         }
         VRAM_PTR_WORDS - size
     };
-    Some(ptr * 4)
+    Some(ptr)
 }
 
 /// Release VRAM back to `address` (FIFO-style, `graph_vram_free`).
 pub fn vram_free(address: u32) {
     unsafe {
-        VRAM_PTR_WORDS = address / 4;
+        VRAM_PTR_WORDS = address;
     }
 }
 
@@ -441,7 +443,9 @@ impl Display {
     /// 0 = FIELD, 1 = FRAME). Upstream rules mirrored: 1080i is
     /// forced interlaced; the flicker filter is disabled for
     /// non-interlaced modes; 576p downgrades to PAL when the BIOS
-    /// predates 2.20 (checked via `rom0:ROMVER`, like upstream).
+    /// predates 2.20 (version read directly from the boot ROM,
+    /// [`romver_from_boot_rom`], no SIF I/O before the display is
+    /// up).
     /// Passing FRAME (1) while geometry assumes FIELD doubling (or
     /// vice versa) loses TV sync on real hardware (black screen;
     /// PCSX2 tolerates both).
