@@ -8,12 +8,15 @@
 //! external FatFs library): the FatFs subset below implements
 //! mount (BPB), open/read/write/seek/close, unlink, mkdir,
 //! rename (same-volume), stat, and directory listing with LFN
-//! read support. exFAT volumes mount read-only (since V3.3):
-//! directory listing/stat/open/read/seek work (named entries
-//! narrowed lossily to ASCII, non-ASCII chars become `?`), but
-//! every mutating op (create/write/remove/mkdir/rename) is
-//! rejected with `-EIO`. Times use the raw FAT
-//! date/time words. `ioctl2` extras (cluster/LBA/fraglist/
+//! read support. exFAT volumes mount read/write when the root
+//! allocation bitmap is valid (see spec/SPEC-exfat-write-v4.md):
+//! listing/stat/open/read/seek work (named entries narrowed
+//! lossily to ASCII, non-ASCII chars become `?`), and
+//! create/write/append/truncate/remove/mkdir/rename are wired
+//! through the bitmap allocator and entry-set updates. Without a
+//! bitmap the volume stays read-only and mutating ops return
+//! `-EIO`. Times use the raw FAT date/time words; exFAT
+//! timestamps are written as 0 (no RTC in this driver). `ioctl2` extras (cluster/LBA/fraglist/
 //! drivername) and the (bug-compatible) devctl STOP mapping
 //! are transliterated.
 //!
@@ -225,6 +228,8 @@ struct FatFile {
     cur_cluster: u32,
     fptr: u32,
     size: u32,
+    /// exFAT valid data length (bytes actually written).
+    valid_size: u32,
     dir_sector: u64,
     dir_index: u32,
     dir_cluster: u32,
@@ -267,6 +272,7 @@ const FILE_EMPTY: FatFile = FatFile {
     cur_cluster: 0,
     fptr: 0,
     size: 0,
+    valid_size: 0,
     dir_sector: 0,
     dir_index: 0,
     dir_cluster: 0,
@@ -651,7 +657,14 @@ fn fat_get(vol: *mut Vol, cl: u32) -> u32 {
                 }
             }
             16 => rd16(b) as u32,
-            _ => rd32(b) & 0x0FFF_FFFF,
+            _ => {
+                let v = rd32(b);
+                if (*vol).is_exfat {
+                    v
+                } else {
+                    v & 0x0FFF_FFFF
+                }
+            }
         }
     }
 }
@@ -661,10 +674,14 @@ fn fat_get(vol: *mut Vol, cl: u32) -> u32 {
 fn fat_put(vol: *mut Vol, cl: u32, val: u32) -> i32 {
     unsafe {
         let ft = (*vol).fat_type;
-        let mask: u32 = match ft {
-            12 => 0xFFF,
-            16 => 0xFFFF,
-            _ => 0x0FFF_FFFF,
+        let mask: u32 = if (*vol).is_exfat {
+            0xFFFF_FFFF
+        } else {
+            match ft {
+                12 => 0xFFF,
+                16 => 0xFFFF,
+                _ => 0x0FFF_FFFF,
+            }
         };
         let val = val & mask;
         let mut fatno = 0;
@@ -706,8 +723,12 @@ fn fat_put(vol: *mut Vol, cl: u32, val: u32) -> i32 {
                 }
                 16 => wr16(at, val as u16),
                 _ => {
-                    let cur = rd32(at);
-                    wr32(at, (cur & 0xF000_0000) | val);
+                    if (*vol).is_exfat {
+                        wr32(at, val);
+                    } else {
+                        let cur = rd32(at);
+                        wr32(at, (cur & 0xF000_0000) | val);
+                    }
                 }
             }
             if vol_write_raw(vol, sec, buf) < 1 {
@@ -772,9 +793,6 @@ fn free_chain(vol: *mut Vol, first: u32) {
         let _ = fat_put(vol, cl, 0);
         cl = nxt;
         guard += 1;
-    }
-    if cl >= 2 {
-        let _ = fat_put(vol, cl, 0);
     }
 }
 
@@ -889,6 +907,303 @@ fn exfat_alloc_cluster(vol: *mut Vol) -> u32 {
 /// Release one exFAT cluster in the bitmap.
 fn exfat_free_cluster(vol: *mut Vol, cl: u32) {
     let _ = exfat_bitmap_bit(vol, cl, Some(false));
+}
+
+/// Free the clusters of an exFAT file: `size` bytes starting at
+/// `first`. Contiguous (NoFatChain) files are freed by index; FAT
+/// chains are walked and their FAT entries cleared.
+#[inline(never)]
+fn exfat_free_file_chain(vol: *mut Vol, first: u32, size: u32, contiguous: bool) {
+    unsafe {
+        if first < 2 {
+            return;
+        }
+        if contiguous {
+            let cb = (*vol).cluster_bytes();
+            let mut n = (size + cb - 1) / cb;
+            if n == 0 {
+                n = 1;
+            }
+            let mut k = 0;
+            while k < n {
+                exfat_free_cluster(vol, first + k);
+                k += 1;
+            }
+            return;
+        }
+        let mut cl = first;
+        let mut guard = 0u32;
+        while cl >= 2 && !(*vol).is_eoc(cl) && guard < 1_000_000 {
+            let nxt = fat_get(vol, cl);
+            exfat_free_cluster(vol, cl);
+            let _ = fat_put(vol, cl, 0);
+            cl = nxt;
+            guard += 1;
+        }
+    }
+}
+
+/// UTF-16 upcase of `c` through the volume upcase table (0x82);
+/// ASCII folds when the table is absent or out of range.
+#[inline(never)]
+fn exfat_upcase(vol: *mut Vol, c: u16) -> u16 {
+    unsafe {
+        if c < 0x80 {
+            if c >= b'a' as u16 && c <= b'z' as u16 {
+                return c - 32;
+            }
+            return c;
+        }
+        if (*vol).upcase_cluster < 2 || (*vol).upcase_len < 2 {
+            return c;
+        }
+        let idx = (c as u32) * 2;
+        if idx + 1 >= (*vol).upcase_len {
+            return c;
+        }
+        let cbytes = (*vol).cluster_bytes() as u64;
+        let bclus = chain_nth(vol, (*vol).upcase_cluster, (idx as u64 / cbytes) as u32);
+        if bclus < 2 || (*vol).is_eoc(bclus) {
+            return c;
+        }
+        let in_cluster = idx as u64 % cbytes;
+        let abs = (*vol).clst2sect(bclus) + in_cluster / (*vol).bps as u64;
+        let in_sec = (in_cluster % (*vol).bps as u64) as usize;
+        let base = vol_read_sector(vol, abs);
+        if base.is_null() {
+            return c;
+        }
+        rd16(base.add(in_sec))
+    }
+}
+
+/// exFAT name hash (File Name Hash in the stream entry): rotated
+/// sum over the upcased UTF-16 name. Input names are byte strings;
+/// each byte is one UTF-16 code unit (documented ASCII/Latin-1
+/// deviation matching the lossy read path).
+#[inline(never)]
+fn exfat_hash_name(vol: *mut Vol, name: *const u8, len: usize) -> u16 {
+    let mut hash: u16 = 0;
+    let mut i = 0;
+    while i < len {
+        let c = exfat_upcase(vol, unsafe { *name.add(i) } as u16);
+        hash = (hash >> 1) | ((hash & 1) << 15);
+        hash = hash.wrapping_add(c & 0xFF);
+        hash = (hash >> 1) | ((hash & 1) << 15);
+        hash = hash.wrapping_add(c >> 8);
+        i += 1;
+    }
+    hash
+}
+
+/// exFAT entry-set checksum: rotate-right-1-and-add over every
+/// byte of the set, skipping the checksum field itself (bytes 2/3
+/// of the primary entry).
+#[inline(never)]
+fn exfat_set_checksum(set: *const u8, entries: u32) -> u16 {
+    let mut sum: u16 = 0;
+    let mut i = 0;
+    let total = entries as usize * 32;
+    while i < total {
+        if i != 2 && i != 3 {
+            sum = (sum >> 1) | ((sum & 1) << 15);
+            sum = sum.wrapping_add(unsafe { *set.add(i) } as u16);
+        }
+        i += 1;
+    }
+    sum
+}
+
+/// Maximum name entries we emit: `exfat_find_in_dir` accepts at
+/// most 18 secondary entries (2 + 16 name entries = 240 chars).
+const EXFAT_MAX_NAME: usize = 240;
+
+/// Build an exFAT entry set (0x85 primary, 0xC0 stream, 0xC1
+/// names) for `name` (NUL-terminated, <= 240 bytes). `out` must
+/// hold at least 19*32 bytes. Returns the total entry count, or 0
+/// when the name does not fit.
+#[inline(never)]
+fn exfat_build_set(
+    vol: *mut Vol,
+    name: *const u8,
+    attr: u16,
+    first_cluster: u32,
+    data_len: u64,
+    valid_len: u64,
+    no_fat_chain: bool,
+    out: *mut u8,
+) -> u32 {
+    unsafe {
+        let mut len = 0usize;
+        while len < 256 && *name.add(len) != 0 {
+            len += 1;
+        }
+        if len == 0 || len > EXFAT_MAX_NAME {
+            return 0;
+        }
+        let name_entries = (len + 14) / 15;
+        let nsec = 1 + name_entries; // stream + name entries
+        let total = 1 + nsec;
+        core::ptr::write_bytes(out, 0, total * 32);
+        // Primary directory entry (0x85).
+        *out = ET_FILEDIR;
+        *out.add(1) = nsec as u8;
+        wr16(out.add(4), attr);
+        // Stream extension (0xC0).
+        let s = out.add(32);
+        *s = ET_STREAM;
+        *s.add(1) = 1 | if no_fat_chain { 2 } else { 0 };
+        *s.add(3) = len as u8;
+        wr16(s.add(4), exfat_hash_name(vol, name, len));
+        wr32(s.add(8), valid_len as u32);
+        wr32(s.add(12), (valid_len >> 32) as u32);
+        wr32(s.add(20), first_cluster);
+        wr32(s.add(24), data_len as u32);
+        wr32(s.add(28), (data_len >> 32) as u32);
+        // Name entries (0xC1), UTF-16LE, NUL padded.
+        let mut k = 0;
+        while k < name_entries {
+            let base = out.add(64 + k * 32);
+            *base = ET_FILENAME;
+            *base.add(1) = 0;
+            let mut j = 0;
+            while j < 15 {
+                let idx = k * 15 + j;
+                let unit = if idx < len { *name.add(idx) as u16 } else { 0 };
+                wr16(base.add(2 + j * 2), unit);
+                j += 1;
+            }
+            k += 1;
+        }
+        wr16(out.add(2), exfat_set_checksum(out, total as u32));
+        total as u32
+    }
+}
+
+/// Write a built entry set starting at flat directory `index`.
+#[inline(never)]
+fn exfat_write_set(vol: *mut Vol, dir_cluster: u32, index: u32, set: *const u8, entries: u32) -> i32 {
+    let mut i = 0;
+    while i < entries {
+        if write_dir_entry_at(vol, dir_cluster, index + i, unsafe { set.add(i as usize * 32) }) < 0 {
+            return -1;
+        }
+        i += 1;
+    }
+    0
+}
+
+/// Append a zeroed cluster to a directory chain.
+#[inline(never)]
+fn exfat_dir_extend(vol: *mut Vol, dir_cluster: u32) -> i32 {
+    unsafe {
+        let mut cl = dir_cluster;
+        let mut guard = 0u32;
+        loop {
+            let nxt = fat_get(vol, cl);
+            if nxt < 2 || (*vol).is_eoc(nxt) {
+                break;
+            }
+            cl = nxt;
+            guard += 1;
+            if guard > 1_000_000 {
+                return -1;
+            }
+        }
+        let nc = exfat_alloc_cluster(vol);
+        if nc == 0 {
+            return -1;
+        }
+        if fat_put(vol, cl, nc) < 0 {
+            exfat_free_cluster(vol, nc);
+            return -1;
+        }
+        let _ = fat_put(vol, nc, 0xFFFF_FFFF);
+        if zero_cluster(vol, nc) < 0 {
+            return -1;
+        }
+    }
+    0
+}
+
+/// Find `n` consecutive free entries in a directory (extending it
+/// by one cluster when the tail is too short). Fills `loc.index`.
+#[inline(never)]
+fn exfat_find_free_run(vol: *mut Vol, dir_cluster: u32, n: u32, loc: *mut DirLoc) -> i32 {
+    unsafe {
+        let mut extended = false;
+        loop {
+            let total = dir_entry_count(vol, dir_cluster);
+            let per = ((*vol).bps / 32) as u32;
+            let mut run = 0u32;
+            let mut i = 0u32;
+            while i < total {
+                let sector = dir_next_sector(vol, dir_cluster, i / per);
+                let mut raw = [0u8; 32];
+                if dir_read_entry(vol, sector, i % per, raw.as_mut_ptr()) < 0 {
+                    return -1;
+                }
+                if raw[0] == 0 {
+                    // Terminator: the rest of the directory is free.
+                    if total - i >= n {
+                        (*loc).sector = sector;
+                        (*loc).offset = (i % per) * 32;
+                        (*loc).index = i;
+                        (*loc).dir_cluster = dir_cluster;
+                        (*loc).raw = [0; 32];
+                        return 0;
+                    }
+                    break;
+                }
+                if raw[0] == 0xE5 {
+                    run += 1;
+                    if run >= n {
+                        let start = i + 1 - n;
+                        (*loc).sector = dir_next_sector(vol, dir_cluster, start / per);
+                        (*loc).offset = (start % per) * 32;
+                        (*loc).index = start;
+                        (*loc).dir_cluster = dir_cluster;
+                        (*loc).raw = [0; 32];
+                        return 0;
+                    }
+                } else {
+                    run = 0;
+                }
+                i += 1;
+            }
+            if extended || exfat_dir_extend(vol, dir_cluster) < 0 {
+                return -1;
+            }
+            extended = true;
+        }
+    }
+}
+
+/// Recompute and store the set checksum of the entry set whose
+/// primary entry is at flat `index`.
+#[inline(never)]
+fn exfat_rechecksum(vol: *mut Vol, dir_cluster: u32, index: u32) -> i32 {
+    unsafe {
+        let mut prim = [0u8; 32];
+        if read_dir_entry_at(vol, dir_cluster, index, prim.as_mut_ptr()) < 0 || prim[0] != ET_FILEDIR {
+            return -1;
+        }
+        let nsec = prim[1] as u32;
+        if nsec >= 19 {
+            return -1;
+        }
+        let mut set = [0u8; 19 * 32];
+        let mut i = 0u32;
+        while i <= nsec && i < 19 {
+            if read_dir_entry_at(vol, dir_cluster, index + i, set.as_mut_ptr().add(i as usize * 32)) < 0 {
+                return -1;
+            }
+            i += 1;
+        }
+        let sum = exfat_set_checksum(set.as_ptr(), i);
+        wr16(set.as_mut_ptr().add(2), sum);
+        write_dir_entry_at(vol, dir_cluster, index, set.as_ptr())
+    }
 }
 
 // --- directory walking ---
@@ -1184,6 +1499,8 @@ fn exfat_synth_raw(file_raw: *const u8, stream_raw: *const u8, synth: *mut u8) {
         wr16(synth.add(20), (fc >> 16) as u16);
         wr16(synth.add(26), fc as u16);
         wr32(synth.add(28), rd32(stream_raw.add(24)));
+        // Valid data length in an unused FAT dirent slot.
+        wr32(synth.add(24), rd32(stream_raw.add(8)));
         let mtime = rd32(file_raw.add(12));
         wr16(synth.add(14), mtime as u16);
         wr16(synth.add(16), (mtime >> 16) as u16);
@@ -1588,6 +1905,33 @@ fn write_dirent(vol: *mut Vol, loc: *const DirLoc, raw: *const u8) -> i32 {
     0
 }
 
+/// Write a 32-byte dirent at flat `index` within a directory.
+#[inline(never)]
+fn write_dir_entry_at(vol: *mut Vol, dir_cluster: u32, index: u32, raw: *const u8) -> i32 {
+    unsafe {
+        let per = ((*vol).bps / 32) as u32;
+        if per == 0 {
+            return -1;
+        }
+        let sector = dir_next_sector(vol, dir_cluster, index / per);
+        let mut buf = AllocSysMemory(1, (*vol).bps as i32, core::ptr::null_mut()) as *mut u8;
+        if buf.is_null() {
+            return -1;
+        }
+        if vol_read_raw(vol, sector, buf) < 1 {
+            FreeSysMemory(buf as *mut c_void);
+            return -1;
+        }
+        core::ptr::copy_nonoverlapping(raw, buf.add(((index % per) * 32) as usize), 32);
+        let r = vol_write_raw(vol, sector, buf);
+        FreeSysMemory(buf as *mut c_void);
+        if r < 1 {
+            return -1;
+        }
+    }
+    0
+}
+
 /// Build an 8.3 dirent name from a component (uppercase).
 #[inline(never)]
 fn make83(name: *const u8, out: *mut u8) {
@@ -1654,9 +1998,38 @@ fn zero_cluster(vol: *mut Vol, cl: u32) -> i32 {
 
 // --- file object operations ---
 
+/// exFAT dirent flush: update the stream extension entry
+/// (flags, valid data length, first cluster, data length) and
+/// recompute the entry-set checksum.
+#[inline(never)]
+fn exfat_flush_dirent(vol: *mut Vol, f: *mut FatFile) {
+    unsafe {
+        let mut stream = [0u8; 32];
+        if read_dir_entry_at(vol, (*f).dir_cluster, (*f).dir_index + 1, stream.as_mut_ptr()) < 0
+            || stream[0] != ET_STREAM
+        {
+            return;
+        }
+        stream[1] = (stream[1] & 1) | if (*f).contiguous { 2 } else { 0 };
+        wr32(stream.as_mut_ptr().add(8), (*f).valid_size);
+        wr32(stream.as_mut_ptr().add(12), 0);
+        wr32(stream.as_mut_ptr().add(20), (*f).first_cluster);
+        wr32(stream.as_mut_ptr().add(24), (*f).size);
+        wr32(stream.as_mut_ptr().add(28), 0);
+        if write_dir_entry_at(vol, (*f).dir_cluster, (*f).dir_index + 1, stream.as_ptr()) < 0 {
+            return;
+        }
+        let _ = exfat_rechecksum(vol, (*f).dir_cluster, (*f).dir_index);
+    }
+}
+
 #[inline(never)]
 fn file_flush_dirent(vol: *mut Vol, f: *mut FatFile) {
     unsafe {
+        if (*vol).is_exfat {
+            exfat_flush_dirent(vol, f);
+            return;
+        }
         let mut loc = DirLoc {
             sector: (*f).dir_sector,
             offset: (*f).dir_index * 32,
@@ -1747,9 +2120,156 @@ fn file_read(vol: *mut Vol, f: *mut FatFile, buf: *mut u8, size: i32) -> i32 {
     }
 }
 
+/// exFAT write path: extend the cluster chain through the
+/// allocation bitmap (keeping NoFatChain contiguous when the next
+/// cluster is free, converting to a FAT chain otherwise), write the
+/// data and grow the file size.
+#[inline(never)]
+fn file_write_exfat(vol: *mut Vol, f: *mut FatFile, buf: *const u8, size: i32) -> i32 {
+    unsafe {
+        if size <= 0 || !(*f).flag_write {
+            return 0;
+        }
+        let cb = (*vol).cluster_bytes();
+        let mut remain = size as u32;
+        let mut done = 0u32;
+        let max_cl = (*vol).cluster_count + 2;
+        // Allocated extent.
+        let mut have: u32 = 0;
+        let mut last: u32 = 0;
+        if (*f).first_cluster >= 2 {
+            if (*f).contiguous {
+                have = ((*f).size + cb - 1) / cb;
+                if have == 0 {
+                    have = 1;
+                }
+                last = (*f).first_cluster + have - 1;
+            } else {
+                let mut cl = (*f).first_cluster;
+                have = 1;
+                let mut guard = 0u32;
+                loop {
+                    let nxt = fat_get(vol, cl);
+                    if nxt < 2 || (*vol).is_eoc(nxt) || guard > 1_000_000 {
+                        break;
+                    }
+                    cl = nxt;
+                    have += 1;
+                    guard += 1;
+                }
+                last = cl;
+            }
+        }
+        let need = ((*f).fptr + remain + cb - 1) / cb;
+        while have < need {
+            if (*f).first_cluster < 2 {
+                let nc = exfat_alloc_cluster(vol);
+                if nc == 0 {
+                    break;
+                }
+                (*f).first_cluster = nc;
+                (*f).cur_cluster = nc;
+                have = 1;
+                last = nc;
+            } else if (*f).contiguous {
+                let nxt = last + 1;
+                if nxt < max_cl
+                    && exfat_bitmap_bit(vol, nxt, None) == 0
+                    && exfat_bitmap_bit(vol, nxt, Some(true)) == 0
+                {
+                    last = nxt;
+                    have += 1;
+                } else {
+                    // Convert the contiguous run to a FAT chain.
+                    let mut k = 0u32;
+                    while k + 1 < have {
+                        let _ = fat_put(vol, (*f).first_cluster + k, (*f).first_cluster + k + 1);
+                        k += 1;
+                    }
+                    let _ = fat_put(vol, last, 0xFFFF_FFFF);
+                    (*f).contiguous = false;
+                    let nc = exfat_alloc_cluster(vol);
+                    if nc == 0 {
+                        break;
+                    }
+                    let _ = fat_put(vol, last, nc);
+                    let _ = fat_put(vol, nc, 0xFFFF_FFFF);
+                    last = nc;
+                    have += 1;
+                }
+            } else {
+                let nc = exfat_alloc_cluster(vol);
+                if nc == 0 {
+                    break;
+                }
+                let _ = fat_put(vol, last, nc);
+                let _ = fat_put(vol, nc, 0xFFFF_FFFF);
+                last = nc;
+                have += 1;
+            }
+        }
+        if (*f).first_cluster < 2 {
+            return 0;
+        }
+        if (*f).contiguous {
+            (*f).cur_cluster = (*f).first_cluster + (*f).fptr / cb;
+        } else {
+            (*f).cur_cluster = chain_nth(vol, (*f).first_cluster, (*f).fptr / cb);
+        }
+        let max_bytes = have as u64 * cb as u64;
+        while remain > 0 {
+            if (*f).fptr as u64 >= max_bytes {
+                break;
+            }
+            let cl = if (*f).contiguous {
+                (*f).first_cluster + (*f).fptr / cb
+            } else {
+                (*f).cur_cluster
+            };
+            if cl < 2 {
+                break;
+            }
+            let cl_off = (*f).fptr % cb;
+            let sect = (*vol).clst2sect(cl) + (cl_off / (*vol).bps) as u64;
+            let sect_base = (cl_off % (*vol).bps) as usize;
+            let mut sbuf = AllocSysMemory(1, (*vol).bps as i32, core::ptr::null_mut()) as *mut u8;
+            if sbuf.is_null() {
+                break;
+            }
+            if vol_read_raw(vol, sect, sbuf) < 1 {
+                FreeSysMemory(sbuf as *mut c_void);
+                break;
+            }
+            let mut n = ((*vol).bps as usize - sect_base).min(remain as usize);
+            core::ptr::copy_nonoverlapping(buf.add(done as usize), sbuf.add(sect_base), n);
+            if vol_write_raw(vol, sect, sbuf) < 1 {
+                FreeSysMemory(sbuf as *mut c_void);
+                break;
+            }
+            FreeSysMemory(sbuf as *mut c_void);
+            done += n as u32;
+            (*f).fptr += n as u32;
+            remain -= n as u32;
+            if (*f).fptr > (*f).size {
+                (*f).size = (*f).fptr;
+            }
+            if (*f).fptr > (*f).valid_size {
+                (*f).valid_size = (*f).fptr;
+            }
+            if !(*f).contiguous && (*f).fptr % cb == 0 && remain > 0 {
+                (*f).cur_cluster = fat_get(vol, cl);
+            }
+        }
+        done as i32
+    }
+}
+
 #[inline(never)]
 fn file_write(vol: *mut Vol, f: *mut FatFile, buf: *const u8, size: i32) -> i32 {
     unsafe {
+        if (*vol).is_exfat {
+            return file_write_exfat(vol, f, buf, size);
+        }
         if size <= 0 || !(*f).flag_write {
             return 0;
         }
@@ -2146,12 +2666,13 @@ extern "C" fn fs_open(file: *mut IopFile, name: *const u8, flags: i32) -> i32 {
         let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
         fs_lock();
         if (*vol).is_exfat
+            && (*vol).bitmap_cluster < 2
             && (flags & O_WRONLY != 0
                 || flags & O_CREAT != 0
                 || flags & O_TRUNC != 0
                 || flags & O_APPEND != 0)
         {
-            // exFAT is read-only in this port.
+            // No usable allocation bitmap: exFAT stays read-only.
             fs_unlock();
             return -EIO;
         }
@@ -2176,7 +2697,17 @@ extern "C" fn fs_open(file: *mut IopFile, name: *const u8, flags: i32) -> i32 {
             // create new entry in parent dir
             let mut nm = [0u8; 256];
             let (r, parent) = split_parent(vol, name, nm.as_mut_ptr());
-            if r == 0 && find_free_slot(vol, parent, &mut loc) == 0 {
+            if r == 0 && (*vol).is_exfat {
+                let mut set = [0u8; 19 * 32];
+                let n = exfat_build_set(vol, nm.as_ptr(), AM_ARC as u16, 0, 0, 0, true, set.as_mut_ptr());
+                if n > 0
+                    && exfat_find_free_run(vol, parent, n, &mut loc) == 0
+                    && exfat_write_set(vol, parent, loc.index, set.as_ptr(), n) == 0
+                {
+                    exfat_synth_raw(set.as_ptr(), set.as_ptr().add(32), loc.raw.as_mut_ptr());
+                    found = true;
+                }
+            } else if r == 0 && find_free_slot(vol, parent, &mut loc) == 0 {
                 let mut raw = [0u8; 32];
                 make83(nm.as_ptr(), raw.as_mut_ptr());
                 raw[11] = AM_ARC;
@@ -2202,15 +2733,27 @@ extern "C" fn fs_open(file: *mut IopFile, name: *const u8, flags: i32) -> i32 {
             return -EIO;
         }
         if trunc && want_write {
-            let old_cl = entry_cluster(loc.raw.as_ptr());
-            if old_cl >= 2 {
-                free_chain(vol, old_cl);
+            if (*vol).is_exfat {
+                let old_cl = entry_cluster(loc.raw.as_ptr());
+                let old_size = entry_size(loc.raw.as_ptr());
+                let old_contig = loc.raw[12] & 2 != 0;
+                exfat_free_file_chain(vol, old_cl, old_size, old_contig);
+                wr16(loc.raw.as_mut_ptr().add(20), 0);
+                wr16(loc.raw.as_mut_ptr().add(26), 0);
+                wr32(loc.raw.as_mut_ptr().add(28), 0);
+                loc.raw[12] |= 2;
+                // The stream entry is rewritten on close.
+            } else {
+                let old_cl = entry_cluster(loc.raw.as_ptr());
+                if old_cl >= 2 {
+                    free_chain(vol, old_cl);
+                }
+                let nc = alloc_cluster(vol);
+                wr16(loc.raw.as_mut_ptr().add(20), (nc >> 16) as u16);
+                wr16(loc.raw.as_mut_ptr().add(26), nc as u16);
+                wr32(loc.raw.as_mut_ptr().add(28), 0);
+                let _ = write_dirent(vol, &loc, loc.raw.as_ptr());
             }
-            let nc = alloc_cluster(vol);
-            wr16(loc.raw.as_mut_ptr().add(20), (nc >> 16) as u16);
-            wr16(loc.raw.as_mut_ptr().add(26), nc as u16);
-            wr32(loc.raw.as_mut_ptr().add(28), 0);
-            let _ = write_dirent(vol, &loc, loc.raw.as_ptr());
         }
         *fslot = FatFile {
             used: true,
@@ -2225,12 +2768,17 @@ extern "C" fn fs_open(file: *mut IopFile, name: *const u8, flags: i32) -> i32 {
             } else {
                 entry_size(loc.raw.as_ptr())
             },
+            valid_size: if trunc && want_write || !(*vol).is_exfat {
+                0
+            } else {
+                rd32(loc.raw.as_ptr().add(24))
+            },
             dir_sector: loc.sector,
             dir_index: loc.index,
             dir_cluster: loc.dir_cluster,
             attr: loc.raw[11],
         };
-        if append {
+        if append && !(*fslot).contiguous {
             (*fslot).cur_cluster = chain_nth(vol, (*fslot).first_cluster, (*fslot).fptr / (*vol).cluster_bytes());
         }
         (*file).privdata = fslot as *mut c_void;
@@ -2334,8 +2882,34 @@ extern "C" fn fs_remove(file: *mut IopFile, name: *const u8) -> i32 {
         let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
         fs_lock();
         if (*vol).is_exfat {
+            let mut loc = DirLoc {
+                sector: 0,
+                offset: 0,
+                raw: [0; 32],
+                dir_cluster: 0,
+                index: 0,
+            };
+            let r = if resolve_path(vol, name, &mut loc) == 0 {
+                let cl = entry_cluster(loc.raw.as_ptr());
+                let size = entry_size(loc.raw.as_ptr());
+                let contig = loc.raw[12] & 2 != 0;
+                exfat_free_file_chain(vol, cl, size, contig);
+                let mut prim = [0u8; 32];
+                if read_dir_entry_at(vol, loc.dir_cluster, loc.index, prim.as_mut_ptr()) >= 0 {
+                    prim[0] &= 0x7F;
+                    if write_dir_entry_at(vol, loc.dir_cluster, loc.index, prim.as_ptr()) == 0 {
+                        0
+                    } else {
+                        -EIO
+                    }
+                } else {
+                    -EIO
+                }
+            } else {
+                -ENOENT
+            };
             fs_unlock();
-            return -EIO;
+            return r;
         }
         let mut loc = DirLoc {
             sector: 0,
@@ -2374,8 +2948,43 @@ extern "C" fn fs_mkdir(file: *mut IopFile, name: *const u8) -> i32 {
         let vol = (*d).vols.as_mut_ptr().add(vol_idx as usize);
         fs_lock();
         if (*vol).is_exfat {
+            let mut nm = [0u8; 256];
+            let (r, parent) = split_parent(vol, name, nm.as_mut_ptr());
+            let mut result = -EIO;
+            if r == 0 {
+                let nc = exfat_alloc_cluster(vol);
+                if nc != 0 && zero_cluster(vol, nc) == 0 {
+                    let mut set = [0u8; 19 * 32];
+                    let cb = (*vol).cluster_bytes();
+                    let n = exfat_build_set(
+                        vol,
+                        nm.as_ptr(),
+                        AM_DIR as u16,
+                        nc,
+                        cb as u64,
+                        cb as u64,
+                        true,
+                        set.as_mut_ptr(),
+                    );
+                    let mut loc = DirLoc {
+                        sector: 0,
+                        offset: 0,
+                        raw: [0; 32],
+                        dir_cluster: 0,
+                        index: 0,
+                    };
+                    if n > 0
+                        && exfat_find_free_run(vol, parent, n, &mut loc) == 0
+                        && exfat_write_set(vol, parent, loc.index, set.as_ptr(), n) == 0
+                    {
+                        result = 0;
+                    } else {
+                        exfat_free_cluster(vol, nc);
+                    }
+                }
+            }
             fs_unlock();
-            return -EIO;
+            return result;
         }
         let mut nm = [0u8; 256];
         let (r, parent) = split_parent(vol, name, nm.as_mut_ptr());
@@ -2761,10 +3370,6 @@ extern "C" fn fs_rename(file: *mut IopFile, old_path: *const u8, new_path: *cons
             fs_unlock();
             return -ENXIO;
         }
-        if (*vol).is_exfat {
-            fs_unlock();
-            return -EIO;
-        }
         let mut loc_old = DirLoc {
             sector: 0,
             offset: 0,
@@ -2830,6 +3435,54 @@ extern "C" fn fs_rename(file: *mut IopFile, old_path: *const u8, new_path: *cons
             dir_cluster: 0,
             index: 0,
         };
+        if (*vol).is_exfat {
+            // exFAT rename: build a fresh entry set with the new name
+            // (same stream, attribute and timestamps), then mark the
+            // old primary entry deleted. No dot entries in exFAT.
+            let mut prim = [0u8; 32];
+            let mut stream = [0u8; 32];
+            if read_dir_entry_at(vol, loc_old.dir_cluster, loc_old.index, prim.as_mut_ptr()) < 0
+                || prim[0] != ET_FILEDIR
+                || read_dir_entry_at(vol, loc_old.dir_cluster, loc_old.index + 1, stream.as_mut_ptr()) < 0
+                || stream[0] != ET_STREAM
+            {
+                fs_unlock();
+                return -EIO;
+            }
+            let attr = rd16(prim.as_ptr().add(4));
+            let fc = rd32(stream.as_ptr().add(20));
+            let dl = (rd32(stream.as_ptr().add(24)) as u64) | ((rd32(stream.as_ptr().add(28)) as u64) << 32);
+            let vl = (rd32(stream.as_ptr().add(8)) as u64) | ((rd32(stream.as_ptr().add(12)) as u64) << 32);
+            let nfc = stream[1] & 2 != 0;
+            let mut set = [0u8; 19 * 32];
+            let n = exfat_build_set(vol, nm.as_ptr(), attr, fc, dl, vl, nfc, set.as_mut_ptr());
+            if n == 0 {
+                fs_unlock();
+                return -EINVAL;
+            }
+            // Keep timestamps (primary bytes 8..25) and re-checksum.
+            let mut k = 8;
+            while k < 25 {
+                set[k] = prim[k];
+                k += 1;
+            }
+            wr16(set.as_mut_ptr().add(2), exfat_set_checksum(set.as_ptr(), n));
+            if exfat_find_free_run(vol, new_parent, n, &mut loc_new) < 0
+                || exfat_write_set(vol, new_parent, loc_new.index, set.as_ptr(), n) < 0
+            {
+                fs_unlock();
+                return -EIO;
+            }
+            let mut old_raw = prim;
+            old_raw[0] &= 0x7F;
+            let r = if write_dir_entry_at(vol, loc_old.dir_cluster, loc_old.index, old_raw.as_ptr()) == 0 {
+                0
+            } else {
+                -EIO
+            };
+            fs_unlock();
+            return r;
+        }
         if find_free_slot(vol, new_parent, &mut loc_new) < 0 {
             fs_unlock();
             return -EIO;
