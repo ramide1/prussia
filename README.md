@@ -48,8 +48,9 @@ Important caveats:
 
 - IOP modules are **layered ports with documented deviations** — read the
   crate docs before assuming exact upstream behaviour. Known examples:
-  `bdmfs_fatfs` implements FAT12/16/32 and read-only exFAT (exFAT writes
-  are rejected); `devfs` is migrated to the full FSEXT table
+  `bdmfs_fatfs` implements FAT12/16/32 and exFAT (read always; write
+  when the volume has a valid allocation bitmap, hardware verification
+  pending); `devfs` is migrated to the full FSEXT table
   (`DEVFS_IOCTL_GETDESC` works); `cdvdman`'s default build is non-DNAS
   (a `dnas` feature provides the real DNAS exports) with real DVD9
   detection but no seek-time layer adaptation; `apa`/`pfs` cover the full HDD stack (partition table, format, read/write paths) with documented deviations (passwords, journal replay at connect);
@@ -295,7 +296,7 @@ IOP side (Rust `.irx` modules; see crate docs for deviations):
   `mcserv`, `mtapman`, `rmman`/`rmman2` (+EE clients).
 - Filesystems/CD: `ramdrv`, `fileio` (+iopheap), `cdvdman`, `cdvdfsv`,
   `cdfs`, `romdrv`, `filexio`, `devfs`, `bdm` (MBR/GPT, sector cache),
-  `bdmfs_fatfs` (FAT12/16/32 + read-only exFAT), `apa`/`pfs` (HDD partition layer + PFS),
+  `bdmfs_fatfs` (FAT12/16/32 + exFAT read/write), `apa`/`pfs` (HDD partition layer + PFS),
   `fakehost`, `subfile`, `eromdrv`, `adddrv`/`addrom2`, `http`, `udptty`,
   `netfs` (TCP file server for PC clients).
 - Audio: `libsd` (freesd SPU2 engine), `sdrdrv` (+EE callback loop),
@@ -336,7 +337,8 @@ question of the std port.
 ## Roadmap: remaining parity work
 
 The V3 implementation waves are complete at build/PCSX2 evidence level:
-iomanX/FSEXT foundations, filesystem completion (incl. read-only exFAT),
+iomanX/FSEXT foundations, filesystem completion (incl. exFAT
+read/write),
 APA/PFS, CDVD DNAS/DVD9, DNS in `ps2ips`, `libc-complete`
 (pthread cond/TLS, RTC epoch, full stdio/printf), `ee-remaining`
 (`prussia_math3d`, runtime `prussia_elfloader`, draw surface audit) and
